@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>org.extensionworkbench.WindowFloat</string>
+    <key>CFBundleExecutable</key><string>WindowFloat</string>
+    <key>CFBundleName</key><string>Window Float</string>
+    <key>CFBundlePackageType</key><string>BNDL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>NSPrincipalClass</key><string>EWWindowFloat</string>
+    <key>EWWindowActionAPI</key><integer>1</integer>
+    <key>EWTargetApplication</key><string>org.extensionworkbench.ExampleHost</string>
+</dict></plist>
