@@ -3,6 +3,7 @@
 Monitors target host start, exit, and restart by (pid, start_time, cdhash, executable).
 Reloads AdmissionStore fresh from disk on every reconcile cycle, enforces Gate 1
 (env_opt_in) + Gate 2 (module_id x live code_sha256 x explicit target_bundle_id),
+supports resident dock_zero_slot streaming via space-observer + ZeroSlotPolicyStore,
 unloads active sessions immediately on revocation/disable/corruption/drift, and
 applies bounded exponential backoff + circuit breaker with graceful SIGTERM/SIGINT.
 """
@@ -23,7 +24,8 @@ import time
 
 from .admission import AdmissionStore, sha256_file
 from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, environment_debugging_ready, run_preflight_binary
-from .probes import NATIVE_DYLIB_PROBE, ProbeSpec, require, verify_identity_receipt
+from .policy import ZeroSlotPolicyStore
+from .probes import DOCK_ZERO_SLOT, NATIVE_DYLIB_PROBE, ProbeSpec, require, verify_identity_receipt
 
 
 def utc_now():
@@ -206,7 +208,6 @@ class ExecutablePathHostResolver(HostResolver):
         sig_id, cdhash = _read_codesign_identity(self.executable_path)
         if not cdhash or sig_id != target_bundle_id:
             return None
-        # Confirm the process is still the same executable before returning.
         confirm_path = _darwin_proc_pidpath(pid)
         if not confirm_path or Path(confirm_path).resolve() != self.executable_path:
             return None
@@ -234,6 +235,12 @@ class SessionBackend:
     def unload(self, active, reason):
         raise NotImplementedError
 
+    def hidden_bundles(self, active):
+        return []
+
+    def sync_policy(self, active, policy_store):
+        return None
+
     def close(self):
         return {"closed": True}
 
@@ -241,13 +248,14 @@ class SessionBackend:
 class FridaPersistentBackend(SessionBackend):
     """Real Frida 17.27.5 resident session backend with daemon-scoped short cache.
 
-    GLib caches g_get_user_cache_dir() once per process on first import frida.
-    Keep one private 0700 short cache alive across host restarts for the daemon
-    process lifetime, and remove it cleanly in close() on daemon shutdown.
+    Supports both standard script probes and resident dock_zero_slot streaming
+    (loadAndProbe + managed space-observer consumer thread + live ZeroSlotPolicyStore
+    enforcement + clean uninstall/dlclose + post-unload RPC rejection).
     """
 
-    def __init__(self, repo_root):
+    def __init__(self, repo_root, policy_store=None):
         self.repo_root = Path(repo_root).resolve()
+        self.policy_store = policy_store
         self._fc = _load_frida_cache_module(self.repo_root)
         self._cache_cm = None
         self._cache_info = None
@@ -263,16 +271,140 @@ class FridaPersistentBackend(SessionBackend):
             self._frida = frida
         return self._frida, self._cache_info
 
+    def _resolve_policy_store(self, spec):
+        if self.policy_store is not None:
+            return self.policy_store
+        opts = spec.options or {}
+        if opts.get("policy_path"):
+            return ZeroSlotPolicyStore(opts["policy_path"])
+        return ZeroSlotPolicyStore()
+
+    def _apply_observer_record(self, record, handle, pstore):
+        if not isinstance(record, dict):
+            return
+        bundle = record.get("bundle")
+        raw_dec = record.get("decision")
+        decision = raw_dec if raw_dec in ("hide", "show", "unknown") else "unknown"
+        reason = record.get("reason") or ""
+        if not isinstance(bundle, str) or not bundle:
+            return
+        pdec = pstore.evaluate_bundle(bundle, decision)
+        rpc_lock = handle["rpc_lock"]
+        script = handle["script"]
+        hidden = handle["hidden_set"]
+        with rpc_lock:
+            if handle["detached_event"].is_set() or handle["session"].is_detached or handle["observer_stop"].is_set():
+                return
+            if pdec.store_corrupt:
+                for existing in list(hidden):
+                    try:
+                        script.exports_sync.apply_decision(existing, "show", "")
+                        hidden.discard(existing)
+                    except Exception:
+                        pass
+                return
+            if reason == "no_running_instance":
+                if bundle in hidden:
+                    try:
+                        script.exports_sync.drop_dead(bundle)
+                    except Exception:
+                        pass
+                    hidden.discard(bundle)
+                return
+            if decision == "hide" and pdec.allow_hide:
+                try:
+                    res = script.exports_sync.apply_decision(bundle, "hide", "")
+                    data = (res or {}).get("data") or {}
+                    if (res or {}).get("returnCode") == 0 and data.get("action") in ("hidden", "already_hidden"):
+                        hidden.add(bundle)
+                except Exception:
+                    pass
+                return
+            if decision == "show" or (bundle in hidden and not pdec.allow_hide):
+                if bundle in hidden:
+                    try:
+                        script.exports_sync.apply_decision(bundle, "show", "")
+                    except Exception:
+                        pass
+                    hidden.discard(bundle)
+
+    def _start_zero_slot_observer(self, observer_bin, spec, handle, pstore):
+        cmd = [str(observer_bin)]
+        bundle_filter = (spec.options or {}).get("observer_bundle_filter")
+        if bundle_filter:
+            cmd.extend(["--bundle", str(bundle_filter)])
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, bufsize=1,
+        )
+        handle["observer_proc"] = proc
+        stop_ev = handle["observer_stop"]
+        def _consume():
+            try:
+                for line in proc.stdout:
+                    if stop_ev.is_set() or handle["detached_event"].is_set():
+                        break
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        rec = json.loads(s)
+                    except json.JSONDecodeError:
+                        continue
+                    self._apply_observer_record(rec, handle, pstore)
+            except Exception:
+                pass
+        thread = threading.Thread(target=_consume, name="ew-space-observer-consumer", daemon=True)
+        handle["observer_thread"] = thread
+        thread.start()
+
+    def _stop_zero_slot_observer(self, handle):
+        stop_ev = handle.get("observer_stop")
+        if stop_ev is not None:
+            stop_ev.set()
+        proc = handle.get("observer_proc")
+        stopped = True
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except OSError:
+                    pass
+            stopped = proc.poll() is not None
+            for stream in (proc.stdout, proc.stderr):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except Exception:
+                    pass
+            handle["observer_proc"] = None
+        thread = handle.get("observer_thread")
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+        handle["observer_thread"] = None
+        return stopped
+
     def load(self, host, spec, expected_sha256, expected_dylib_sha256=None):
         # TOCTOU re-hash right before attach.
         source_bytes = Path(spec.module_path).read_bytes()
         require(sha256_file(spec.module_path) == expected_sha256, "Module SHA-256 drifted right before attach")
-        if spec.kind == NATIVE_DYLIB_PROBE:
-            require(spec.dylib_path is not None and expected_dylib_sha256, "Missing approved dylib for native_dylib_probe")
+        needs_dylib = spec.kind in (NATIVE_DYLIB_PROBE, DOCK_ZERO_SLOT)
+        if needs_dylib:
+            require(spec.dylib_path is not None and expected_dylib_sha256, f"Missing approved dylib for {spec.kind}")
             require(sha256_file(spec.dylib_path) == expected_dylib_sha256, "Native dylib SHA-256 drifted right before attach")
+        observer_bin = None
+        if spec.kind == DOCK_ZERO_SLOT:
+            require(host.target_bundle_id == DOCK_BUNDLE_ID, "dock_zero_slot resident mode only supports com.apple.dock")
+            observer_bin = Path((spec.options or {}).get("space_observer") or (self.repo_root / "build" / "dock-space-observer" / "space-observer"))
+            require(observer_bin.is_file(), f"Compiled space-observer binary not found: {observer_bin}")
         frida_mod, cache_info = self._ensure_frida_ready()
         session = None
         script = None
+        handle = None
         try:
             detached_event = threading.Event()
             detach_reason = []
@@ -288,18 +420,49 @@ class FridaPersistentBackend(SessionBackend):
             cache_info["extracted"] = self._fc.inspect_extracted_cache(cache_info["shortRuntimeCache"])
             challenge = secrets.token_hex(24)
             exports = script.exports_sync
-            if hasattr(exports, "identity"):
-                receipt = exports.identity(challenge)
-            elif hasattr(exports, "probe_identity"):
-                receipt = exports.probe_identity(challenge)
+            rpc_lock = threading.Lock()
+            hidden_set = set()
+            observer_stop = threading.Event()
+            handle = {
+                "kind": spec.kind,
+                "session": session,
+                "script": script,
+                "frida": frida_mod,
+                "rpc_lock": rpc_lock,
+                "hidden_set": hidden_set,
+                "observer_stop": observer_stop,
+                "observer_proc": None,
+                "observer_thread": None,
+                "detached_event": detached_event,
+                "detach_reason": detach_reason,
+                "messages": messages,
+            }
+            if spec.kind == DOCK_ZERO_SLOT:
+                dylib_resolved = str(Path(spec.dylib_path).resolve())
+                load_res = exports.load_and_probe(dylib_resolved, challenge)
+                require(isinstance(load_res, dict) and load_res.get("loaded") is True, f"DockZeroSlot loadAndProbe failed: {load_res}")
+                require(load_res.get("nativePid") == host.pid and load_res.get("runtimePid") == host.pid and load_res.get("nativeUid") == host.uid, "DockZeroSlot PID/UID mismatch")
+                require(Path(str(load_res.get("executable", ""))).resolve() == Path(host.executable).resolve(), "DockZeroSlot executable mismatch")
+                require(load_res.get("hookInstalled") is True, "DockZeroSlot layout hook not installed")
+                require(load_res.get("moduleProbeReturnCode") == 0 and isinstance(load_res.get("moduleProbe"), dict), "DockZeroSlot module probe failed")
+                mprobe = load_res["moduleProbe"]
+                require(mprobe.get("challenge") == challenge and mprobe.get("modulePid") == host.pid, "DockZeroSlot module probe receipt mismatch")
+                receipt = load_res
+                pstore = self._resolve_policy_store(spec)
+                self._start_zero_slot_observer(observer_bin, spec, handle, pstore)
             else:
-                raise RuntimeError("Module script must export identity() or probeIdentity()")
-            verify_identity_receipt(
-                receipt,
-                {"pid": host.pid, "uid": host.uid, "executablePath": host.executable},
-                challenge,
-                require_runtime_pid=True,
-            )
+                if hasattr(exports, "identity"):
+                    receipt = exports.identity(challenge)
+                elif hasattr(exports, "probe_identity"):
+                    receipt = exports.probe_identity(challenge)
+                else:
+                    raise RuntimeError("Module script must export identity() or probeIdentity()")
+                verify_identity_receipt(
+                    receipt,
+                    {"pid": host.pid, "uid": host.uid, "executablePath": host.executable},
+                    challenge,
+                    require_runtime_pid=True,
+                )
             return ActiveSession(
                 host=host,
                 module_id=spec.module_id,
@@ -308,17 +471,17 @@ class FridaPersistentBackend(SessionBackend):
                 dylib_sha256=expected_dylib_sha256 or "",
                 loaded_at=utc_now(),
                 receipt=receipt,
-                handle={
-                    "session": session,
-                    "script": script,
-                    "frida": frida_mod,
-                    "detached_event": detached_event,
-                    "detach_reason": detach_reason,
-                    "messages": messages,
-                },
+                handle=handle,
             )
         except BaseException:
+            if handle is not None:
+                self._stop_zero_slot_observer(handle)
             if script is not None:
+                try:
+                    if spec.kind == DOCK_ZERO_SLOT and hasattr(script.exports_sync, "uninstall"):
+                        script.exports_sync.uninstall()
+                except Exception:
+                    pass
                 try:
                     script.unload()
                 except Exception:
@@ -334,53 +497,118 @@ class FridaPersistentBackend(SessionBackend):
         h = active.handle
         if h["detached_event"].is_set() or h["session"].is_detached:
             return False
+        obs_proc = h.get("observer_proc")
+        if active.module_kind == DOCK_ZERO_SLOT and obs_proc is not None and obs_proc.poll() is not None:
+            return False
         try:
             os.kill(active.host.pid, 0)
             return True
         except OSError:
             return False
 
+    def hidden_bundles(self, active):
+        if active is None:
+            return []
+        h = active.handle
+        lock = h.get("rpc_lock")
+        hidden = h.get("hidden_set")
+        if hidden is None:
+            return []
+        if lock is not None:
+            with lock:
+                return sorted(hidden)
+        return sorted(hidden)
+
+    def sync_policy(self, active, policy_store):
+        if active is None or active.module_kind != DOCK_ZERO_SLOT or policy_store is None:
+            return None
+        h = active.handle
+        restored = []
+        with h["rpc_lock"]:
+            if h["detached_event"].is_set() or h["session"].is_detached:
+                return {"restored": restored}
+            hidden = h["hidden_set"]
+            for bundle in list(hidden):
+                pdec = policy_store.evaluate_bundle(bundle, "hide")
+                if not pdec.allow_hide:
+                    try:
+                        h["script"].exports_sync.apply_decision(bundle, "show", "")
+                        hidden.discard(bundle)
+                        restored.append(bundle)
+                    except Exception:
+                        pass
+        return {"restored": sorted(restored)}
+
     def unload(self, active, reason):
         h = active.handle
+        observer_stopped = self._stop_zero_slot_observer(h)
         frida_mod = h["frida"]
         script = h["script"]
         session = h["session"]
         was_detached = h["detached_event"].is_set() or session.is_detached
         errors = []
         uninstalled_hooks = None
+        dzs_uninstall = None
         post_unload_rejected = None
-        if not was_detached:
-            try:
-                if hasattr(script.exports_sync, "uninstall_hooks"):
-                    uninstalled_hooks = script.exports_sync.uninstall_hooks()
-            except Exception as exc:
-                errors.append(f"uninstall_hooks: {exc}")
-            try:
-                script.unload()
-            except Exception as exc:
-                errors.append(f"script.unload: {exc}")
-            try:
-                fn = getattr(script.exports_sync, "identity", None) or getattr(script.exports_sync, "probe_identity", None)
-                if fn is not None:
-                    fn("post-unload-check")
-                    post_unload_rejected = False
-            except frida_mod.InvalidOperationError:
-                post_unload_rejected = True
-            except Exception:
-                post_unload_rejected = True
-        if not session.is_detached:
-            try:
-                session.detach()
-            except Exception as exc:
-                errors.append(f"session.detach: {exc}")
-        return {
+        with h["rpc_lock"]:
+            if not was_detached:
+                if active.module_kind == DOCK_ZERO_SLOT:
+                    try:
+                        dzs_uninstall = script.exports_sync.uninstall()
+                    except Exception as exc:
+                        errors.append(f"uninstall: {exc}")
+                    try:
+                        script.unload()
+                    except Exception as exc:
+                        errors.append(f"script.unload: {exc}")
+                    try:
+                        script.exports_sync.status()
+                        post_unload_rejected = False
+                    except frida_mod.InvalidOperationError:
+                        post_unload_rejected = True
+                    except Exception:
+                        post_unload_rejected = True
+                else:
+                    try:
+                        if hasattr(script.exports_sync, "uninstall_hooks"):
+                            uninstalled_hooks = script.exports_sync.uninstall_hooks()
+                    except Exception as exc:
+                        errors.append(f"uninstall_hooks: {exc}")
+                    try:
+                        script.unload()
+                    except Exception as exc:
+                        errors.append(f"script.unload: {exc}")
+                    try:
+                        fn = getattr(script.exports_sync, "identity", None) or getattr(script.exports_sync, "probe_identity", None)
+                        if fn is not None:
+                            fn("post-unload-check")
+                            post_unload_rejected = False
+                    except frida_mod.InvalidOperationError:
+                        post_unload_rejected = True
+                    except Exception:
+                        post_unload_rejected = True
+            if not session.is_detached:
+                try:
+                    session.detach()
+                except Exception as exc:
+                    errors.append(f"session.detach: {exc}")
+            h["hidden_set"].clear()
+        out = {
             "reason": reason,
             "wasAlreadyDetached": was_detached,
             "sessionDetached": bool(session.is_detached),
+            "observerStopped": observer_stopped,
             "uninstalledHooks": uninstalled_hooks,
             "postUnloadRPCRejected": post_unload_rejected,
             "errors": errors,
         }
+        if isinstance(dzs_uninstall, dict):
+            out["uninstallResult"] = dzs_uninstall
+            out["dlcloseAttempted"] = dzs_uninstall.get("dlcloseAttempted")
+            out["dlcloseReturn"] = dzs_uninstall.get("dlcloseReturn")
+            out["stillResidentAfterDlclose"] = dzs_uninstall.get("stillResidentAfterDlclose")
+            out["restoredCount"] = ((dzs_uninstall.get("moduleUninstall") or {}).get("data") or {}).get("restoredCount")
+        return out
 
     def close(self):
         if self._cache_cm is None:
@@ -406,6 +634,7 @@ class ReconcileDaemon:
         spec,
         resolver,
         backend,
+        policy_store=None,
         max_consecutive_failures=3,
         backoff_base=0.5,
         backoff_max=10.0,
@@ -422,6 +651,7 @@ class ReconcileDaemon:
         self.spec = spec
         self.resolver = resolver
         self.backend = backend
+        self.policy_store = policy_store
         self.max_consecutive_failures = int(max_consecutive_failures)
         self.backoff_base = float(backoff_base)
         self.backoff_max = float(backoff_max)
@@ -431,6 +661,7 @@ class ReconcileDaemon:
         self._clock = clock or time.monotonic
         self.active = None
         self.last_host = None
+        self.last_loaded_host_key = None
         self.last_decision = None
         self.last_action = "initialized"
         self.last_error = None
@@ -449,6 +680,7 @@ class ReconcileDaemon:
             "unloadAttempts": 0,
             "unloadSuccesses": 0,
             "hostRestarts": 0,
+            "restartReadmissionCount": 0,
             "policyDenials": 0,
             "circuitTrips": 0,
             "backoffSkips": 0,
@@ -499,7 +731,6 @@ class ReconcileDaemon:
         return result
 
     def _evaluate_fresh_admission(self):
-        # Reload AdmissionStore fresh from disk every cycle; never cache decisions.
         primary = self.store.evaluate(
             module_id=self.spec.module_id,
             target_bundle_id=self.spec.target_bundle_id,
@@ -507,9 +738,9 @@ class ReconcileDaemon:
         )
         if not primary.allowed:
             return False, primary, None
-        if self.spec.kind == NATIVE_DYLIB_PROBE:
+        if self.spec.kind in (NATIVE_DYLIB_PROBE, DOCK_ZERO_SLOT):
             if not self.spec.dylib_module_id or self.spec.dylib_path is None:
-                return False, primary, {"allowed": False, "code": "missing_dylib_spec", "reason": "native_dylib_probe requires dylib_module_id and dylib_path"}
+                return False, primary, {"allowed": False, "code": "missing_dylib_spec", "reason": f"{self.spec.kind} requires dylib_module_id and dylib_path"}
             dylib_dec = self.store.evaluate(
                 module_id=self.spec.dylib_module_id,
                 target_bundle_id=self.spec.target_bundle_id,
@@ -521,16 +752,27 @@ class ReconcileDaemon:
         return True, primary, None
 
     def snapshot_status(self):
+        hidden = []
+        if self.active is not None:
+            try:
+                hidden = list(self.backend.hidden_bundles(self.active) or [])
+            except Exception:
+                hidden = []
         return {
             "schemaVersion": 1,
             "updatedAtUTC": utc_now(),
             "moduleId": self.spec.module_id,
             "moduleKind": self.spec.kind,
             "target": self.spec.target_bundle_id,
+            "watchedDockPid": self.last_host.pid if self.last_host is not None else None,
+            "loaded": self.active is not None,
+            "hiddenBundles": hidden,
+            "restartReadmissionCount": self.counters["restartReadmissionCount"],
             "lastAction": self.last_action,
             "lastError": self.last_error,
             "admitted": bool(self.last_decision and self.last_decision.get("allowed")),
             "lastDecision": self.last_decision,
+            "policy": self.policy_store.status() if self.policy_store is not None else None,
             "host": self.last_host.to_dict() if self.last_host is not None else None,
             "activeSession": self.active.to_dict() if self.active is not None else None,
             "circuitBreaker": {
@@ -594,16 +836,17 @@ class ReconcileDaemon:
             return {"action": self.last_action, "admitted": True, "decision": dec_dict, "unloaded": unloaded, "status": self.snapshot_status()}
 
         prev_host = self.last_host
-        host_restarted = prev_host is not None and prev_host.key != current_host.key
+        direct_restart = prev_host is not None and prev_host.key != current_host.key
+        gap_restart = (not direct_restart) and (self.last_loaded_host_key is not None and self.last_loaded_host_key != current_host.key)
+        host_restarted = direct_restart or gap_restart
         if host_restarted:
             self.counters["hostRestarts"] += 1
-            self._record_event("host_restarted", host=current_host, decision_code="allowed", details={"previousHost": prev_host.to_dict()})
+            self._record_event("host_restarted", host=current_host, decision_code="allowed", details={"previousHost": prev_host.to_dict() if prev_host is not None else None})
             if self.active is not None:
                 self._unload_active(reason="host_restarted", decision_code="allowed")
             self._reset_failure_state()
         self.last_host = current_host
 
-        # Check idempotency when already loaded on the exact same host & code version.
         actual_sha = primary.actual_sha256
         dylib_sha = dylib_dec.actual_sha256 if (dylib_dec is not None and hasattr(dylib_dec, "actual_sha256")) else ""
         if self.active is not None:
@@ -615,13 +858,17 @@ class ReconcileDaemon:
             except Exception:
                 alive = False
             if same_identity and same_code and alive:
+                if self.policy_store is not None:
+                    try:
+                        self.backend.sync_policy(self.active, self.policy_store)
+                    except Exception:
+                        pass
                 self.counters["idempotentSkips"] += 1
                 self.last_action = "already_loaded"
                 self._write_status()
                 return {"action": self.last_action, "admitted": True, "decision": dec_dict, "status": self.snapshot_status()}
             self._unload_active(reason="stale_or_dead_session", decision_code="allowed")
 
-        # Reset circuit breaker if target host or approved code version changed.
         if self.circuit_host_key is not None and (self.circuit_host_key != current_host.key or self.circuit_code_sha != actual_sha):
             self._reset_failure_state()
         if self.circuit_open:
@@ -638,7 +885,6 @@ class ReconcileDaemon:
             self._write_status()
             return {"action": self.last_action, "admitted": True, "decision": dec_dict, "status": self.snapshot_status()}
 
-        # Environment debugging readiness check when using ew-preflight on system bundle hosts.
         if getattr(self.resolver, "requires_debug_preflight", False) and current_host.preflight_report is not None:
             if not environment_debugging_ready(current_host.preflight_report):
                 self.last_action = "env_not_debug_ready"
@@ -662,19 +908,23 @@ class ReconcileDaemon:
                 self.circuit_opened_at = now
                 self.counters["circuitTrips"] += 1
                 self.last_action = "circuit_opened"
-                self._record_event("circuit_opened", host=current_host, decision_code="allowed", details={"error": f"{type(exc).__name__}: {exc}", "consecutiveFailures": self.consecutive_failures})
+                self._record_event("circuit_opened", host=current_host, decision_code="allowed", details={"error": self.last_error, "consecutiveFailures": self.consecutive_failures})
             else:
                 self.last_action = "load_failed"
-                self._record_event("load_failed", host=current_host, decision_code="allowed", details={"error": f"{type(exc).__name__}: {exc}", "backoffSec": delay})
+                self._record_event("load_failed", host=current_host, decision_code="allowed", details={"error": self.last_error, "backoffSec": delay})
             self._write_status()
             return {"action": self.last_action, "admitted": True, "decision": dec_dict, "error": str(exc), "status": self.snapshot_status()}
 
+        was_prior_host_loaded = self.last_loaded_host_key is not None and self.last_loaded_host_key != current_host.key
         self.active = session
+        self.last_loaded_host_key = current_host.key
         self.last_error = None
         self.counters["loadSuccesses"] += 1
+        if was_prior_host_loaded:
+            self.counters["restartReadmissionCount"] += 1
         self._reset_failure_state()
-        self.last_action = "reloaded" if host_restarted else "loaded"
-        self._record_event(self.last_action, host=current_host, decision_code="allowed", details={"codeSha256": actual_sha, "receipt": session.receipt})
+        self.last_action = "reloaded" if (host_restarted or was_prior_host_loaded) else "loaded"
+        self._record_event(self.last_action, host=current_host, decision_code="allowed", details={"codeSha256": actual_sha, "dylibSha256": dylib_sha or None, "restartReadmissionCount": self.counters["restartReadmissionCount"], "receipt": session.receipt})
         self._write_status()
         return {"action": self.last_action, "admitted": True, "decision": dec_dict, "session": session.to_dict(), "status": self.snapshot_status()}
 

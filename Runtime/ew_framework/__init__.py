@@ -26,12 +26,30 @@ from .engine import (
     DOCK_BUNDLE_ID,
     DOCK_EXECUTABLE,
     FRAMEWORK_IPS_TOKENS,
-    classify_ips_reports,
     FrameworkEngine,
+    classify_ips_reports,
     environment_debugging_ready,
     restart_needed,
     same_host,
     same_policy,
+)
+from .launchagent import (
+    DEFAULT_DYLIB_MODULE_ID,
+    DEFAULT_PROBE_MODULE_ID,
+    DEFAULT_SERVICE_LABEL,
+    LaunchAgentManager,
+    ServiceConfig,
+    build_launchagent_plist,
+    parse_launchctl_print,
+    validate_service_label,
+)
+from .policy import (
+    ALLOWED_POLICY_MODES,
+    DEFAULT_PROTECTED_BUNDLE_IDS,
+    POLICY_SCHEMA_VERSION,
+    PolicyCorruptionError,
+    PolicyDecision,
+    ZeroSlotPolicyStore,
 )
 from .probes import (
     DOCK_ZERO_SLOT,
