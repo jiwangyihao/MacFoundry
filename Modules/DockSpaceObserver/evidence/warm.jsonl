@@ -1,0 +1,8 @@
+{"effective":1,"bundle":"local.spaceobserver.SlotCheckTargete38cd20c9f0e44bfa5d26409bb5b9e26","space":1,"epoch":1,"decision":"show","reason":"normal_on_current_desktop"}
+{"effective":1,"bundle":"local.spaceobserver.SlotCheckTargete38cd20c9f0e44bfa5d26409bb5b9e26","space":1,"epoch":1,"decision":"show","reason":"minimized_on_known_home"}
+{"effective":0,"bundle":"local.spaceobserver.SlotCheckTargete38cd20c9f0e44bfa5d26409bb5b9e26","space":95,"epoch":2,"decision":"hide","reason":"minimized_on_other_desktop"}
+{"effective":1,"bundle":"local.spaceobserver.SlotCheckTargete38cd20c9f0e44bfa5d26409bb5b9e26","space":95,"epoch":2,"decision":"show","reason":"normal_on_current_desktop"}
+{"effective":1,"bundle":"local.spaceobserver.SlotCheckTargete38cd20c9f0e44bfa5d26409bb5b9e26","space":95,"epoch":2,"decision":"show","reason":"minimized_on_known_home"}
+{"effective":1,"bundle":"local.spaceobserver.SlotCheckTargete38cd20c9f0e44bfa5d26409bb5b9e26","space":95,"epoch":2,"decision":"show","reason":"normal_on_current_desktop"}
+{"effective":0,"bundle":"local.spaceobserver.SlotCheckTargete38cd20c9f0e44bfa5d26409bb5b9e26","space":95,"epoch":2,"decision":"hide","reason":"minimized_on_other_desktop"}
+{"effective":1,"bundle":"local.spaceobserver.SlotCheckTargete38cd20c9f0e44bfa5d26409bb5b9e26","space":1,"epoch":3,"decision":"show","reason":"minimized_on_known_home"}
