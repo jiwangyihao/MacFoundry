@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from .admission import ALLOWED_MODULE_KINDS, AdmissionStore, StoreCorruptionError, ValidationError
+from .daemon import ExecutablePathHostResolver, FridaPersistentBackend, PreflightBundleHostResolver, ReconcileDaemon
 from .engine import FrameworkEngine, default_repo_root
 from .probes import ProbeSpec
 
@@ -16,6 +17,20 @@ def _emit(payload):
 
 def _add_store_arg(parser):
     parser.add_argument("--store", type=Path, default=None, help="Path to admission JSON store")
+
+
+def _add_daemon_common_args(parser):
+    _add_store_arg(parser)
+    parser.add_argument("--repo-root", type=Path, default=None)
+    parser.add_argument("--module-id", required=True)
+    parser.add_argument("--target", required=True, dest="target_bundle_id")
+    parser.add_argument("--module-path", type=Path, required=True)
+    parser.add_argument("--kind", choices=ALLOWED_MODULE_KINDS, default="identity_probe")
+    parser.add_argument("--dylib-module-id", default="")
+    parser.add_argument("--dylib-path", type=Path, default=None)
+    parser.add_argument("--executable-path", type=Path, default=None, help="Resolve standalone Mach-O host by exact executable path instead of GUI bundle")
+    parser.add_argument("--events-log", type=Path, default=None)
+    parser.add_argument("--status-file", type=Path, default=None)
 
 
 def build_parser():
@@ -67,7 +82,36 @@ def build_parser():
     p_run.add_argument("--dylib-path", type=Path, default=None)
     p_run.add_argument("--timeout", type=float, default=25.0)
     p_run.add_argument("--output-dir", type=Path, default=None)
+
+    p_rec = sub.add_parser("reconcile-once", help="Run one fail-closed reconciliation cycle and cleanly release any session")
+    _add_daemon_common_args(p_rec)
+
+    p_watch = sub.add_parser("watch", help="Run resident fail-closed host restart & re-admission watch daemon")
+    _add_daemon_common_args(p_watch)
+    p_watch.add_argument("--interval", type=float, default=0.25)
+    p_watch.add_argument("--max-cycles", type=int, default=None)
+    p_watch.add_argument("--max-failures", type=int, default=3)
+    p_watch.add_argument("--backoff-base", type=float, default=0.5)
+    p_watch.add_argument("--backoff-max", type=float, default=10.0)
     return parser
+
+
+def _build_daemon(args, store):
+    repo_root = args.repo_root or default_repo_root()
+    spec = ProbeSpec(
+        module_id=args.module_id, kind=args.kind, module_path=args.module_path,
+        target_bundle_id=args.target_bundle_id, dylib_module_id=args.dylib_module_id,
+        dylib_path=args.dylib_path,
+    )
+    resolver = ExecutablePathHostResolver(args.executable_path) if args.executable_path else PreflightBundleHostResolver(repo_root)
+    backend = FridaPersistentBackend(repo_root)
+    return ReconcileDaemon(
+        store=store, spec=spec, resolver=resolver, backend=backend,
+        max_consecutive_failures=getattr(args, "max_failures", 3),
+        backoff_base=getattr(args, "backoff_base", 0.5),
+        backoff_max=getattr(args, "backoff_max", 10.0),
+        events_path=args.events_log, status_path=args.status_file,
+    )
 
 
 def main(argv=None):
@@ -119,6 +163,23 @@ def main(argv=None):
             evidence = engine.execute(spec=spec, timeout=args.timeout, output_dir=args.output_dir)
             _emit(evidence)
             return 0 if evidence.get("completed") else 1
+        if args.command == "reconcile-once":
+            daemon = _build_daemon(args, store)
+            cycle_res = daemon.reconcile_once()
+            shutdown_res = daemon.shutdown(reason="reconcile_once_complete")
+            payload = {"cycle": cycle_res, "shutdown": shutdown_res}
+            _emit(payload)
+            dec = cycle_res.get("decision") or {}
+            if dec.get("storeCorrupt"):
+                return 4
+            if not cycle_res.get("admitted"):
+                return 3
+            return 0 if cycle_res.get("action") in ("loaded", "reloaded", "already_loaded", "host_absent") else 1
+        if args.command == "watch":
+            daemon = _build_daemon(args, store)
+            summary = daemon.watch(interval=args.interval, max_cycles=args.max_cycles, install_signals=True)
+            _emit(summary)
+            return 0
     except ValidationError as exc:
         sys.stderr.write(f"ew-framework validation error: {exc}" + chr(10))
         return 2
