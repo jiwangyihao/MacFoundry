@@ -14,9 +14,11 @@ Precedence (highest to lowest):
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import time
+from typing import Optional
 
 VALID_POLICY_MODES = ("scoped", "all-non-pinned")
-
+DEFAULT_HIDE_DEBOUNCE_MS = 250.0
 # Core daily/system applications that must never be hidden by DockZeroSlot.
 DEFAULT_PROTECTED_BUNDLE_IDS = frozenset({
     "com.apple.finder",
@@ -156,3 +158,142 @@ def build_policy(
         exclude_bundle_ids=frozenset(excludes),
         protected_bundle_ids=DEFAULT_PROTECTED_BUNDLE_IDS,
     )
+
+
+@dataclass(frozen=True)
+class DebounceAction:
+    bundle_id: str
+    decision: str
+    action: str  # 'hide_now' | 'pending_hide' | 'restore_now' | 'cancelled_hide' | 'noop'
+    cancelled_pending: bool = False
+    due_at: Optional[float] = None
+
+
+class AsymmetricHideDebouncer:
+    """Asymmetric fail-safe debouncer: delay hide, execute show/unknown in 0ms.
+
+    - decision == 'hide': waits hide_debounce_ms before emitting 'hide_now'; any
+      'show' or 'unknown' (e.g. Cmd+H) received before deadline immediately
+      cancels the pending hide with 0 hideOps and zero Dock flicker.
+    - decision == 'show' or 'unknown': 0ms immediate effect; restores immediately
+      if currently hidden, and cancels any queued hide immediately.
+    """
+
+    def __init__(self, hide_debounce_ms=DEFAULT_HIDE_DEBOUNCE_MS, clock=time.monotonic):
+        if hide_debounce_ms is None or float(hide_debounce_ms) < 0.0:
+            raise ValueError(f"hide_debounce_ms must be >= 0, got {hide_debounce_ms!r}")
+        self.hide_debounce_ms = float(hide_debounce_ms)
+        self._clock = clock
+        self._pending = {}  # bundle_id -> due monotonic timestamp
+        self._hidden = set()
+        self.cancelled_hides = 0
+        self.deferred_hides = 0
+        self.committed_hides = 0
+        self.immediate_restores = 0
+        self.unknown_fail_safe_events = 0
+    def _now(self, now):
+        return float(self._clock() if now is None else now)
+
+    def feed(self, bundle_id, decision, now=None):
+        t = self._now(now)
+        norm = decision if decision in ("hide", "show", "unknown") else "unknown"
+        if norm == "unknown":
+            self.unknown_fail_safe_events += 1
+
+        if norm == "hide":
+            if bundle_id in self._hidden:
+                return DebounceAction(bundle_id, "hide", "noop", False, None)
+            if self.hide_debounce_ms == 0.0:
+                self._pending.pop(bundle_id, None)
+                self._hidden.add(bundle_id)
+                self.committed_hides += 1
+                return DebounceAction(bundle_id, "hide", "hide_now", False, t)
+            if bundle_id in self._pending:
+                due = self._pending[bundle_id]
+                if t >= due:
+                    del self._pending[bundle_id]
+                    self._hidden.add(bundle_id)
+                    self.committed_hides += 1
+                    return DebounceAction(bundle_id, "hide", "hide_now", False, due)
+                return DebounceAction(bundle_id, "hide", "pending_hide", False, due)
+            due = t + (self.hide_debounce_ms / 1000.0)
+            self._pending[bundle_id] = due
+            return DebounceAction(bundle_id, "hide", "pending_hide", False, due)
+
+        # show or unknown -> 0ms immediate: cancel pending hide and restore immediately if hidden.
+        cancelled = bundle_id in self._pending
+        if cancelled:
+            del self._pending[bundle_id]
+            self.cancelled_hides += 1
+        if bundle_id in self._hidden:
+            self._hidden.discard(bundle_id)
+            self.immediate_restores += 1
+            return DebounceAction(bundle_id, norm, "restore_now", cancelled, None)
+        if cancelled:
+            return DebounceAction(bundle_id, norm, "cancelled_hide", True, None)
+        return DebounceAction(bundle_id, norm, "noop", False, None)
+
+    def flush_due(self, now=None):
+        t = self._now(now)
+        due_items = sorted((due, bid) for bid, due in self._pending.items() if t >= due)
+        actions = []
+        for due, bid in due_items:
+            del self._pending[bid]
+            self._hidden.add(bid)
+            self.committed_hides += 1
+            actions.append(DebounceAction(bid, "hide", "hide_now", False, due))
+        return actions
+
+    def defer_pending(self, bundle_id, now=None):
+        """Slide an active pending hide deadline forward by hide_debounce_ms while an onscreen window is still seen."""
+        if bundle_id not in self._pending:
+            return False
+        t = self._now(now)
+        self._pending[bundle_id] = t + (self.hide_debounce_ms / 1000.0)
+        self.deferred_hides += 1
+        return True
+
+    def next_due_in(self, now=None):
+        if not self._pending:
+            return None
+        t = self._now(now)
+        return max(0.0, min(self._pending.values()) - t)
+
+    def is_pending(self, bundle_id):
+        return bundle_id in self._pending
+
+    def is_hidden(self, bundle_id):
+        return bundle_id in self._hidden
+
+    def mark_hidden(self, bundle_id):
+        self._pending.pop(bundle_id, None)
+        self._hidden.add(bundle_id)
+
+    def mark_visible(self, bundle_id):
+        self._pending.pop(bundle_id, None)
+        self._hidden.discard(bundle_id)
+
+    def forget(self, bundle_id):
+        """Forget pending/hidden state for an exited application."""
+        self._pending.pop(bundle_id, None)
+        self._hidden.discard(bundle_id)
+
+    def sync_hidden(self, stashed_bundles):
+        self._hidden = set(stashed_bundles or ())
+        for bid in list(self._pending):
+            if bid in self._hidden:
+                del self._pending[bid]
+
+    def stats(self):
+        return {
+            "hideDebounceMs": self.hide_debounce_ms,
+            "pendingCount": len(self._pending),
+            "pendingBundles": sorted(self._pending),
+            "hiddenCount": len(self._hidden),
+            "hiddenBundles": sorted(self._hidden),
+            "cancelledHides": self.cancelled_hides,
+            "deferredHides": self.deferred_hides,
+            "committedHides": self.committed_hides,
+            "immediateRestores": self.immediate_restores,
+            "unknownFailSafeEvents": self.unknown_fail_safe_events,
+        }

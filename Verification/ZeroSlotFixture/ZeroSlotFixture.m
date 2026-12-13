@@ -172,6 +172,7 @@ static BOOL windowIsFullscreen(NSWindow *w) {
         @"pid": @(getpid()),
         @"bundleId": NSBundle.mainBundle.bundleIdentifier ?: @"",
         @"activationPolicy": policyName(NSApp.activationPolicy),
+        @"appHidden": NSApp.isHidden ? @YES : @NO,
         @"windowCount": @(_entries.count),
         @"minimizedCount": @(minimized),
         @"fullscreenCount": @(fullscreen),
@@ -760,6 +761,138 @@ static BOOL windowIsFullscreen(NSWindow *w) {
             if (!ok && errCode) resp[@"error"] = errCode;
             sendJSONAndClose(clientFd, resp);
         }];
+        return;
+    }
+
+    if ([cmd isEqualToString:@"hide-app"]) {
+        if (NSApp.isHidden) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"hide-app" ok:YES];
+            resp[@"alreadyHidden"] = @YES;
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        __block BOOL replied = NO;
+        __block BOOL triedFallback = NO;
+        __block id observer = nil;
+        __block dispatch_source_t pollTimer = nil;
+        double startTime = NSProcessInfo.processInfo.systemUptime;
+        double deadline = startTime + 3.0;
+
+        void (^finish)(void) = ^{
+            if (replied) return;
+            replied = YES;
+            if (pollTimer) {
+                dispatch_source_cancel(pollTimer);
+                pollTimer = nil;
+            }
+            if (observer) {
+                [NSNotificationCenter.defaultCenter removeObserver:observer];
+                observer = nil;
+            }
+            BOOL ok = NSApp.isHidden;
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"hide-app" ok:ok];
+            resp[@"usedRunningAppHideFallback"] = triedFallback ? @YES : @NO;
+            if (!ok) resp[@"error"] = @"hide_app_timeout";
+            sendJSONAndClose(clientFd, resp);
+        };
+
+        observer = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidHideNotification
+                                                                   object:NSApp
+                                                                    queue:NSOperationQueue.mainQueue
+                                                               usingBlock:^(__unused NSNotification *note) {
+            finish();
+        }];
+        pollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(pollTimer, dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), 40 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(pollTimer, ^{
+            double now = NSProcessInfo.processInfo.systemUptime;
+            if (NSApp.isHidden) {
+                finish();
+                return;
+            }
+            if (!triedFallback && now >= startTime + 0.35) {
+                triedFallback = YES;
+                [[NSRunningApplication currentApplication] hide];
+                if (NSApp.isHidden) {
+                    finish();
+                    return;
+                }
+            }
+            if (now >= deadline) {
+                finish();
+            }
+        });
+        dispatch_resume(pollTimer);
+        [NSApp hide:nil];
+        if (NSApp.isHidden) {
+            finish();
+        }
+        return;
+    }
+
+    if ([cmd isEqualToString:@"unhide-app"]) {
+        if (!NSApp.isHidden) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"unhide-app" ok:YES];
+            resp[@"alreadyVisible"] = @YES;
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        __block BOOL replied = NO;
+        __block BOOL triedFallback = NO;
+        __block id observer = nil;
+        __block dispatch_source_t pollTimer = nil;
+        double startTime = NSProcessInfo.processInfo.systemUptime;
+        double deadline = startTime + 3.0;
+
+        void (^finish)(void) = ^{
+            if (replied) return;
+            replied = YES;
+            if (pollTimer) {
+                dispatch_source_cancel(pollTimer);
+                pollTimer = nil;
+            }
+            if (observer) {
+                [NSNotificationCenter.defaultCenter removeObserver:observer];
+                observer = nil;
+            }
+            BOOL ok = !NSApp.isHidden;
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"unhide-app" ok:ok];
+            resp[@"usedRunningAppUnhideFallback"] = triedFallback ? @YES : @NO;
+            if (!ok) resp[@"error"] = @"unhide_app_timeout";
+            sendJSONAndClose(clientFd, resp);
+        };
+
+        observer = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidUnhideNotification
+                                                                   object:NSApp
+                                                                    queue:NSOperationQueue.mainQueue
+                                                               usingBlock:^(__unused NSNotification *note) {
+            finish();
+        }];
+        pollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(pollTimer, dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), 40 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(pollTimer, ^{
+            double now = NSProcessInfo.processInfo.systemUptime;
+            if (!NSApp.isHidden) {
+                finish();
+                return;
+            }
+            if (!triedFallback && now >= startTime + 0.35) {
+                triedFallback = YES;
+                [[NSRunningApplication currentApplication] unhide];
+                if (!NSApp.isHidden) {
+                    finish();
+                    return;
+                }
+            }
+            if (now >= deadline) {
+                finish();
+            }
+        });
+        dispatch_resume(pollTimer);
+        [NSApp unhideWithoutActivation];
+        if (!NSApp.isHidden) {
+            finish();
+        }
         return;
     }
 

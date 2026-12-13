@@ -317,6 +317,78 @@ def cmd_quit(args, sock_path: str) -> int:
     return 0 if ok else 1
 
 
+def cmd_rapid_cycle(args, sock_path: str) -> int:
+    if args.count < 1 or args.interval_ms < 0:
+        emit({"ok": False, "command": "rapid-cycle", "error": "invalid_parameters", "count": args.count, "intervalMs": args.interval_ms})
+        return 2
+    win_id = args.win_id
+    try:
+        initial = send_command(sock_path, "status", timeout=args.timeout)
+    except OSError as exc:
+        emit({"ok": False, "command": "rapid-cycle", "socket": sock_path, "error": "socket_unreachable", "detail": str(exc)})
+        return 1
+    if not initial.get("ok"):
+        emit({"ok": False, "command": "rapid-cycle", "socket": sock_path, "error": "status_failed", "initial": initial})
+        return 1
+
+    pid = initial["pid"]
+    bundle_id = initial.get("bundleId", "")
+    existing_ids = {w.get("id") for w in initial.get("windows", [])}
+    opened_initial = False
+    if win_id not in existing_ids:
+        open_init = send_command(sock_path, json.dumps({"cmd": "open-window", "id": win_id}), timeout=args.timeout)
+        if not open_init.get("ok"):
+            emit({"ok": False, "command": "rapid-cycle", "error": "initial_open_failed", "detail": open_init})
+            return 1
+        opened_initial = True
+
+    cycles = []
+    t_total = time.monotonic()
+    interval_s = args.interval_ms / 1000.0
+    try:
+        for i in range(1, args.count + 1):
+            t0 = time.monotonic()
+            c_resp = send_command(sock_path, json.dumps({"cmd": "close-window", "id": win_id}), timeout=args.timeout)
+            if not c_resp.get("ok") or c_resp.get("pid") != pid:
+                emit({"ok": False, "command": "rapid-cycle", "cycle": i, "error": "close_failed", "response": c_resp})
+                return 1
+            if interval_s > 0:
+                time.sleep(interval_s)
+            o_resp = send_command(sock_path, json.dumps({"cmd": "open-window", "id": win_id}), timeout=args.timeout)
+            if not o_resp.get("ok") or o_resp.get("pid") != pid:
+                emit({"ok": False, "command": "rapid-cycle", "cycle": i, "error": "open_failed", "response": o_resp})
+                return 1
+            cycles.append({
+                "cycle": i,
+                "closedWindowNumber": c_resp.get("windowNumber"),
+                "openedWindowNumber": o_resp.get("windowNumber"),
+                "cycleMs": round((time.monotonic() - t0) * 1000.0, 2),
+            })
+            if i < args.count and interval_s > 0:
+                time.sleep(interval_s)
+        final_status = send_command(sock_path, "status", timeout=args.timeout)
+    except OSError as exc:
+        emit({"ok": False, "command": "rapid-cycle", "socket": sock_path, "error": "cycle_socket_error", "detail": str(exc), "cycles": cycles})
+        return 1
+
+    ok = bool(final_status.get("ok") and final_status.get("pid") == pid and final_status.get("windowCount", 0) >= 1)
+    emit({
+        "ok": ok,
+        "command": "rapid-cycle",
+        "pid": pid,
+        "bundleId": bundle_id,
+        "socket": sock_path,
+        "id": win_id,
+        "count": args.count,
+        "intervalMs": args.interval_ms,
+        "openedInitial": opened_initial,
+        "totalElapsedMs": round((time.monotonic() - t_total) * 1000.0, 2),
+        "cycles": cycles,
+        "finalStatus": final_status,
+    })
+    return 0 if ok else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Deterministic controller for ZeroSlotFixture / ZeroSlotFixtureB")
     parser.add_argument("--app", default="ZeroSlotFixture", help="Named app (ZeroSlotFixture|ZeroSlotFixtureB) or .app path")
@@ -351,6 +423,12 @@ def main() -> int:
     p_fs_out.add_argument("--id", dest="win_id", required=True, help="Window ID to exit fullscreen")
 
     sub.add_parser("close-windows", help="Close all windows while keeping process alive")
+    sub.add_parser("hide-app", help="Hide the fixture application (Cmd+H / [NSApp hide:nil])")
+    sub.add_parser("unhide-app", help="Unhide the fixture application without activation")
+    p_cycle = sub.add_parser("rapid-cycle", help="Rapidly oscillate close-window -> open-window in one process")
+    p_cycle.add_argument("--count", type=int, default=5, help="Number of close->open cycles (default: 5)")
+    p_cycle.add_argument("--interval-ms", type=int, default=80, help="Delay in ms between close and open (default: 80)")
+    p_cycle.add_argument("--id", dest="win_id", default="w1", help="Window ID to cycle (default: w1)")
     sub.add_parser("quit", help="Gracefully exit fullscreen, terminate fixture, and remove socket")
 
     args = parser.parse_args()
@@ -385,6 +463,12 @@ def main() -> int:
         return cmd_json(args, sock_path, "exit-fullscreen", {"cmd": "exit-fullscreen", "id": args.win_id})
     if args.command == "close-windows":
         return cmd_json(args, sock_path, "close-windows", {"cmd": "close-windows"})
+    if args.command == "hide-app":
+        return cmd_json(args, sock_path, "hide-app", {"cmd": "hide-app"})
+    if args.command == "unhide-app":
+        return cmd_json(args, sock_path, "unhide-app", {"cmd": "unhide-app"})
+    if args.command == "rapid-cycle":
+        return cmd_rapid_cycle(args, sock_path)
     if args.command == "quit":
         return cmd_quit(args, sock_path)
     return 2

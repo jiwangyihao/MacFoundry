@@ -214,15 +214,41 @@ def run_multi_window_scenario(args, baseline):
             "verifiedStableSeconds": 2.5,
         }
 
+        def minimize_expect_known_home(win_id, label):
+            retries = []
+            for attempt in range(1, 4):
+                st_min, _ = run_json(ctl_a + ["minimize-window", "--id", win_id])
+                assert st_min["ok"] is True and st_min["windowCount"] == 1 and st_min["minimizedCount"] == 1, st_min
+                assert st_min["windows"][0]["id"] == win_id and st_min["windows"][0]["minimized"] is True, st_min
+                ev = obs.wait_for(
+                    lambda e: e.get("bundle") == BUNDLE_A and (
+                        (e.get("decision") == "show" and e.get("reason") == "minimized_on_known_home")
+                        or (e.get("decision") == "unknown" and e.get("reason") == "minimized_home_unknown")
+                        or e.get("decision") == "hide"
+                    ),
+                    label,
+                )
+                assert ev.get("decision") != "hide", f"unexpected hide on minimize ({label}): {ev}"
+                if ev.get("decision") == "show" and ev.get("reason") == "minimized_on_known_home":
+                    return st_min, ev, retries
+                assert ev.get("effective") == 1, f"lost effective=1 on transient animation timeout: {ev}"
+                retries.append({"attempt": attempt, "event": ev})
+                st_rec, _ = run_json(ctl_a + ["unminimize-window", "--id", win_id])
+                assert st_rec["ok"] is True and st_rec["minimizedCount"] == 0, st_rec
+                obs.wait_for(
+                    lambda e: e.get("bundle") == BUNDLE_A and e.get("decision") == "show" and e.get("reason") == "normal_on_current_desktop",
+                    f"{label} recovery unminimize show",
+                )
+                time.sleep(0.35)
+            raise RuntimeError(f"{label} still hit animation AX timeout after retries: {retries}")
+
         # 4. minimize-window --id w2 -> still show (minimized_on_known_home)
-        st_min2, _ = run_json(ctl_a + ["minimize-window", "--id", "w2"])
-        assert st_min2["ok"] is True and st_min2["windowCount"] == 1 and st_min2["minimizedCount"] == 1, st_min2
-        assert st_min2["windows"][0]["id"] == "w2" and st_min2["windows"][0]["minimized"] is True, st_min2
-        obs_min2 = obs.wait_for(
-            lambda e: e.get("bundle") == BUNDLE_A and e.get("decision") == "show" and e.get("reason") == "minimized_on_known_home",
-            "minimize w2 keeps show (minimized_on_known_home)",
-        )
-        result["steps"]["4_minimize_w2"] = {"fixture": st_min2, "observer": obs_min2}
+        st_min2, obs_min2, min2_retries = minimize_expect_known_home("w2", "minimize w2 keeps show (minimized_on_known_home)")
+        result["steps"]["4_minimize_w2"] = {
+            "fixture": st_min2,
+            "observer": obs_min2,
+            "animationTimeoutRetries": min2_retries,
+        }
 
         # 5. unminimize-window --id w2 -> show (normal_on_current_desktop), then re-minimize to test closing minimized w2
         st_unmin2, _ = run_json(ctl_a + ["unminimize-window", "--id", "w2"])
@@ -232,17 +258,13 @@ def run_multi_window_scenario(args, baseline):
             lambda e: e.get("bundle") == BUNDLE_A and e.get("decision") == "show" and e.get("reason") == "normal_on_current_desktop",
             "unminimize w2 returns to normal_on_current_desktop",
         )
-        st_remin2, _ = run_json(ctl_a + ["minimize-window", "--id", "w2"])
-        assert st_remin2["ok"] is True and st_remin2["minimizedCount"] == 1, st_remin2
-        obs_remin2 = obs.wait_for(
-            lambda e: e.get("bundle") == BUNDLE_A and e.get("decision") == "show" and e.get("reason") == "minimized_on_known_home",
-            "re-minimize w2 before final close",
-        )
+        st_remin2, obs_remin2, remin2_retries = minimize_expect_known_home("w2", "re-minimize w2 before final close")
         result["steps"]["5_unminimize_and_reminimize_w2"] = {
             "unminimize": st_unmin2,
             "observerUnminimize": obs_unmin2,
             "reminimize": st_remin2,
             "observerReminimize": obs_remin2,
+            "animationTimeoutRetries": remin2_retries,
         }
 
         # 6. close-window --id w2 -> 0 windows -> hide (no_current_windows)

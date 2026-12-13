@@ -31,14 +31,15 @@ import dock_identity as base
 from dock_readonly_hook import list_diagnostic_ips, verify_post_unload_rpc
 from frida_cache import inspect_extracted_cache, record_inherited_cache, short_frida_cache
 import complex_scenarios
+import everyday_soak
 from zero_slot_policy import (
+    DEFAULT_HIDE_DEBOUNCE_MS,
     DEFAULT_PROTECTED_BUNDLE_IDS,
     VALID_POLICY_MODES,
     ZeroSlotPolicy,
     build_policy,
     normalize_observer_decision,
 )
-
 OUT = ROOT / "build/dock-zero-slot"
 PROBE = Path(__file__).with_name("DockZeroSlotProbe.js")
 DEFAULT_DYLIB = OUT / "libew_dock_zero_slot_arm64e.dylib"
@@ -281,18 +282,26 @@ def verify_5_state_transitions(states, expected_dock_pid, uninstall_info, post_u
 
 
 class SpaceObserverStream:
-    """Continuous space-observer child so minimized home-Space history stays warm."""
-    def __init__(self, binary, bundle_id, directory):
+    """Continuous space-observer child with optional automatic crash recovery."""
+    def __init__(self, binary, bundle_id, directory, auto_restart=False):
         self.binary = Path(binary)
         self.bundle_id = bundle_id
-        self.log_path = Path(directory) / "space-observer.ndjson"
-        self.stderr_path = Path(directory) / "space-observer.stderr"
+        self.directory = Path(directory)
+        self.auto_restart = bool(auto_restart)
+        self.log_path = self.directory / "space-observer.ndjson"
+        self.stderr_path = self.directory / "space-observer.stderr"
         self.proc = None
         self.latest = {}
         self.history = []
         self._buf = bytearray()
+        self.restart_count = 0
+        self.restart_events = []
 
-    def start(self):
+    @property
+    def pid(self):
+        return self.proc.pid if (self.proc is not None and self.proc.poll() is None) else None
+
+    def _spawn(self):
         args = [str(self.binary)]
         if self.bundle_id:
             args.extend(["--bundle", self.bundle_id])
@@ -300,8 +309,73 @@ class SpaceObserverStream:
             args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )
 
+    def start(self):
+        self._buf.clear()
+        self._spawn()
+
+    def _close_proc_pipes(self):
+        if self.proc is None:
+            return ""
+        err_text = ""
+        if self.proc.stderr:
+            try:
+                err_text = self.proc.stderr.read().decode("utf-8", errors="replace")
+            except Exception:
+                err_text = ""
+            try:
+                if err_text:
+                    with self.stderr_path.open("a") as f:
+                        f.write(err_text)
+            except Exception:
+                pass
+            try:
+                self.proc.stderr.close()
+            except Exception:
+                pass
+        if self.proc.stdout:
+            try:
+                self.proc.stdout.close()
+            except Exception:
+                pass
+        return err_text
+
+    def _restart_if_needed(self, reason="unexpected_exit"):
+        if not self.auto_restart:
+            return None
+        t0 = time.monotonic()
+        old_pid = self.proc.pid if self.proc else None
+        old_rc = self.proc.poll() if self.proc else None
+        err_text = self._close_proc_pipes()
+        self._buf.clear()
+        self._spawn()
+        new_pid = self.proc.pid
+        # Wait briefly for first valid NDJSON record from the restarted observer.
+        ready_records = []
+        deadline = t0 + 2.0
+        while time.monotonic() < deadline:
+            recs, eof = self._read_available_once(min(0.1, max(0.0, deadline - time.monotonic())))
+            if recs:
+                ready_records.extend(recs)
+                break
+            if eof:
+                break
+        recovery_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        self.restart_count += 1
+        ev = {
+            "restartIndex": self.restart_count,
+            "reason": reason,
+            "oldPid": old_pid,
+            "oldReturnCode": old_rc,
+            "newPid": new_pid,
+            "recoveryDurationMs": recovery_ms,
+            "firstRecordReceived": bool(ready_records),
+            "stderrSnippet": err_text.strip()[:300],
+        }
+        self.restart_events.append(ev)
+        return ready_records
+
     def _consume_buffered_lines(self):
-        consumed = False
+        records = []
         while True:
             nl = self._buf.find(b"\n")
             if nl < 0:
@@ -318,22 +392,66 @@ class SpaceObserverStream:
             bid = rec.get("bundle")
             if bid:
                 self.latest[bid] = rec
-            consumed = True
-        return consumed
+            records.append(rec)
+        return records
 
-    def _drain_available(self, wait_timeout):
+    def _read_available_once(self, wait_timeout):
         if not self.proc or not self.proc.stdout:
-            return False
-        consumed = self._consume_buffered_lines()
+            return [], True
+        records = self._consume_buffered_lines()
         fd = self.proc.stdout.fileno()
-        ready, _, _ = select.select([fd], [], [], 0.0 if consumed else max(0.0, wait_timeout))
+        ready, _, _ = select.select([fd], [], [], 0.0 if records else max(0.0, wait_timeout))
         if not ready:
-            return consumed
+            return records, (self.proc.poll() is not None)
         chunk = os.read(fd, 4096)
         if not chunk:
-            return consumed
+            return records, True
         self._buf.extend(chunk)
-        return self._consume_buffered_lines() or consumed
+        records.extend(self._consume_buffered_lines())
+        return records, False
+
+    def drain_events(self, wait_timeout=0.0):
+        """Drain newly arrived NDJSON records; auto-restart observer on crash if enabled."""
+        if self.proc is None:
+            return []
+        if self.proc.poll() is not None:
+            recs, _ = self._read_available_once(0.0)
+            if self.auto_restart:
+                restarted = self._restart_if_needed(reason="process_exited")
+                if restarted:
+                    recs.extend(restarted)
+                return recs
+            err = self._close_proc_pipes()
+            raise RuntimeError(f"space-observer exited early ({self.proc.returncode}): {err.strip()}")
+        recs, eof = self._read_available_once(wait_timeout)
+        if eof:
+            if self.proc.poll() is None:
+                try:
+                    self.proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
+            if self.auto_restart:
+                restarted = self._restart_if_needed(reason="stdout_eof")
+                if restarted:
+                    recs.extend(restarted)
+                return recs
+            err = self._close_proc_pipes()
+            raise RuntimeError(f"space-observer exited early ({self.proc.returncode}): {err.strip()}")
+        # Drain any immediately queued extra chunks without blocking.
+        while self.proc is not None and self.proc.poll() is None:
+            more, eof2 = self._read_available_once(0.0)
+            if more:
+                recs.extend(more)
+                continue
+            if eof2 and self.auto_restart:
+                restarted = self._restart_if_needed(reason="stdout_eof")
+                if restarted:
+                    recs.extend(restarted)
+            break
+        return recs
+
+    def _drain_available(self, wait_timeout):
+        return bool(self.drain_events(wait_timeout))
 
     def wait_for(self, bundle_id, expected_decision=None, expected_reason=None,
                  expected_space=None, exclude_space=None, timeout=6.0):
@@ -355,8 +473,8 @@ class SpaceObserverStream:
                     f"space-observer did not reach decision={expected_decision} reason={expected_reason} "
                     f"space={expected_space} exclude_space={exclude_space} for {bundle_id}; latest={cur}"
                 )
-            if self.proc.poll() is not None:
-                err = self.proc.stderr.read().decode("utf-8", errors="replace") if self.proc.stderr else ""
+            if self.proc.poll() is not None and not self.auto_restart:
+                err = self._close_proc_pipes()
                 raise RuntimeError(f"space-observer exited early ({self.proc.returncode}): {err.strip()}")
             self._drain_available(min(rem, 0.2))
 
@@ -370,14 +488,8 @@ class SpaceObserverStream:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=2)
-        if self.proc.stderr:
-            self.stderr_path.write_text(self.proc.stderr.read().decode("utf-8", errors="replace"))
-            self.proc.stderr.close()
-        if self.proc.stdout:
-            self.proc.stdout.close()
+        self._close_proc_pipes()
         self.proc = None
-
-
 def inspect_dock_tiles(inspector_bin, bundle_id, directory, label):
     res = base.command([inspector_bin, "--bundle-id", bundle_id, "--summary"], directory, label, timeout=5)
     base.require(res.returncode == 0, f"{label}: DockTileInspector exited {res.returncode}: {res.stderr.strip()}")
@@ -687,8 +799,19 @@ def main():
     parser.add_argument("--policy-file", type=Path, default=None,
                         help="Optional JSON policy file (policyMode, includeBundleIds, excludeBundleIds)")
     parser.add_argument("--mode",
-                        choices=("verify-5-states", "verify-complex-nondisruptive", "verify-spaces-fullscreen", "apply-once"),
+                        choices=(
+                            "verify-5-states",
+                            "verify-complex-nondisruptive",
+                            "verify-spaces-fullscreen",
+                            "verify-everyday-edges",
+                            "verify-soak",
+                            "apply-once",
+                        ),
                         default="verify-5-states")
+    parser.add_argument("--hide-debounce-ms", type=float, default=DEFAULT_HIDE_DEBOUNCE_MS,
+                        help="Asymmetric hide debounce in ms (default: 250; show/unknown always 0ms)")
+    parser.add_argument("--soak-seconds", type=float, default=60.0,
+                        help="Soak duration in seconds for --mode verify-soak (default: 60)")
     parser.add_argument("--space-observer", type=Path, default=DEFAULT_SPACE_OBSERVER)
     parser.add_argument("--fixture-ctl", type=Path, default=DEFAULT_FIXTURE_CTL)
     parser.add_argument("--tile-inspector", type=Path, default=DEFAULT_TILE_INSPECTOR)
@@ -696,11 +819,26 @@ def main():
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--output-dir", type=Path, default=OUT)
     args = parser.parse_args()
-    if not 0 < args.timeout <= 180:
-        parser.error("timeout must be between 0 (exclusive) and 180 seconds")
+    if not 0 < args.timeout <= 600:
+        parser.error("timeout must be between 0 (exclusive) and 600 seconds")
+    if not 0.0 <= args.hide_debounce_ms <= 5000.0:
+        parser.error("hide-debounce-ms must be between 0 and 5000")
+    if not 5.0 <= args.soak_seconds <= 600.0:
+        parser.error("soak-seconds must be between 5 and 600")
+    if args.mode == "verify-soak" and args.timeout < args.soak_seconds + 45.0:
+        args.timeout = min(600.0, args.soak_seconds + 60.0)
     signal.signal(signal.SIGTERM, base.interrupted)
 
-    default_pmode = "all-non-pinned" if args.mode in ("verify-complex-nondisruptive", "verify-spaces-fullscreen") else "scoped"
+    default_pmode = (
+        "all-non-pinned"
+        if args.mode in (
+            "verify-complex-nondisruptive",
+            "verify-spaces-fullscreen",
+            "verify-everyday-edges",
+            "verify-soak",
+        )
+        else "scoped"
+    )
     includes = list(args.include_bundle_id)
     if args.target_bundle_id and (args.policy_mode or default_pmode) == "scoped" and not includes and not args.policy_file:
         includes.append(args.target_bundle_id)
@@ -712,7 +850,6 @@ def main():
         default_mode=default_pmode,
     )
     args._policy = policy
-
     output_dir = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -734,8 +871,8 @@ def main():
         "dylibSHA256": dylib_digest,
         "targetBundleId": args.target_bundle_id,
         "policy": policy.to_dict(),
+        "hideDebounceMs": args.hide_debounce_ms,
         "challenge": secrets.token_hex(32),
-        "ownerOptIn": args.owner_opt_in,
         "probeApproved": args.approve_probe_sha256 == probe_digest,
         "dylibApproved": bool(dylib_digest) and args.approve_dylib_sha256 == dylib_digest,
         "target": "com.apple.dock",
@@ -761,14 +898,13 @@ def main():
                          f"verify-5-states must target {DEFAULT_FIXTURE_BUNDLE} to protect user apps")
             base.require(args.fixture_ctl.is_file(), f"zero_slot_fixture_ctl.py not found: {args.fixture_ctl}")
             base.require(args.tile_inspector.is_file(), f"DockTileInspector not found: {args.tile_inspector}")
-        elif args.mode in ("verify-complex-nondisruptive", "verify-spaces-fullscreen"):
+        elif args.mode in ("verify-complex-nondisruptive", "verify-spaces-fullscreen", "verify-everyday-edges", "verify-soak"):
             base.require(policy.policy_mode == "all-non-pinned",
                          f"{args.mode} requires --policy-mode all-non-pinned")
             base.require(args.fixture_ctl.is_file(), f"zero_slot_fixture_ctl.py not found: {args.fixture_ctl}")
             base.require(args.tile_inspector.is_file(), f"DockTileInspector not found: {args.tile_inspector}")
             if args.mode == "verify-spaces-fullscreen":
                 base.require(args.mc_controls.is_file(), f"mc-controls binary not found: {args.mc_controls}")
-
         ips_before = list_diagnostic_ips()
         evidence["ipsBefore"] = ips_before
         evidence["stage"] = "preflight"
@@ -940,6 +1076,14 @@ def main():
             )
         elif args.mode == "verify-spaces-fullscreen":
             complex_scenarios.run_verify_spaces_fullscreen(
+                args, before, source, dylib_path, directory, evidence, sys.modules[__name__],
+            )
+        elif args.mode == "verify-everyday-edges":
+            everyday_soak.run_verify_everyday_edges(
+                args, before, source, dylib_path, directory, evidence, sys.modules[__name__],
+            )
+        elif args.mode == "verify-soak":
+            everyday_soak.run_verify_soak(
                 args, before, source, dylib_path, directory, evidence, sys.modules[__name__],
             )
         else:

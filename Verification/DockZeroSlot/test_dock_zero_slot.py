@@ -434,5 +434,259 @@ class PolicyEngineAndMultiAppBoundaries(unittest.TestCase):
             cs.verify_spaces_fullscreen_metrics(bad_topo, 719, un_fs, {"rejected": True}, True, dzs.verify_post_unload_rpc)
 
 
+class DebouncerAndSoakBoundaries(unittest.TestCase):
+    def test_asymmetric_debouncer_cancels_rapid_oscillation_and_commits_after_250ms(self):
+        import zero_slot_policy as zp
+        now = [100.0]
+        deb = zp.AsymmetricHideDebouncer(hide_debounce_ms=250.0, clock=lambda: now[0])
+        bid = "com.extensionworkbench.ZeroSlotFixture"
+
+        # 8 rapid 60ms hide->show oscillations (<250ms) MUST emit 0 hide_now.
+        for _ in range(8):
+            a_hide = deb.feed(bid, "hide")
+            self.assertEqual(a_hide.action, "pending_hide")
+            self.assertTrue(deb.is_pending(bid))
+            now[0] += 0.060
+            self.assertEqual(deb.flush_due(), [])
+            a_show = deb.feed(bid, "show")
+            self.assertEqual(a_show.action, "cancelled_hide")
+            self.assertTrue(a_show.cancelled_pending)
+            self.assertFalse(deb.is_pending(bid))
+            self.assertFalse(deb.is_hidden(bid))
+            now[0] += 0.040
+        self.assertEqual(deb.cancelled_hides, 8)
+        self.assertEqual(deb.committed_hides, 0)
+
+        # Sustained hide: still pending at 249ms, commits at 250ms.
+        a0 = deb.feed(bid, "hide")
+        self.assertEqual(a0.action, "pending_hide")
+        now[0] += 0.249
+        self.assertEqual(deb.flush_due(), [])
+        self.assertFalse(deb.is_hidden(bid))
+        now[0] += 0.002
+        due = deb.flush_due()
+        self.assertEqual(len(due), 1)
+        self.assertEqual(due[0].action, "hide_now")
+        self.assertEqual(due[0].bundle_id, bid)
+        self.assertTrue(deb.is_hidden(bid))
+        self.assertEqual(deb.committed_hides, 1)
+
+    def test_show_and_cmd_h_unknown_restore_immediately_in_0ms_and_never_hide(self):
+        import zero_slot_policy as zp
+        now = [50.0]
+        deb = zp.AsymmetricHideDebouncer(hide_debounce_ms=250.0, clock=lambda: now[0])
+        bid = "com.apple.TextEdit"
+
+        # Unknown (Cmd+H) while visible never schedules hide even after >400ms.
+        a_u = deb.feed(bid, "unknown")
+        self.assertEqual(a_u.action, "noop")
+        now[0] += 0.5
+        self.assertEqual(deb.flush_due(), [])
+        self.assertFalse(deb.is_hidden(bid))
+
+        # Unknown (Cmd+H) during pending hide cancels in 0ms with 0 hideOps.
+        deb.feed(bid, "hide")
+        now[0] += 0.100
+        a_cancel = deb.feed(bid, "unknown")
+        self.assertEqual(a_cancel.action, "cancelled_hide")
+        self.assertTrue(a_cancel.cancelled_pending)
+        now[0] += 0.5
+        self.assertEqual(deb.flush_due(), [])
+        self.assertEqual(deb.committed_hides, 0)
+
+        # Already hidden -> show restores in 0ms (no clock advance).
+        deb.feed(bid, "hide")
+        now[0] += 0.260
+        self.assertEqual(len(deb.flush_due()), 1)
+        self.assertTrue(deb.is_hidden(bid))
+        a_res = deb.feed(bid, "show")
+        self.assertEqual(a_res.action, "restore_now")
+        self.assertFalse(deb.is_hidden(bid))
+
+        # Already hidden -> unknown (Cmd+H / census unreadable) ALSO restores in 0ms.
+        deb.feed(bid, "hide")
+        now[0] += 0.260
+        deb.flush_due()
+        self.assertTrue(deb.is_hidden(bid))
+        a_res_u = deb.feed(bid, "unknown")
+        self.assertEqual(a_res_u.action, "restore_now")
+        self.assertFalse(deb.is_hidden(bid))
+        self.assertEqual(deb.immediate_restores, 2)
+
+        # App exit forget() clears pending/hidden cleanly without false restore.
+        deb.feed(bid, "hide")
+        deb.forget(bid)
+        now[0] += 0.5
+        self.assertEqual(deb.flush_due(), [])
+        self.assertFalse(deb.is_hidden(bid))
+        self.assertFalse(deb.is_pending(bid))
+
+    def test_everyday_edges_and_soak_verifier_boundaries(self):
+        import everyday_soak as es
+        a_bid, te_bid = es.FIXTURE_A_BUNDLE, es.TEXTEDIT_BUNDLE
+
+        def sdock(bid, present, app_n, total_n, width):
+            return {
+                "dockPid": 14477,
+                "applicationTileCount": app_n,
+                "totalTileCount": total_n,
+                "minimizedWindowTileCount": 0,
+                "matchedTileCount": int(present),
+                "matchedTiles": ([{"frame": {"width": 68.0}}] if present else []),
+                "axListFrame": {"width": width},
+                "bundleSlots": {bid: {"slotPresent": present, "matchedTileCount": int(present)}},
+            }
+
+        edge_steps = {
+            "edge1_cmd_h_zero_false_hide": {
+                "observerHidden": {"decision": "unknown"},
+                "dockHidden": sdock(a_bid, True, 11, 14, 930.0),
+                "hideOpsDeltaDuringCmdH": 0,
+                "observerUnhidden": {"decision": "show"},
+                "dockUnhidden": sdock(a_bid, True, 11, 14, 930.0),
+            },
+            "edge2_rapid_debounce_zero_flicker": {
+                "rapidCycleCount": 8,
+                "hideOpsDeltaDuringRapid": 0,
+                "dockAfterRapid": sdock(a_bid, True, 11, 14, 930.0),
+                "dockBeforeCollapse": sdock(a_bid, True, 11, 14, 930.0),
+                "dockCollapsed": sdock(a_bid, False, 10, 13, 862.0),
+            },
+            "edge3_hidden_quit_and_relaunch": {
+                "oldPid": 50001, "newPid": 50099,
+                "dropOpsDelta": 1,
+                "statusAfterQuit": {"data": {"stashedCount": 0, "dropOps": 1}},
+                "dockAfterQuit": sdock(a_bid, False, 10, 13, 862.0),
+                "dockRelaunched": sdock(a_bid, True, 11, 14, 930.0),
+                "dockBeforeRecollapse": sdock(a_bid, True, 11, 14, 930.0),
+                "dockRecollapsed": sdock(a_bid, False, 10, 13, 862.0),
+            },
+            "edge4_real_textedit": {
+                "dockOpen": sdock(te_bid, True, 11, 14, 930.0),
+                "observerCmdH": {"decision": "unknown"},
+                "hideOpsDeltaDuringCmdH": 0,
+                "dockCmdH": sdock(te_bid, True, 11, 14, 930.0),
+                "dockBeforeCollapse": sdock(te_bid, True, 11, 14, 930.0),
+                "dockCollapsed": sdock(te_bid, False, 10, 13, 862.0),
+                "dockBeforeUnload": sdock(te_bid, False, 10, 13, 862.0),
+                "dockAfterUnload": sdock(te_bid, True, 11, 14, 930.0),
+            },
+        }
+        m = es.verify_everyday_edges_metrics(
+            edge_steps, 14477, valid_uninstall(), {"rejected": True}, True, dzs.verify_post_unload_rpc,
+        )
+        self.assertEqual(m["edge2RapidHideOpsDelta"], 0)
+        self.assertEqual(m["edge4TextEditCollapsePx"], 68.0)
+        self.assertEqual(m["edge4TextEditUnloadRestorePx"], 68.0)
+
+        # Cmd+H leak, rapid flicker, missing dead-slot drop, or TextEdit false hide MUST FAIL.
+        for name, mutate in (
+            ("cmd_h_leaked_hide", lambda s: s["edge1_cmd_h_zero_false_hide"].__setitem__("hideOpsDeltaDuringCmdH", 1)),
+            ("rapid_leaked_hide", lambda s: s["edge2_rapid_debounce_zero_flicker"].__setitem__("hideOpsDeltaDuringRapid", 1)),
+            ("dead_slot_not_dropped", lambda s: s["edge3_hidden_quit_and_relaunch"].__setitem__("dropOpsDelta", 0)),
+            ("textedit_cmd_h_hidden", lambda s: s["edge4_real_textedit"].__setitem__("dockCmdH", sdock(te_bid, False, 10, 13, 862.0))),
+        ):
+            with self.subTest(case=name), self.assertRaises(RuntimeError):
+                bad = copy.deepcopy(edge_steps)
+                mutate(bad)
+                es.verify_everyday_edges_metrics(bad, 14477, valid_uninstall(), {"rejected": True}, True, dzs.verify_post_unload_rpc)
+
+        # Soak verifier checks.
+        samples = [
+            {
+                "sample": i + 1, "elapsedSec": float(i * 5),
+                "controller": {"pid": 100, "rssMB": 28.0 + i * 0.1, "cpuPct": 0.5},
+                "worker": {"pid": 101, "rssMB": 32.0 + i * 0.1, "cpuPct": 0.8},
+                "spaceObserver": {"pid": 200 if i < 6 else 201, "rssMB": 14.0, "cpuPct": 0.3, "restartCount": 0 if i < 6 else 1},
+                "dock": {"pid": 14477, "rssMB": 72.0 + i * 0.1, "cpuPct": 1.0, "axResponsive": True, "axError": 0, "protectedStashed": []},
+            }
+            for i in range(13)
+        ]
+        soak = {
+            "durationSec": 60.2,
+            "samples": samples,
+            "rounds": [{"round": r} for r in range(1, 6)],
+            "observerRestartEvents": [{"oldPid": 200, "newPid": 201, "recoveryDurationMs": 320.5}],
+            "postRecoveryVerified": True,
+        }
+        un_soak = copy.deepcopy(valid_uninstall())
+        un_soak["moduleUninstall"]["data"].update({"restoredCount": 0, "hideOps": 5, "restoreOps": 3, "dropOps": 2})
+        sm = es.verify_soak_metrics(soak, 14477, 60.0, un_soak, {"rejected": True}, True, dzs.verify_post_unload_rpc)
+        self.assertEqual(sm["observerRestartCount"], 1)
+        self.assertEqual(sm["axResponseRatePct"], 100.0)
+
+        for name, mutate in (
+            ("no_observer_restart", lambda s: s["observerRestartEvents"].clear()),
+            ("slow_observer_recovery", lambda s: s["observerRestartEvents"][0].__setitem__("recoveryDurationMs", 2500.0)),
+            ("ax_error", lambda s: s["samples"][4]["dock"].__setitem__("axError", -25204)),
+            ("dock_pid_changed", lambda s: s["samples"][5]["dock"].__setitem__("pid", 99999)),
+            ("rss_leak", lambda s: s["samples"][-1]["dock"].__setitem__("rssMB", 120.0)),
+            ("protected_stashed", lambda s: s["samples"][2]["dock"].__setitem__("protectedStashed", ["com.tencent.xinWeChat"])),
+        ):
+            with self.subTest(case=name), self.assertRaises(RuntimeError):
+                bad = copy.deepcopy(soak)
+                mutate(bad)
+                es.verify_soak_metrics(bad, 14477, 60.0, un_soak, {"rejected": True}, True, dzs.verify_post_unload_rpc)
+
+    def test_debounced_controller_cancels_aliased_hide_via_live_onscreen_probe(self):
+        import everyday_soak as es
+        import zero_slot_policy as zp
+
+        bid = "com.extensionworkbench.ZeroSlotFixture"
+        now = [200.0]
+        live = [set([bid])]
+
+        class _FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            def call(self, payload):
+                self.calls.append(payload)
+                return {"data": {"action": "hidden" if payload.get("decision") == "hide" else "restored"}}
+
+        class _FakeObserver:
+            restart_count = 0
+            latest = {}
+
+            def drain_events(self, wait_timeout=0.0):
+                return []
+
+        pol = zp.build_policy(policy_mode="all-non-pinned")
+        deb = zp.AsymmetricHideDebouncer(hide_debounce_ms=250.0, clock=lambda: now[0])
+        cli = _FakeClient()
+        ctrl = es.DebouncedSlotController(cli, _FakeObserver(), pol, deb, onscreen_bundles_probe=lambda: set(live[0]))
+
+        # Observer emitted hide (aliased during rapid cycle or close animation), while window is still onscreen.
+        ctrl.process_record({"bundle": bid, "decision": "hide", "reason": "no_current_windows"})
+        self.assertTrue(deb.is_pending(bid))
+        now[0] += 0.260
+        ctrl.flush_due()
+        self.assertEqual(ctrl.hide_calls, 0)
+        self.assertEqual(ctrl.live_probe_cancels, 1)
+        self.assertEqual(deb.deferred_hides, 1)
+        self.assertTrue(deb.is_pending(bid))
+        self.assertFalse(deb.is_hidden(bid))
+
+        # Once onscreen window disappears (no second observer hide needed), commits after full 250ms silence.
+        live[0] = set()
+        now[0] += 0.200
+        ctrl.flush_due()
+        self.assertEqual(ctrl.hide_calls, 0)
+        now[0] += 0.060
+        ctrl.flush_due()
+        self.assertEqual(ctrl.hide_calls, 1)
+        self.assertTrue(deb.is_hidden(bid))
+
+        # If show arrives while deferred, cleanly cancels with 0 extra hideOps.
+        ctrl.process_record({"bundle": bid, "decision": "show", "reason": "normal_on_current_desktop"})
+        live[0] = {bid}
+        ctrl.process_record({"bundle": bid, "decision": "hide", "reason": "no_current_windows"})
+        now[0] += 0.260
+        ctrl.flush_due()
+        self.assertEqual(ctrl.hide_calls, 1)
+        ctrl.process_record({"bundle": bid, "decision": "show", "reason": "normal_on_current_desktop"})
+        self.assertEqual(deb.cancelled_hides, 1)
+        self.assertFalse(deb.is_pending(bid))
+
 if __name__ == "__main__":
     unittest.main()
