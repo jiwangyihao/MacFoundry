@@ -292,7 +292,12 @@ class FridaPersistentBackend(SessionBackend):
         rpc_lock = handle["rpc_lock"]
         script = handle["script"]
         hidden = handle["hidden_set"]
+        desired = handle.setdefault("desired_decisions", {})
         with rpc_lock:
+            if reason == "no_running_instance":
+                desired.pop(bundle, None)
+            else:
+                desired[bundle] = (decision, reason)
             if handle["detached_event"].is_set() or handle["session"].is_detached or handle["observer_stop"].is_set():
                 return
             if pdec.store_corrupt:
@@ -430,6 +435,7 @@ class FridaPersistentBackend(SessionBackend):
                 "frida": frida_mod,
                 "rpc_lock": rpc_lock,
                 "hidden_set": hidden_set,
+                "desired_decisions": {},
                 "observer_stop": observer_stop,
                 "observer_proc": None,
                 "observer_thread": None,
@@ -528,6 +534,7 @@ class FridaPersistentBackend(SessionBackend):
             if h["detached_event"].is_set() or h["session"].is_detached:
                 return {"restored": restored}
             hidden = h["hidden_set"]
+            applied = []
             for bundle in list(hidden):
                 pdec = policy_store.evaluate_bundle(bundle, "hide")
                 if not pdec.allow_hide:
@@ -537,7 +544,19 @@ class FridaPersistentBackend(SessionBackend):
                         restored.append(bundle)
                     except Exception:
                         pass
-        return {"restored": sorted(restored)}
+            for bundle, (dec, _) in list((h.get("desired_decisions") or {}).items()):
+                if dec == "hide" and bundle not in hidden:
+                    pdec = policy_store.evaluate_bundle(bundle, "hide")
+                    if pdec.allow_hide:
+                        try:
+                            res = h["script"].exports_sync.apply_decision(bundle, "hide", "")
+                            data = (res or {}).get("data") or {}
+                            if (res or {}).get("returnCode") == 0 and data.get("action") in ("hidden", "already_hidden"):
+                                hidden.add(bundle)
+                                applied.append(bundle)
+                        except Exception:
+                            pass
+        return {"restored": sorted(restored), "applied": sorted(applied)}
 
     def unload(self, active, reason):
         h = active.handle

@@ -530,6 +530,27 @@ class TwoGateAdmissionBoundaries(unittest.TestCase):
         self.assertTrue(any("wine64" in p for p in unrelated))
         self.assertTrue(any("bilibili" in p for p in unrelated))
 
+    def test_dock_zero_slot_passes_through_complex_and_spaces_modes_and_policy_mode(self):
+        dzs_js = self.root / "DockZeroSlotProbe.js"
+        dzs_js.write_text("// dzs probe" + chr(10), encoding="utf-8")
+        dzs_dylib = self.root / "libew_dock_zero_slot_arm64e.dylib"
+        dzs_dylib.write_bytes(b"FAKE_DZS_ARM64E")
+        self.store.env_enable()
+        self.store.approve_module("dock-zero-slot-probe", DOCK_BUNDLE_ID, module_path=dzs_js, module_kind=DOCK_ZERO_SLOT)
+        self.store.approve_module("dock-zero-slot-dylib", DOCK_BUNDLE_ID, module_path=dzs_dylib, module_kind=DOCK_ZERO_SLOT)
+        seen = []
+        def fake_zero_slot(spec, probe_sha, dylib_sha, timeout, directory):
+            seen.append((spec.options.get("dzs_mode"), spec.options.get("policy_mode"), timeout))
+            return 0, {"completed": True, "mode": spec.options.get("dzs_mode"), "policy": {"policyMode": "all-non-pinned"}, "finalSpaceTopology": [1], "sameDockProcessThroughout": True, "securityPolicyUnchanged": True, "bootargsUnchanged": True, "cache": {"runtimeCacheRemoved": True}, "recovery": {"attempted": False}, "newIpsReports": [], "worker": {"attachAttempts": 1}}
+        engine = FrameworkEngine(store=self.store, repo_root=REPO_ROOT, zero_slot_fn=fake_zero_slot, ips_fn=lambda: [], cache_cm_factory=fake_short_cache)
+        for mode_name in ("verify-complex-nondisruptive", "verify-spaces-fullscreen"):
+            spec = ProbeSpec("dock-zero-slot-probe", DOCK_ZERO_SLOT, dzs_js, DOCK_BUNDLE_ID, dylib_module_id="dock-zero-slot-dylib", dylib_path=dzs_dylib, options={"dzs_mode": mode_name, "policy_mode": "all_non_pinned"})
+            ev = engine.execute(spec, timeout=120.0)
+            self.assertTrue(ev["completed"], ev)
+            self.assertEqual(ev["mode"], mode_name)
+            self.assertEqual(ev["finalSpaceTopology"], [1])
+        self.assertEqual(seen, [("verify-complex-nondisruptive", "all_non_pinned", 120.0), ("verify-spaces-fullscreen", "all_non_pinned", 120.0)])
+
 
 if __name__ == "__main__":
     unittest.main()

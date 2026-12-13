@@ -136,6 +136,7 @@ def build_launchagent_plist(config):
         "--dylib-path", str(cfg.dylib_path),
         "--space-observer", str(cfg.space_observer_path),
         "--interval", str(cfg.interval),
+        "--max-failures", "5",
         "--events-log", str(cfg.events_path),
         "--status-file", str(cfg.status_path),
     ]
