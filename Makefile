@@ -5,7 +5,7 @@ FRIDA_PYTHON ?= $(FRIDA_VENV)/bin/python
 SYNC_SOURCE ?= wawa-dev:/root/dev/projects/ExtensionWorkbench
 MANAGED_DIR ?= /Users/jwyh/Developer/ExtensionWorkbench-managed
 
-.PHONY: all catalog check-catalog dock-observer check-dock-observer sdk-example check-sdk zero-slot-fixture dock-zero-slot check-dock-zero-slot check-zero-slot-alignment check-runtime check-daemon check-policy-and-service check-daemon-fixture-live check-frida-offline check-offline mac-sync mac-regression-offline mac-regression-fixture-daemon mac-regression-live
+.PHONY: all catalog check-catalog dock-observer check-dock-observer sdk-example check-sdk zero-slot-fixture dock-zero-slot check-dock-zero-slot check-zero-slot-alignment check-multi-window-alignment check-runtime check-daemon check-policy-and-service check-daemon-fixture-live check-frida-offline check-offline mac-sync mac-regression-offline mac-regression-fixture-daemon mac-regression-live mac-regression-live-spaces mac-regression-live-launchagent
 all: catalog native preflight dock-observer sdk-example zero-slot-fixture dock-zero-slot
 
 catalog: build/mf-catalog
@@ -41,6 +41,9 @@ check-dock-zero-slot:
 check-zero-slot-alignment:
 	python3 Verification/ZeroSlotFixture/verify_alignment.py
 
+check-multi-window-alignment:
+	python3 Verification/ZeroSlotFixture/verify_multi_window_alignment.py
+
 check-runtime:
 	PYTHONPATH=$(CURDIR)/Runtime python3 -m unittest discover -s Tests -p test_runtime_admission.py -v
 
@@ -71,6 +74,12 @@ mac-regression-fixture-daemon:
 
 mac-regression-live:
 	python3 Scripts/mac_regression.py --mode live --owner-opt-in --sync-source $(SYNC_SOURCE) --managed-dir $(MANAGED_DIR) --venv $(FRIDA_VENV)
+
+mac-regression-live-spaces:
+	python3 Scripts/mac_regression.py --mode live-desktop-spaces --owner-opt-in --sync-source $(SYNC_SOURCE) --managed-dir $(MANAGED_DIR) --venv $(FRIDA_VENV)
+
+mac-regression-live-launchagent:
+	python3 Scripts/mac_regression.py --mode live-launchagent --owner-opt-in --sync-source $(SYNC_SOURCE) --managed-dir $(MANAGED_DIR) --venv $(FRIDA_VENV)
 
 include Native/build.mk
 include Sources/Preflight/build.mk

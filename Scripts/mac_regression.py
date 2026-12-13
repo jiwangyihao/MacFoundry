@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Server-managed -> Mac M5 automated regression runner for ExtensionWorkbench.
 
-Supports:
+Regression modes:
 - --mode sync: pull clean server tree to /Users/jwyh/Developer/ExtensionWorkbench-managed
-- --mode offline: build + offline unit/replay/SDK/ZeroSlotFixture/DockZeroSlot/daemon/Frida boundary suite (zero Dock attach, zero Space switch)
-- --mode fixture-daemon: offline suite + real Mac M5 ExecutableMemoryHost restart/reload/revoke daemon test (zero Dock attach)
-- --mode live: offline + fixture-daemon + live fixture + two-gate ew_framework Dock quad (identity, readonly-hook, native-dylib, dock_zero_slot 5-state)
-  + verify_alignment with post-run Dock PID, security policy, boot-args, cache, and framework-scoped .ips invariant checks.
+- --mode offline: build + strict codesign + offline unit/replay/SDK/policy/LaunchAgent/Frida/DockZeroSlot suite (zero Dock attach, zero Space switch)
+- --mode fixture-daemon: offline suite + real ExecutableMemoryHost restart/reload/revoke daemon test (zero Dock attach)
+- --mode live --owner-opt-in: non-disruptive live suite (offline + fixture-daemon + live fixture + default-deny + Dock quad + verify_multi_window_alignment + verify-complex-nondisruptive; zero Space switch, zero killall Dock)
+- --mode live-desktop-spaces --owner-opt-in: off-peak Spaces + native fullscreen live suite via ew_framework (verify-spaces-fullscreen)
+- --mode live-launchagent --owner-opt-in: isolated user LaunchAgent + controlled Dock restart P1->P2 auto-readmission + one-click rollback verification
 
 NEVER writes to /Users/jwyh/Developer/ExtensionWorkbench (W1 single-writer tree).
 """
@@ -26,8 +27,17 @@ DEFAULT_MANAGED_DIR = Path("/Users/jwyh/Developer/ExtensionWorkbench-managed")
 DEFAULT_VENV = Path("/Users/jwyh/Developer/ExtensionWorkbench/build/frida-verify-venv")
 FORBIDDEN_W1_DIR = Path("/Users/jwyh/Developer/ExtensionWorkbench")
 DOCK_BUNDLE_ID = "com.apple.dock"
+FIXTURE_A_BUNDLE = "com.extensionworkbench.ZeroSlotFixture"
+FIXTURE_B_BUNDLE = "com.extensionworkbench.ZeroSlotFixtureB"
+LA_VERIFY_LABEL = "com.extensionworkbench.dock-watch-verify"
 IDENTITY_KEYS = ("pid", "uid", "startSeconds", "startMicroseconds", "cdhash", "bundleVersion", "executablePath")
 FRAMEWORK_IPS_TOKENS = ("dock", "frida", "ew-", "zeroslotfixture", "executablememoryhost", "harness_arm64e")
+PROTECTED_DEFAULTS = frozenset({
+    "com.apple.finder", "com.apple.dock", "com.apple.Terminal",
+    "com.tencent.xinWeChat", "com.microsoft.edgemac", "com.tern.Tern",
+    "com.tern.app", "so.stencil.tern", "com.googlecode.iterm2",
+    "com.apple.systempreferences", "com.apple.SystemSettings",
+})
 
 
 def utc_now():
@@ -145,7 +155,7 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         "zero-slot-fixture-build-and-codesign",
         [
             "/bin/sh", "-c",
-            "make zero-slot-fixture && /usr/bin/codesign --verify --strict --deep --verbose=2 build/zero-slot-fixture/ZeroSlotFixture.app && /usr/bin/codesign --verify --strict --verbose=2 build/zero-slot-fixture/DockTileInspector",
+            "make zero-slot-fixture && /usr/bin/codesign --verify --strict --deep --verbose=2 build/zero-slot-fixture/ZeroSlotFixture.app && /usr/bin/codesign --verify --strict --deep --verbose=2 build/zero-slot-fixture/ZeroSlotFixtureB.app && /usr/bin/codesign --verify --strict --verbose=2 build/zero-slot-fixture/DockTileInspector",
         ],
         cwd=managed_dir, timeout=90,
     ))
@@ -153,7 +163,7 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         "dock-zero-slot-build-and-codesign",
         [
             "/bin/sh", "-c",
-            "make dock-zero-slot && /usr/bin/file build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib && /usr/bin/codesign --verify --strict --verbose=2 build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib",
+            "make dock-zero-slot && /usr/bin/file build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib && /usr/bin/codesign --verify --strict --verbose=2 build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib && /usr/bin/codesign --verify --strict --verbose=2 build/dock-zero-slot/mc-controls",
         ],
         cwd=managed_dir, timeout=90,
     )
@@ -187,7 +197,7 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         cwd=managed_dir, timeout=90,
     ))
     steps.append(run_step(
-        "dock-zero-slot-7-boundary-tests",
+        "dock-zero-slot-10-boundary-tests",
         [venv_python, "-m", "unittest", "discover", "-s", "Verification/DockZeroSlot", "-p", "test_dock_zero_slot.py", "-v"],
         cwd=managed_dir, timeout=90,
     ))
@@ -241,6 +251,7 @@ def _extract_probe_summary(evidence):
     out = {
         "completed": evidence.get("completed"),
         "admitted": evidence.get("admitted"),
+        "mode": evidence.get("mode"),
         "productionAdmissionAssessed": evidence.get("productionAdmissionAssessed"),
         "sameDockProcessThroughout": evidence.get("sameDockProcessThroughout"),
         "securityPolicyUnchanged": evidence.get("securityPolicyUnchanged"),
@@ -265,9 +276,48 @@ def _extract_probe_summary(evidence):
         out["dlerror"] = evidence.get("dlerror")
     if "summaryMetrics" in evidence:
         out["summaryMetrics"] = evidence.get("summaryMetrics")
+    if "finalSpaceTopology" in evidence:
+        out["finalSpaceTopology"] = evidence.get("finalSpaceTopology")
     if "dockZeroSlotEvidenceFile" in evidence:
         out["dockZeroSlotEvidenceFile"] = evidence.get("dockZeroSlotEvidenceFile")
     return out
+
+
+def _build_post_invariants(before_pf, after_pf, boot_before, boot_after, caches_before, caches_after, ips_before, ips_after, expect_same_dock=True):
+    sip_out = after_pf["observations"]["sip"].get("output", "")
+    same_dock = all(before_pf["host"][k] == after_pf["host"][k] for k in IDENTITY_KEYS)
+    sip_unchanged = before_pf["observations"]["sip"] == after_pf["observations"]["sip"]
+    ar_enabled = after_pf["observations"]["authenticatedRoot"].get("state") == "enabled"
+    ar_unchanged = before_pf["observations"]["authenticatedRoot"] == after_pf["observations"]["authenticatedRoot"]
+    kext_enabled = "Kext Signing: enabled" in sip_out
+    kip_enabled = "Kernel Integrity Protections: enabled" in sip_out
+    bootargs_unchanged = boot_before == boot_after
+    new_caches = sorted(set(caches_after) - set(caches_before))
+    fw_ips, unrelated_ips = classify_new_ips(ips_before, ips_after)
+    dock_ok = same_dock if expect_same_dock else (after_pf["host"].get("originalSystemDockVerified") is True and after_pf["host"]["pid"] != before_pf["host"]["pid"])
+    return {
+        "dockPidBefore": before_pf["host"]["pid"],
+        "dockPidAfter": after_pf["host"]["pid"],
+        "dockCdhash": after_pf["host"]["cdhash"],
+        "sameDockProcessThroughout": same_dock,
+        "authenticatedRootEnabled": ar_enabled,
+        "authenticatedRootUnchanged": ar_unchanged,
+        "kextSigningEnabled": kext_enabled,
+        "kernelIntegrityEnabled": kip_enabled,
+        "sipUnchanged": sip_unchanged,
+        "bootargsBefore": boot_before,
+        "bootargsAfter": boot_after,
+        "bootargsUnchanged": bootargs_unchanged,
+        "fridaCacheLeftoversBefore": caches_before,
+        "fridaCacheLeftoversAfter": caches_after,
+        "newFridaCacheLeftovers": new_caches,
+        "newIpsReports": fw_ips,
+        "unrelatedNewIpsReports": unrelated_ips,
+        "allInvariantsPassed": (
+            dock_ok and ar_enabled and ar_unchanged and kext_enabled and kip_enabled
+            and sip_unchanged and bootargs_unchanged and not new_caches and not caches_after and not fw_ips
+        ),
+    }
 
 
 def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeout_sec):
@@ -361,40 +411,48 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
                 break
         if setup_ok:
             dzs_timeout = max(timeout_sec, 45.0)
-            quad = [
+            complex_timeout = max(timeout_sec, 90.0)
+            runs = [
                 ("live-dock-identity", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-identity", "--target", DOCK_BUNDLE_ID, "--module-path", str(id_js), "--kind", "identity_probe", "--timeout", str(timeout_sec), "--output-dir", str(ev_out)], timeout_sec + 30),
                 ("live-dock-readonly-hook", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-readonly-hook", "--target", DOCK_BUNDLE_ID, "--module-path", str(hook_js), "--kind", "read_only_hook_probe", "--timeout", str(timeout_sec), "--output-dir", str(ev_out)], timeout_sec + 30),
                 ("live-dock-native-dylib", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-native-dylib-loader", "--target", DOCK_BUNDLE_ID, "--module-path", str(dylib_js), "--kind", "native_dylib_probe", "--dylib-module-id", "dock-native-identity-dylib", "--dylib-path", str(dylib_bin), "--timeout", str(timeout_sec), "--output-dir", str(ev_out)], timeout_sec + 30),
                 ("live-dock-zero-slot", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-5-states", "--timeout", str(dzs_timeout), "--output-dir", str(ev_out)], dzs_timeout + 75),
             ]
-            for label, cmd, step_timeout in quad:
+            for label, cmd, step_timeout in runs:
                 st = run_step(label, cmd, cwd=managed_dir, env=runtime_env, timeout=step_timeout, parse_json=True)
                 if st.get("json"):
                     st["summary"] = _extract_probe_summary(st["json"])
                     if st["json"].get("completed") is not True:
                         st["passed"] = False
                 steps.append(st)
-    align_out = managed_dir / "build/zero-slot-fixture/alignment-evidence.json"
-    align_step = run_step(
-        "live-verify-alignment",
-        [system_python, "Verification/ZeroSlotFixture/verify_alignment.py", "--out", str(align_out)],
-        cwd=managed_dir, timeout=90,
-    )
-    if align_out.is_file():
-        try:
-            align_ev = json.loads(align_out.read_text(encoding="utf-8"))
-            align_step["summary"] = {
-                "ok": align_ev.get("ok"),
-                "socketExistsAfterCleanup": align_ev.get("socketExistsAfterCleanup"),
-                "stepCount": len(align_ev.get("steps") or {}),
-                "evidenceFile": str(align_out),
-            }
-            if align_ev.get("ok") is not True or align_ev.get("socketExistsAfterCleanup") is not False:
-                align_step["passed"] = False
-        except Exception as exc:
-            align_step["passed"] = False
-            align_step["error"] = f"alignment evidence parse error: {exc}"
-    steps.append(align_step)
+            multi_out = managed_dir / "build/zero-slot-fixture/multi-window-alignment-evidence.json"
+            multi_step = run_step(
+                "live-verify-multi-window-alignment",
+                [system_python, "Verification/ZeroSlotFixture/verify_multi_window_alignment.py", "--out", str(multi_out)],
+                cwd=managed_dir, timeout=120,
+            )
+            if multi_out.is_file():
+                try:
+                    mev = json.loads(multi_out.read_text(encoding="utf-8"))
+                    socks = mev.get("socketsAfterCleanup") or {}
+                    clean_socks = not any(socks.values())
+                    multi_step["summary"] = {"ok": mev.get("ok"), "socketsClean": clean_socks, "scenarios": sorted((mev.get("scenarios") or {}).keys()), "evidenceFile": str(multi_out)}
+                    if mev.get("ok") is not True or not clean_socks:
+                        multi_step["passed"] = False
+                except Exception as exc:
+                    multi_step["passed"] = False
+                    multi_step["error"] = f"multi-window alignment parse error: {exc}"
+            steps.append(multi_step)
+            complex_step = run_step(
+                "live-dock-complex-nondisruptive",
+                [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-complex-nondisruptive", "--policy-mode", "all-non-pinned", "--timeout", str(complex_timeout), "--output-dir", str(ev_out)],
+                cwd=managed_dir, env=runtime_env, timeout=complex_timeout + 90, parse_json=True,
+            )
+            if complex_step.get("json"):
+                complex_step["summary"] = _extract_probe_summary(complex_step["json"])
+                if complex_step["json"].get("completed") is not True:
+                    complex_step["passed"] = False
+            steps.append(complex_step)
     post_step = run_step("live-preflight-after", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
     steps.append(post_step)
     boot_after_step = run_step("live-bootargs-after", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)
@@ -402,53 +460,350 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
     ips_after = list_all_ips()
     caches_after = list_frida_tmp_caches()
     if post_step["passed"] and boot_after_step["passed"]:
-        after_pf = post_step["json"]
-        boot_after = boot_after_step["stdoutTail"].strip()
-        sip_out = after_pf["observations"]["sip"].get("output", "")
-        same_dock = all(before_pf["host"][k] == after_pf["host"][k] for k in IDENTITY_KEYS)
-        sip_unchanged = before_pf["observations"]["sip"] == after_pf["observations"]["sip"]
-        ar_enabled = after_pf["observations"]["authenticatedRoot"].get("state") == "enabled"
-        ar_unchanged = before_pf["observations"]["authenticatedRoot"] == after_pf["observations"]["authenticatedRoot"]
-        kext_enabled = "Kext Signing: enabled" in sip_out
-        kip_enabled = "Kernel Integrity Protections: enabled" in sip_out
-        bootargs_unchanged = boot_before == boot_after
-        new_caches = sorted(set(caches_after) - set(caches_before))
-        fw_ips, unrelated_ips = classify_new_ips(ips_before, ips_after)
-        invariants = {
-            "dockPidBefore": before_pf["host"]["pid"],
-            "dockPidAfter": after_pf["host"]["pid"],
-            "dockCdhash": after_pf["host"]["cdhash"],
-            "sameDockProcessThroughout": same_dock,
-            "authenticatedRootEnabled": ar_enabled,
-            "authenticatedRootUnchanged": ar_unchanged,
-            "kextSigningEnabled": kext_enabled,
-            "kernelIntegrityEnabled": kip_enabled,
-            "sipUnchanged": sip_unchanged,
-            "bootargsBefore": boot_before,
-            "bootargsAfter": boot_after,
-            "bootargsUnchanged": bootargs_unchanged,
-            "fridaCacheLeftoversBefore": caches_before,
-            "fridaCacheLeftoversAfter": caches_after,
-            "newFridaCacheLeftovers": new_caches,
-            "newIpsReports": fw_ips,
-            "unrelatedNewIpsReports": unrelated_ips,
-            "allInvariantsPassed": (
-                same_dock and ar_enabled and ar_unchanged and kext_enabled and kip_enabled
-                and sip_unchanged and bootargs_unchanged and not new_caches and not caches_after and not fw_ips
-            ),
-        }
+        invariants = _build_post_invariants(before_pf, post_step["json"], boot_before, boot_after_step["stdoutTail"].strip(), caches_before, caches_after, ips_before, ips_after, expect_same_dock=True)
+    return steps, invariants
+
+
+def _ensure_live_binaries(managed_dir):
+    return [
+        run_step("ensure-core-binaries", ["make", "preflight", "dock-observer", "zero-slot-fixture", "dock-zero-slot"], cwd=managed_dir, timeout=120),
+        run_step("ensure-frida-probes", ["make", "-f", "Verification/Frida/build.mk", "build/frida-verification/TaskPortProbe", "build/frida-verification/DockHealthProbe"], cwd=managed_dir, timeout=90),
+    ]
+
+
+def run_live_desktop_spaces_suite(managed_dir, venv_python, owner_opt_in, timeout_sec):
+    steps = []
+    invariants = {}
+    if not owner_opt_in:
+        steps.append({"name": "live-spaces-owner-opt-in-guard", "passed": False, "exitCode": 2, "error": "--mode live-desktop-spaces requires explicit --owner-opt-in"})
+        return steps, invariants
+    build_steps = _ensure_live_binaries(managed_dir)
+    steps.extend(build_steps)
+    if not all(s["passed"] for s in build_steps):
+        return steps, invariants
+    ips_before = list_all_ips()
+    caches_before = list_frida_tmp_caches()
+    pre_step = run_step("spaces-preflight-before", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
+    steps.append(pre_step)
+    boot_before_step = run_step("spaces-bootargs-before", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)
+    steps.append(boot_before_step)
+    if not pre_step["passed"] or not boot_before_step["passed"]:
+        return steps, invariants
+    before_pf = pre_step["json"]
+    boot_before = boot_before_step["stdoutTail"].strip()
+    runtime_env = {**os.environ, "PYTHONPATH": str(managed_dir / "Runtime")}
+    dzs_js = managed_dir / "Verification/DockZeroSlot/DockZeroSlotProbe.js"
+    dzs_dylib = managed_dir / "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib"
+    ev_out = managed_dir / "build/framework-live-evidence"
+    ev_out.mkdir(parents=True, exist_ok=True)
+    spaces_timeout = max(timeout_sec, 120.0)
+    with tempfile.TemporaryDirectory(prefix="ew-spaces-store-") as tmp_dir:
+        store_path = Path(tmp_dir) / "admission.json"
+        deny_step = run_step(
+            "spaces-default-deny",
+            [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-spaces-fullscreen"],
+            cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True,
+        )
+        dj = deny_step.get("json") or {}
+        deny_step["passed"] = deny_step["exitCode"] == 1 and dj.get("admitted") is False and (dj.get("worker") or {}).get("attachAttempts") == 0
+        steps.append(deny_step)
+        for label, cmd in (
+            ("spaces-env-enable", [venv_python, "-m", "ew_framework", "env-enable", "--store", str(store_path), "--note", "mac_regression --mode live-desktop-spaces"]),
+            ("spaces-approve-probe", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot"]),
+            ("spaces-approve-dylib", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-dylib", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_dylib), "--kind", "dock_zero_slot"]),
+        ):
+            steps.append(run_step(label, cmd, cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True))
+        sp_step = run_step(
+            "live-verify-spaces-fullscreen",
+            [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-spaces-fullscreen", "--policy-mode", "all-non-pinned", "--timeout", str(spaces_timeout), "--output-dir", str(ev_out)],
+            cwd=managed_dir, env=runtime_env, timeout=spaces_timeout + 120, parse_json=True,
+        )
+        if sp_step.get("json"):
+            sp_step["summary"] = _extract_probe_summary(sp_step["json"])
+            topo = sp_step["json"].get("finalSpaceTopology")
+            if sp_step["json"].get("completed") is not True or topo != [1]:
+                sp_step["passed"] = False
+        steps.append(sp_step)
+    post_step = run_step("spaces-preflight-after", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
+    steps.append(post_step)
+    boot_after_step = run_step("spaces-bootargs-after", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)
+    steps.append(boot_after_step)
+    ips_after = list_all_ips()
+    caches_after = list_frida_tmp_caches()
+    if post_step["passed"] and boot_after_step["passed"]:
+        invariants = _build_post_invariants(before_pf, post_step["json"], boot_before, boot_after_step["stdoutTail"].strip(), caches_before, caches_after, ips_before, ips_after, expect_same_dock=True)
+    return steps, invariants
+
+
+def _poll_until(fn, predicate, timeout=15.0, interval=0.2):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            last = fn()
+            if predicate(last):
+                return True, last
+        except Exception as exc:
+            last = {"pollError": f"{type(exc).__name__}: {exc}"}
+        time.sleep(interval)
+    return False, last
+
+
+def _inspect_dock_tile(inspector_bin, bundle_id):
+    res = subprocess.run([str(inspector_bin), "--bundle-id", bundle_id, "--summary", "--compact"], capture_output=True, text=True, timeout=8)
+    if res.returncode != 0:
+        raise RuntimeError(f"DockTileInspector failed ({res.returncode}): {res.stderr.strip()}")
+    return json.loads(res.stdout)
+
+
+def _list_unrelated_running_apps():
+    jxa = "ObjC.import('AppKit'); const s = new Set(); for (const a of ObjC.unwrap($.NSWorkspace.sharedWorkspace.runningApplications)) { if (Number(a.activationPolicy) === 0 && a.bundleIdentifier) s.add(ObjC.unwrap(a.bundleIdentifier)); } JSON.stringify([...s].sort());"
+    res = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=10)
+    if res.returncode != 0:
+        return []
+    try:
+        apps = json.loads(res.stdout.strip())
+    except Exception:
+        return []
+    skip = set(PROTECTED_DEFAULTS) | {FIXTURE_A_BUNDLE, FIXTURE_B_BUNDLE}
+    return [b for b in apps if isinstance(b, str) and b not in skip and "." in b]
+
+
+def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_opt_in):
+    steps = []
+    invariants = {}
+    if not owner_opt_in:
+        steps.append({"name": "launchagent-owner-opt-in-guard", "passed": False, "exitCode": 2, "error": "--mode live-launchagent requires explicit --owner-opt-in"})
+        return steps, invariants
+    build_steps = _ensure_live_binaries(managed_dir)
+    steps.extend(build_steps)
+    if not all(s["passed"] for s in build_steps):
+        return steps, invariants
+    ips_before = list_all_ips()
+    caches_before = list_frida_tmp_caches()
+    pre_step = run_step("la-preflight-before", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
+    steps.append(pre_step)
+    boot_before_step = run_step("la-bootargs-before", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)
+    steps.append(boot_before_step)
+    if not pre_step["passed"] or not boot_before_step["passed"]:
+        return steps, invariants
+    before_pf = pre_step["json"]
+    boot_before = boot_before_step["stdoutTail"].strip()
+    p1 = before_pf["host"]["pid"]
+    p2 = None
+    runtime_env = {**os.environ, "PYTHONPATH": str(managed_dir / "Runtime")}
+    dzs_js = managed_dir / "Verification/DockZeroSlot/DockZeroSlotProbe.js"
+    dzs_dylib = managed_dir / "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib"
+    obs_bin = managed_dir / "build/dock-space-observer/space-observer"
+    inspector_bin = managed_dir / "build/zero-slot-fixture/DockTileInspector"
+    fixture_ctl = managed_dir / "Verification/ZeroSlotFixture/zero_slot_fixture_ctl.py"
+    service_sh = managed_dir / "Scripts/ew-dock-service.sh"
+    plist_path = Path.home() / "Library/LaunchAgents" / f"{LA_VERIFY_LABEL}.plist"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    work_dir = managed_dir / "build" / f"launchagent-verify-{stamp}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    store_path = work_dir / "admission.json"
+    policy_path = work_dir / "zero_slot_policy.json"
+    state_dir = work_dir / "state"
+    log_dir = work_dir / "logs"
+    svc_common = [
+        "--label", LA_VERIFY_LABEL,
+        "--python", str(venv_python),
+        "--store", str(store_path),
+        "--policy-file", str(policy_path),
+        "--state-dir", str(state_dir),
+        "--log-dir", str(log_dir),
+        "--module-path", str(dzs_js),
+        "--dylib-path", str(dzs_dylib),
+        "--space-observer", str(obs_bin),
+        "--interval", "0.25",
+    ]
+    # Pre-clean any stale isolated LaunchAgent or ZeroSlotFixture before starting.
+    subprocess.run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}/{LA_VERIFY_LABEL}"], capture_output=True, text=True, timeout=10)
+    if plist_path.exists():
+        plist_path.unlink()
+    subprocess.run([system_python, str(fixture_ctl), "quit"], cwd=str(managed_dir), capture_output=True, text=True, timeout=10)
+
+    unrelated_running = _list_unrelated_running_apps()
+    la_metrics = {"dockPidP1": p1, "unrelatedExcludedCount": len(unrelated_running), "unrelatedExcluded": unrelated_running}
+    fixture_started = False
+    try:
+        # (a) Policy + dual-gate SHA-256 approvals in isolated temp store.
+        policy_cmd = [venv_python, "-m", "ew_framework", "policy-set", "--policy-file", str(policy_path), "--mode", "all_non_pinned", "--protect-defaults", "true"]
+        for bid in unrelated_running:
+            policy_cmd.extend(["--add-exclude", bid])
+        setup = [
+            ("la-policy-set", policy_cmd),
+            ("la-env-enable", [venv_python, "-m", "ew_framework", "env-enable", "--store", str(store_path), "--note", "M4B live-launchagent verify"]),
+            ("la-approve-probe", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot"]),
+            ("la-approve-dylib", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-dylib", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_dylib), "--kind", "dock_zero_slot"]),
+        ]
+        for label, cmd in setup:
+            st = run_step(label, cmd, cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True)
+            steps.append(st)
+            if not st["passed"]:
+                raise RuntimeError(f"{label} failed")
+
+        # (b) service install + plutil -lint + service start + wait loaded on P1.
+        inst_step = run_step("la-service-install", ["bash", str(service_sh), "install", *svc_common], cwd=managed_dir, timeout=20, parse_json=True)
+        if inst_step.get("json"):
+            ij = inst_step["json"]
+            inst_step["summary"] = {"installed": ij.get("installed"), "plutilLintExitCode": ij.get("plutilLintExitCode"), "plistPath": ij.get("plistPath")}
+            if ij.get("installed") is not True or ij.get("plutilLintExitCode") != 0 or not plist_path.is_file():
+                inst_step["passed"] = False
+        steps.append(inst_step)
+        if not inst_step["passed"]:
+            raise RuntimeError("la-service-install failed")
+
+        start_step = run_step("la-service-start", ["bash", str(service_sh), "start", *svc_common, "--wait-ready", "12"], cwd=managed_dir, timeout=30, parse_json=True)
+        steps.append(start_step)
+        if not start_step["passed"]:
+            raise RuntimeError("la-service-start failed")
+
+        def _svc_status():
+            r = subprocess.run(["bash", str(service_sh), "status", *svc_common], cwd=str(managed_dir), capture_output=True, text=True, timeout=15)
+            if r.returncode != 0:
+                raise RuntimeError(r.stderr.strip())
+            return json.loads(r.stdout)
+
+        ok_p1, st_p1 = _poll_until(
+            _svc_status,
+            lambda s: (s.get("launchctl") or {}).get("loaded") is True and (s.get("daemon") or {}).get("loaded") is True and (s.get("daemon") or {}).get("watchedDockPid") == p1,
+            timeout=15.0, interval=0.25,
+        )
+        steps.append({"name": "la-wait-loaded-on-p1", "passed": ok_p1, "exitCode": 0 if ok_p1 else 1, "summary": {"watchedDockPid": ((st_p1 or {}).get("daemon") or {}).get("watchedDockPid"), "loaded": ((st_p1 or {}).get("daemon") or {}).get("loaded"), "daemonPid": ((st_p1 or {}).get("launchctl") or {}).get("pid"), "lastError": ((st_p1 or {}).get("daemon") or {}).get("lastError")}})
+        if not ok_p1:
+            raise RuntimeError(f"LaunchAgent did not load onto Dock P1={p1}: {st_p1}")
+        la_metrics["daemonPid"] = (st_p1.get("launchctl") or {}).get("pid")
+
+        # (c) Start ZeroSlotFixture (0 windows) -> verify auto-collapse + open/close width delta on P1.
+        f_start = run_step("la-fixture-start", [system_python, str(fixture_ctl), "start"], cwd=managed_dir, timeout=15, parse_json=True)
+        steps.append(f_start)
+        if not f_start["passed"]:
+            raise RuntimeError("la-fixture-start failed")
+        fixture_started = True
+        ok_col1, dock_col1 = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p1 and d.get("slotPresent") is False, timeout=10.0, interval=0.2)
+        st_col1 = _svc_status()
+        hidden_p1 = (st_col1.get("daemon") or {}).get("hiddenBundles") or []
+        protected_leaked_p1 = sorted(set(hidden_p1) & PROTECTED_DEFAULTS)
+        ok_p1_open_cmd = run_step("la-p1-open-window", [system_python, str(fixture_ctl), "open-window", "--id", "w1"], cwd=managed_dir, timeout=15, parse_json=True)
+        steps.append(ok_p1_open_cmd)
+        ok_open1, dock_open1 = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p1 and d.get("slotPresent") is True, timeout=10.0, interval=0.2)
+        ok_p1_close_cmd = run_step("la-p1-close-windows", [system_python, str(fixture_ctl), "close-windows"], cwd=managed_dir, timeout=15, parse_json=True)
+        steps.append(ok_p1_close_cmd)
+        ok_col1b, dock_col1b = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p1 and d.get("slotPresent") is False, timeout=10.0, interval=0.2)
+        w_open1 = (dock_open1 or {}).get("axListFrame", {}).get("width", 0.0)
+        w_col1b = (dock_col1b or {}).get("axListFrame", {}).get("width", 0.0)
+        p1_delta = round(w_col1b - w_open1, 2)
+        p1_ok = ok_col1 and ok_open1 and ok_col1b and (not protected_leaked_p1) and (FIXTURE_A_BUNDLE in hidden_p1) and (p1_delta <= -32.0)
+        steps.append({"name": "la-p1-zero-slot-collapse-verify", "passed": p1_ok, "exitCode": 0 if p1_ok else 1, "summary": {"dockPid": p1, "hiddenBundles": hidden_p1, "protectedHidden": protected_leaked_p1, "openWidthPx": w_open1, "collapsedWidthPx": w_col1b, "widthDeltaPx": p1_delta}})
+        la_metrics["p1WidthDeltaPx"] = p1_delta
+        if not p1_ok:
+            raise RuntimeError(f"P1 collapse verification failed: delta={p1_delta} hidden={hidden_p1}")
+
+        # (d) Controlled Dock restart: kill -TERM P1 -> launchd spawns P2 != P1 -> auto-readmission.
+        kill_step = run_step("la-controlled-dock-restart-term-p1", ["/bin/kill", "-TERM", str(p1)], cwd=managed_dir, timeout=5)
+        steps.append(kill_step)
+        if not kill_step["passed"]:
+            raise RuntimeError(f"Failed to send SIGTERM to Dock P1={p1}")
+        def _pf_live():
+            r = subprocess.run([str(managed_dir / "build/ew-preflight")], capture_output=True, text=True, timeout=10)
+            return json.loads(r.stdout) if r.returncode == 0 else None
+        ok_new_dock, pf_p2 = _poll_until(_pf_live, lambda pf: isinstance(pf, dict) and (pf.get("host") or {}).get("originalSystemDockVerified") is True and (pf.get("host") or {}).get("pid") != p1, timeout=15.0, interval=0.25)
+        if not ok_new_dock:
+            raise RuntimeError(f"New original Apple Dock did not appear after SIGTERM P1={p1}: {pf_p2}")
+        p2 = pf_p2["host"]["pid"]
+        la_metrics["dockPidP2"] = p2
+        ok_readmit, st_p2 = _poll_until(
+            _svc_status,
+            lambda s: (s.get("launchctl") or {}).get("loaded") is True and (s.get("daemon") or {}).get("loaded") is True and (s.get("daemon") or {}).get("watchedDockPid") == p2 and (s.get("daemon") or {}).get("restartReadmissionCount", 0) >= 1,
+            timeout=20.0, interval=0.25,
+        )
+        steps.append({"name": "la-p2-auto-readmission", "passed": ok_readmit, "exitCode": 0 if ok_readmit else 1, "summary": {"dockPidP1": p1, "dockPidP2": p2, "watchedDockPid": ((st_p2 or {}).get("daemon") or {}).get("watchedDockPid"), "restartReadmissionCount": ((st_p2 or {}).get("daemon") or {}).get("restartReadmissionCount"), "loaded": ((st_p2 or {}).get("daemon") or {}).get("loaded"), "lastError": ((st_p2 or {}).get("daemon") or {}).get("lastError")}})
+        la_metrics["restartReadmissionCount"] = ((st_p2 or {}).get("daemon") or {}).get("restartReadmissionCount")
+        if not ok_readmit:
+            raise RuntimeError(f"LaunchAgent did not auto-readmit onto Dock P2={p2}: {st_p2}")
+
+        # Verify ZeroSlotFixture (still 0 windows) auto-collapses on P2, restores on open-window, collapses again on close-windows.
+        ok_p2_col, dock_p2_col = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p2 and d.get("slotPresent") is False, timeout=12.0, interval=0.25)
+        steps.append(run_step("la-p2-open-window", [system_python, str(fixture_ctl), "open-window", "--id", "w1"], cwd=managed_dir, timeout=15, parse_json=True))
+        ok_p2_open, dock_p2_open = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p2 and d.get("slotPresent") is True, timeout=10.0, interval=0.2)
+        steps.append(run_step("la-p2-close-windows", [system_python, str(fixture_ctl), "close-windows"], cwd=managed_dir, timeout=15, parse_json=True))
+        ok_p2_col2, dock_p2_col2 = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p2 and d.get("slotPresent") is False, timeout=10.0, interval=0.2)
+        st_p2_hidden = _svc_status()
+        hidden_p2 = (st_p2_hidden.get("daemon") or {}).get("hiddenBundles") or []
+        protected_leaked_p2 = sorted(set(hidden_p2) & PROTECTED_DEFAULTS)
+        w_p2_open = (dock_p2_open or {}).get("axListFrame", {}).get("width", 0.0)
+        w_p2_col2 = (dock_p2_col2 or {}).get("axListFrame", {}).get("width", 0.0)
+        p2_delta = round(w_p2_col2 - w_p2_open, 2)
+        p2_ok = ok_p2_col and ok_p2_open and ok_p2_col2 and (not protected_leaked_p2) and (p2_delta <= -32.0)
+        steps.append({"name": "la-p2-zero-slot-cycle-verify", "passed": p2_ok, "exitCode": 0 if p2_ok else 1, "summary": {"dockPidP2": p2, "autoCollapsedOnP2": ok_p2_col, "restoredOnOpen": ok_p2_open, "recollapsedOnClose": ok_p2_col2, "hiddenBundles": hidden_p2, "protectedHidden": protected_leaked_p2, "openWidthPx": w_p2_open, "collapsedWidthPx": w_p2_col2, "widthDeltaPx": p2_delta}})
+        la_metrics["p2WidthDeltaPx"] = p2_delta
+        if not p2_ok:
+            raise RuntimeError(f"P2 zero-slot cycle failed: col={ok_p2_col} open={ok_p2_open} col2={ok_p2_col2} delta={p2_delta}")
+
+        # (e) One-click service rollback -> verify immediate slot restore on P2, unloaded, plist removed, AX healthy.
+        rb_step = run_step("la-service-rollback", ["bash", str(service_sh), "rollback", *svc_common, "--wait-stop", "12"], cwd=managed_dir, timeout=30, parse_json=True)
+        if rb_step.get("json"):
+            rj = rb_step["json"]
+            rb_step["summary"] = {
+                "rolledBack": rj.get("rolledBack"), "envOptInAfter": rj.get("envOptInAfter"),
+                "daemonExited": rj.get("daemonExited"), "plistRemoved": rj.get("plistRemoved"),
+                "dockPid": rj.get("dockPid"), "dockHealth": rj.get("dockHealth"),
+                "dockRecoveryAttempted": rj.get("dockRecoveryAttempted"), "fridaCacheLeftovers": rj.get("fridaCacheLeftovers"),
+            }
+            dh = rj.get("dockHealth") or {}
+            if not (rj.get("rolledBack") is True and rj.get("envOptInAfter") is False and rj.get("daemonExited") is True and rj.get("plistRemoved") is True and rj.get("dockRecoveryAttempted") is False and dh.get("axError") == 0 and dh.get("responsive") is True and not rj.get("fridaCacheLeftovers")):
+                rb_step["passed"] = False
+        steps.append(rb_step)
+        if not rb_step["passed"]:
+            raise RuntimeError("la-service-rollback failed")
+
+        ok_rb_restore, dock_rb = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p2 and d.get("slotPresent") is True, timeout=8.0, interval=0.2)
+        lc_check = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/{LA_VERIFY_LABEL}"], capture_output=True, text=True, timeout=8)
+        unloaded_ok = lc_check.returncode != 0 and (not plist_path.exists())
+        w_rb = (dock_rb or {}).get("axListFrame", {}).get("width", 0.0)
+        rb_expand = round(w_rb - w_p2_col2, 2)
+        rb_verify_ok = ok_rb_restore and unloaded_ok and (rb_expand >= 32.0)
+        steps.append({"name": "la-post-rollback-restore-and-teardown-verify", "passed": rb_verify_ok, "exitCode": 0 if rb_verify_ok else 1, "summary": {"dockPidP2": p2, "slotRestoredOnP2": ok_rb_restore, "widthExpandPx": rb_expand, "launchctlUnloaded": lc_check.returncode != 0, "plistDeleted": not plist_path.exists()}})
+        la_metrics["rollbackRestoreExpandPx"] = rb_expand
+    except Exception as exc:
+        steps.append({"name": "la-suite-error", "passed": False, "exitCode": 1, "error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        # Always leave LaunchAgent unloaded, plist removed, and ZeroSlotFixture quit.
+        subprocess.run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}/{LA_VERIFY_LABEL}"], capture_output=True, text=True, timeout=10)
+        if plist_path.exists():
+            try:
+                plist_path.unlink()
+            except OSError:
+                pass
+        if fixture_started:
+            q_step = run_step("la-fixture-quit", [system_python, str(fixture_ctl), "quit"], cwd=managed_dir, timeout=15)
+            steps.append(q_step)
+            _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("slotPresent") is False, timeout=6.0, interval=0.2)
+    post_step = run_step("la-preflight-after", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
+    steps.append(post_step)
+    boot_after_step = run_step("la-bootargs-after", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)
+    steps.append(boot_after_step)
+    ips_after = list_all_ips()
+    caches_after = list_frida_tmp_caches()
+    if post_step["passed"] and boot_after_step["passed"]:
+        invariants = _build_post_invariants(before_pf, post_step["json"], boot_before, boot_after_step["stdoutTail"].strip(), caches_before, caches_after, ips_before, ips_after, expect_same_dock=False)
+        invariants["launchAgentMetrics"] = la_metrics
+        invariants["controlledDockRestartP1ToP2Verified"] = (p2 is not None and p2 != p1 and post_step["json"]["host"]["pid"] == p2)
+        invariants["allInvariantsPassed"] = bool(invariants["allInvariantsPassed"] and invariants["controlledDockRestartP1ToP2Verified"])
     return steps, invariants
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("sync", "offline", "fixture-daemon", "live"), default="offline")
+    parser.add_argument("--mode", choices=("sync", "offline", "fixture-daemon", "live", "live-desktop-spaces", "live-launchagent"), default="offline")
     parser.add_argument("--sync-source", default=DEFAULT_SYNC_SOURCE)
     parser.add_argument("--managed-dir", type=Path, default=DEFAULT_MANAGED_DIR)
     parser.add_argument("--skip-sync", action="store_true")
     parser.add_argument("--clean-build", action="store_true")
     parser.add_argument("--venv", type=Path, default=DEFAULT_VENV)
-    parser.add_argument("--owner-opt-in", action="store_true", help="Explicitly enable live Dock probes in --mode live")
+    parser.add_argument("--owner-opt-in", action="store_true", help="Explicitly enable live Dock probes in live modes")
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
@@ -482,6 +837,18 @@ def main(argv=None):
         report["steps"].append({"name": "check-venv", "passed": False, "exitCode": 2, "error": f"Read-only venv python not found: {venv_python}"})
         return _finish(report, args.report)
     system_python = sys.executable
+    if args.mode == "live-desktop-spaces":
+        sp_steps, sp_inv = run_live_desktop_spaces_suite(managed_dir, venv_python, args.owner_opt_in, args.timeout)
+        report["steps"].extend(sp_steps)
+        report["invariants"].update(sp_inv)
+        report["passed"] = all(s["passed"] for s in report["steps"]) and bool(sp_inv.get("allInvariantsPassed"))
+        return _finish(report, args.report)
+    if args.mode == "live-launchagent":
+        la_steps, la_inv = run_live_launchagent_suite(managed_dir, venv_python, system_python, args.owner_opt_in)
+        report["steps"].extend(la_steps)
+        report["invariants"].update(la_inv)
+        report["passed"] = all(s["passed"] for s in report["steps"]) and bool(la_inv.get("allInvariantsPassed"))
+        return _finish(report, args.report)
     caches_before_offline = list_frida_tmp_caches()
     offline_steps = run_offline_suite(managed_dir, venv_python, system_python)
     report["steps"].extend(offline_steps)
