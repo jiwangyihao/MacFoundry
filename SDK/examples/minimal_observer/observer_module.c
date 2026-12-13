@@ -83,6 +83,36 @@ static int append_json_string(char **cursor, size_t *remaining, const char *text
     return append_raw(cursor, remaining, q);
 }
 
+static int append_kv_prefix(char **cursor, size_t *remaining, const char *key, int first) {
+    if (!first && append_raw(cursor, remaining, ",") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_json_string(cursor, remaining, key) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    return append_raw(cursor, remaining, ":");
+}
+
+static int append_kv_str(char **cursor, size_t *remaining, const char *key, const char *val, int first) {
+    if (append_kv_prefix(cursor, remaining, key, first) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    return append_json_string(cursor, remaining, val);
+}
+
+static int append_kv_i64(char **cursor, size_t *remaining, const char *key, int64_t val, int first) {
+    char num[32];
+    snprintf(num, sizeof(num), "%" PRId64, val);
+    if (append_kv_prefix(cursor, remaining, key, first) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    return append_raw(cursor, remaining, num);
+}
+
+static int append_kv_u64(char **cursor, size_t *remaining, const char *key, uint64_t val, int first) {
+    char num[32];
+    snprintf(num, sizeof(num), "%" PRIu64, val);
+    if (append_kv_prefix(cursor, remaining, key, first) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    return append_raw(cursor, remaining, num);
+}
+
+static int append_kv_bool(char **cursor, size_t *remaining, const char *key, int val, int first) {
+    if (append_kv_prefix(cursor, remaining, key, first) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    return append_raw(cursor, remaining, val ? "true" : "false");
+}
+
 EW_SDK_EXPORT int ew_module_init_v1(const ew_host_context_v1_t *ctx) {
     if (!ctx) return EW_ERR_INVALID_ARG;
     if (ctx->abi_version != EW_MODULE_SDK_ABI_VERSION || ctx->struct_size < sizeof(ew_host_context_v1_t)) {
@@ -136,31 +166,31 @@ EW_SDK_EXPORT int ew_module_probe_v1(const char *challenge, char *out_buf, size_
     memcpy(bound_target, g_bound_target, sizeof(bound_target));
     pthread_mutex_unlock(&g_state_lock);
 
-    char header[512];
-    int n = snprintf(
-        header, sizeof(header),
-        "{"protocolVersion":1,"sdkAbiVersion":%u,"capabilities":%" PRIu64 ","initialized":%s,"initCount":%" PRIu64 ","shutdownCount":%" PRIu64 ","boundPid":%d,"modulePid":%d,"moduleUid":%u,"architecture":"%s","dliFbase":"0x%" PRIxPTR "","moduleId":",
-        (unsigned)desc->abi_version, desc->capabilities, is_init ? "true" : "false",
-        inits, shutdowns, (int)bound_pid, (int)getpid(), (unsigned)getuid(), arch,
-        (uintptr_t)info.dli_fbase);
-    if (n < 0 || (size_t)n >= sizeof(header)) return EW_ERR_BUFFER_TOO_SMALL;
+    char fbase[32];
+    snprintf(fbase, sizeof(fbase), "0x%" PRIxPTR, (uintptr_t)info.dli_fbase);
 
     char *cursor = out_buf;
     size_t remaining = out_cap;
     out_buf[0] = 0;
 
-    if (append_raw(&cursor, &remaining, header) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_json_string(&cursor, &remaining, desc->module_id) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_raw(&cursor, &remaining, ","moduleVersion":") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_json_string(&cursor, &remaining, desc->module_version) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_raw(&cursor, &remaining, ","boundTarget":") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_json_string(&cursor, &remaining, bound_target) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_raw(&cursor, &remaining, ","challenge":") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_json_string(&cursor, &remaining, challenge) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_raw(&cursor, &remaining, ","dliFname":") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_json_string(&cursor, &remaining, info.dli_fname ? info.dli_fname : "") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_raw(&cursor, &remaining, ","dliSname":") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_json_string(&cursor, &remaining, info.dli_sname ? info.dli_sname : "") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_raw(&cursor, &remaining, "{") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_i64(&cursor, &remaining, "protocolVersion", 1, 1) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_u64(&cursor, &remaining, "sdkAbiVersion", desc->abi_version, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_u64(&cursor, &remaining, "capabilities", desc->capabilities, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_bool(&cursor, &remaining, "initialized", is_init, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_u64(&cursor, &remaining, "initCount", inits, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_u64(&cursor, &remaining, "shutdownCount", shutdowns, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_i64(&cursor, &remaining, "boundPid", bound_pid, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_i64(&cursor, &remaining, "modulePid", (int64_t)getpid(), 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_u64(&cursor, &remaining, "moduleUid", (uint64_t)getuid(), 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_str(&cursor, &remaining, "architecture", arch, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_str(&cursor, &remaining, "dliFbase", fbase, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_str(&cursor, &remaining, "moduleId", desc->module_id, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_str(&cursor, &remaining, "moduleVersion", desc->module_version, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_str(&cursor, &remaining, "boundTarget", bound_target, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_str(&cursor, &remaining, "challenge", challenge, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_str(&cursor, &remaining, "dliFname", info.dli_fname ? info.dli_fname : "", 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_str(&cursor, &remaining, "dliSname", info.dli_sname ? info.dli_sname : "", 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
     if (append_raw(&cursor, &remaining, "}") != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
     return EW_OK;
 }
