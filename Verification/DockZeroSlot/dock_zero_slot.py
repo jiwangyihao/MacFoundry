@@ -34,7 +34,7 @@ from frida_cache import inspect_extracted_cache, record_inherited_cache, short_f
 OUT = ROOT / "build/dock-zero-slot"
 PROBE = Path(__file__).with_name("DockZeroSlotProbe.js")
 DEFAULT_DYLIB = OUT / "libew_dock_zero_slot_arm64e.dylib"
-DEFAULT_SPACE_OBSERVER = Path("/Users/jwyh/Developer/ExtensionWorkbench-managed/build/dock-space-observer/space-observer")
+DEFAULT_SPACE_OBSERVER = ROOT / "build/dock-space-observer/space-observer"
 DEFAULT_FIXTURE_CTL = ROOT / "Verification/ZeroSlotFixture/zero_slot_fixture_ctl.py"
 DEFAULT_TILE_INSPECTOR = ROOT / "build/zero-slot-fixture/DockTileInspector"
 DEFAULT_FIXTURE_BUNDLE = "com.extensionworkbench.ZeroSlotFixture"
