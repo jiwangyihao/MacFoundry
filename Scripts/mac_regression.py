@@ -556,6 +556,35 @@ def _inspect_dock_tile(inspector_bin, bundle_id):
     return json.loads(res.stdout)
 
 
+def _wait_dock_settled(inspector_bin, bundle_id, expected_pid, expected_present, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    last = None
+    prev_w = None
+    stable = 0
+    while time.monotonic() < deadline:
+        try:
+            cur = _inspect_dock_tile(inspector_bin, bundle_id)
+            last = cur
+            if cur.get("dockPid") == expected_pid and cur.get("slotPresent") is expected_present:
+                w = float((cur.get("axListFrame") or {}).get("width", 0.0))
+                if prev_w is not None and abs(w - prev_w) < 1.0:
+                    stable += 1
+                    if stable >= 2:
+                        return True, cur
+                else:
+                    stable = 0
+                prev_w = w
+            else:
+                prev_w = None
+                stable = 0
+        except Exception as exc:
+            last = {"pollError": f"{type(exc).__name__}: {exc}"}
+            prev_w = None
+            stable = 0
+        time.sleep(0.2)
+    return False, last
+
+
 def _list_unrelated_running_apps():
     jxa = "ObjC.import('AppKit'); const s = new Set(); for (const a of ObjC.unwrap($.NSWorkspace.sharedWorkspace.runningApplications)) { if (Number(a.activationPolicy) === 0 && a.bundleIdentifier) s.add(ObjC.unwrap(a.bundleIdentifier)); } JSON.stringify([...s].sort());"
     res = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=10)
@@ -682,16 +711,17 @@ def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_op
         if not f_start["passed"]:
             raise RuntimeError("la-fixture-start failed")
         fixture_started = True
-        ok_col1, dock_col1 = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p1 and d.get("slotPresent") is False, timeout=10.0, interval=0.2)
-        st_col1 = _svc_status()
-        hidden_p1 = (st_col1.get("daemon") or {}).get("hiddenBundles") or []
+        ok_hid1, st_col1 = _poll_until(_svc_status, lambda s: FIXTURE_A_BUNDLE in ((s.get("daemon") or {}).get("hiddenBundles") or []), timeout=10.0, interval=0.2)
+        ok_col1, dock_col1 = _wait_dock_settled(inspector_bin, FIXTURE_A_BUNDLE, p1, False, timeout=10.0)
+        ok_col1 = ok_col1 and ok_hid1
+        hidden_p1 = ((st_col1 or {}).get("daemon") or {}).get("hiddenBundles") or []
         protected_leaked_p1 = sorted(set(hidden_p1) & PROTECTED_DEFAULTS)
         ok_p1_open_cmd = run_step("la-p1-open-window", [system_python, str(fixture_ctl), "open-window", "--id", "w1"], cwd=managed_dir, timeout=15, parse_json=True)
         steps.append(ok_p1_open_cmd)
-        ok_open1, dock_open1 = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p1 and d.get("slotPresent") is True, timeout=10.0, interval=0.2)
+        ok_open1, dock_open1 = _wait_dock_settled(inspector_bin, FIXTURE_A_BUNDLE, p1, True, timeout=10.0)
         ok_p1_close_cmd = run_step("la-p1-close-windows", [system_python, str(fixture_ctl), "close-windows"], cwd=managed_dir, timeout=15, parse_json=True)
         steps.append(ok_p1_close_cmd)
-        ok_col1b, dock_col1b = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p1 and d.get("slotPresent") is False, timeout=10.0, interval=0.2)
+        ok_col1b, dock_col1b = _wait_dock_settled(inspector_bin, FIXTURE_A_BUNDLE, p1, False, timeout=10.0)
         w_open1 = (dock_open1 or {}).get("axListFrame", {}).get("width", 0.0)
         w_col1b = (dock_col1b or {}).get("axListFrame", {}).get("width", 0.0)
         p1_delta = round(w_col1b - w_open1, 2)
@@ -725,11 +755,13 @@ def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_op
             raise RuntimeError(f"LaunchAgent did not auto-readmit onto Dock P2={p2}: {st_p2}")
 
         # Verify ZeroSlotFixture (still 0 windows) auto-collapses on P2, restores on open-window, collapses again on close-windows.
-        ok_p2_col, dock_p2_col = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p2 and d.get("slotPresent") is False, timeout=12.0, interval=0.25)
+        ok_hid2, _ = _poll_until(_svc_status, lambda s: FIXTURE_A_BUNDLE in ((s.get("daemon") or {}).get("hiddenBundles") or []), timeout=12.0, interval=0.25)
+        ok_p2_col, dock_p2_col = _wait_dock_settled(inspector_bin, FIXTURE_A_BUNDLE, p2, False, timeout=12.0)
+        ok_p2_col = ok_p2_col and ok_hid2
         steps.append(run_step("la-p2-open-window", [system_python, str(fixture_ctl), "open-window", "--id", "w1"], cwd=managed_dir, timeout=15, parse_json=True))
-        ok_p2_open, dock_p2_open = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p2 and d.get("slotPresent") is True, timeout=10.0, interval=0.2)
+        ok_p2_open, dock_p2_open = _wait_dock_settled(inspector_bin, FIXTURE_A_BUNDLE, p2, True, timeout=10.0)
         steps.append(run_step("la-p2-close-windows", [system_python, str(fixture_ctl), "close-windows"], cwd=managed_dir, timeout=15, parse_json=True))
-        ok_p2_col2, dock_p2_col2 = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p2 and d.get("slotPresent") is False, timeout=10.0, interval=0.2)
+        ok_p2_col2, dock_p2_col2 = _wait_dock_settled(inspector_bin, FIXTURE_A_BUNDLE, p2, False, timeout=10.0)
         st_p2_hidden = _svc_status()
         hidden_p2 = (st_p2_hidden.get("daemon") or {}).get("hiddenBundles") or []
         protected_leaked_p2 = sorted(set(hidden_p2) & PROTECTED_DEFAULTS)
@@ -759,7 +791,7 @@ def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_op
         if not rb_step["passed"]:
             raise RuntimeError("la-service-rollback failed")
 
-        ok_rb_restore, dock_rb = _poll_until(lambda: _inspect_dock_tile(inspector_bin, FIXTURE_A_BUNDLE), lambda d: d.get("dockPid") == p2 and d.get("slotPresent") is True, timeout=8.0, interval=0.2)
+        ok_rb_restore, dock_rb = _wait_dock_settled(inspector_bin, FIXTURE_A_BUNDLE, p2, True, timeout=10.0)
         lc_check = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/{LA_VERIFY_LABEL}"], capture_output=True, text=True, timeout=8)
         unloaded_ok = lc_check.returncode != 0 and (not plist_path.exists())
         w_rb = (dock_rb or {}).get("axListFrame", {}).get("width", 0.0)
