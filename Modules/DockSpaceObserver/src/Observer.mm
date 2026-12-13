@@ -17,7 +17,8 @@
 
 // NSWorkspace's notification has no Space ID. Use the live, read-only WindowServer metadata;
 // refuse to infer an ID from the preferences file, menu contents, window titles or delayed events.
-// This optional SPI must fail closed on an unrecognized schema, desktop type or display setup.
+// Accept ordinary desktop Spaces (type == 0) and native fullscreen Spaces (type == 4);
+// fail closed (return 0) on any other Space type (e.g. Mission Control/system) or unrecognized schema/display setup.
 static uint64_t currentSpace() {
     using Connection = int32_t (*)(void);
     using CopyDisplays = CFArrayRef (*)(int32_t);
@@ -32,7 +33,9 @@ static uint64_t currentSpace() {
     if (![space isKindOfClass:NSDictionary.class]) return 0;
     id number = space[@"ManagedSpaceID"], type = space[@"type"];
     if (![number isKindOfClass:NSNumber.class] || [number longLongValue] <= 0 ||
-        ![type isKindOfClass:NSNumber.class] || [type integerValue] != 0) return 0;
+        ![type isKindOfClass:NSNumber.class]) return 0;
+    NSInteger spaceType = [type integerValue];
+    if (spaceType != 0 && spaceType != 4) return 0;
     return [number unsignedLongLongValue];
 }
 

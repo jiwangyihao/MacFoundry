@@ -53,7 +53,7 @@ def default_venv_python(repo_root):
     override = os.environ.get("EW_VENV_PYTHON", "").strip()
     if override:
         return Path(override)
-    managed_venv = Path("/Users/jwyh/Developer/ExtensionWorkbench/build/frida-verify-venv/bin/python")
+    managed_venv = Path.home() / "Developer" / "ExtensionWorkbench" / "build" / "frida-verify-venv" / "bin" / "python"
     local_venv = Path(repo_root) / "build" / "frida-verify-venv" / "bin" / "python"
     if local_venv.is_file():
         return local_venv

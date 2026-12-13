@@ -43,20 +43,21 @@ class ZeroSlotPolicyBoundaries(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_default_protected_bundles_are_never_hidden_even_if_in_include_list(self):
-        expected_ten = {
+        expected_protected = {
             "com.apple.finder", "com.apple.dock", "com.apple.Terminal",
             "com.tencent.xinWeChat", "com.microsoft.edgemac", "com.tern.Tern",
-            "com.tern.app", "com.googlecode.iterm2",
+            "com.tern.app", "so.stencil.tern", "com.googlecode.iterm2",
             "com.apple.systempreferences", "com.apple.SystemSettings",
         }
-        self.assertEqual(set(DEFAULT_PROTECTED_BUNDLE_IDS), expected_ten)
+        self.assertEqual(set(DEFAULT_PROTECTED_BUNDLE_IDS), expected_protected)
         for bid in DEFAULT_PROTECTED_BUNDLE_IDS:
             dec = self.policy.evaluate_bundle(bid, "hide")
             self.assertFalse(dec.allow_hide, bid)
             self.assertEqual(dec.code, "protected_default")
         # Even under scoped mode with explicit include, protected defaults stay protected.
-        self.policy.update(mode="scoped", add_include=["com.tencent.xinWeChat", "com.example.App"])
+        self.policy.update(mode="scoped", add_include=["com.tencent.xinWeChat", "so.stencil.tern", "com.example.App"])
         self.assertFalse(self.policy.evaluate_bundle("com.tencent.xinWeChat", "hide").allow_hide)
+        self.assertFalse(self.policy.evaluate_bundle("so.stencil.tern", "hide").allow_hide)
         self.assertTrue(self.policy.evaluate_bundle("com.example.App", "hide").allow_hide)
         self.assertFalse(self.policy.evaluate_bundle("com.example.Other", "hide").allow_hide)
         # Non-hide observer decisions never hide.

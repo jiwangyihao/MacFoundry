@@ -27,6 +27,7 @@ DEFAULT_PROTECTED_BUNDLE_IDS = (
     "com.microsoft.edgemac",
     "com.tern.Tern",
     "com.tern.app",
+    "so.stencil.tern",
     "com.googlecode.iterm2",
     "com.apple.systempreferences",
     "com.apple.SystemSettings",
