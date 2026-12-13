@@ -25,3 +25,8 @@ $(VF_OUT)/DockHealthProbe: $(VF_SRC)/DockHealthProbe.m
 	@mkdir -p "$(@D)"
 	$(VF_CC) -fobjc-arc "$<" -framework Foundation -framework ApplicationServices -o "$@"
 	/usr/bin/codesign --force --sign - --timestamp=none --identifier org.extensionworkbench.DockHealthProbe "$@"
+
+$(VF_OUT)/libew_identity_probe_arm64e.dylib: $(VF_SRC)/NativeIdentityModule.c
+	@mkdir -p "$(@D)"
+	xcrun --sdk macosx clang -arch arm64e -mmacosx-version-min=14.0 -Wall -Wextra -O2 -dynamiclib "$<" -o "$@"
+	/usr/bin/codesign --force --sign - --timestamp=none --identifier org.extensionworkbench.NativeIdentityModule "$@"
