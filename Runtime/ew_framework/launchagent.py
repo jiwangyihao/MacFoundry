@@ -1,0 +1,543 @@
+"""Ordinary-user LaunchAgent manager for ExtensionWorkbench dock-watch daemon.
+
+Uses only per-user ~/Library/LaunchAgents/<label>.plist and launchctl
+bootstrap/bootout/print gui/<uid> (zero sudo). Enforces fail-closed two-gate
+preflight before service start and ordered one-click rollback.
+"""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+from .admission import AdmissionStore, ValidationError
+from .engine import DOCK_BUNDLE_ID, default_repo_root, run_dock_health_binary, run_preflight_binary
+from .policy import ZeroSlotPolicyStore
+from .probes import DOCK_ZERO_SLOT
+
+DEFAULT_SERVICE_LABEL = "com.extensionworkbench.dock-watch"
+DEFAULT_PROBE_MODULE_ID = "dock-zero-slot-probe"
+DEFAULT_DYLIB_MODULE_ID = "dock-zero-slot-dylib"
+_LABEL_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
+
+
+def _utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def validate_service_label(label):
+    if not isinstance(label, str) or len(label) > 128 or not _LABEL_RE.match(label):
+        raise ValidationError(f"Invalid LaunchAgent label: {label!r}")
+    return label
+
+
+def default_launch_agents_dir():
+    return Path.home() / "Library" / "LaunchAgents"
+
+
+def default_log_dir():
+    return Path.home() / "Library" / "Logs" / "ExtensionWorkbench"
+
+
+def default_state_dir():
+    return Path.home() / ".config" / "ExtensionWorkbench"
+
+
+def default_venv_python(repo_root):
+    override = os.environ.get("EW_VENV_PYTHON", "").strip()
+    if override:
+        return Path(override)
+    managed_venv = Path("/Users/jwyh/Developer/ExtensionWorkbench/build/frida-verify-venv/bin/python")
+    local_venv = Path(repo_root) / "build" / "frida-verify-venv" / "bin" / "python"
+    if local_venv.is_file():
+        return local_venv
+    if managed_venv.is_file():
+        return managed_venv
+    return Path(sys.executable)
+
+
+@dataclass(frozen=True)
+class ServiceConfig:
+    label: str = DEFAULT_SERVICE_LABEL
+    repo_root: Path = None
+    python_executable: Path = None
+    launch_agents_dir: Path = None
+    log_dir: Path = None
+    state_dir: Path = None
+    store_path: Path = None
+    policy_path: Path = None
+    module_id: str = DEFAULT_PROBE_MODULE_ID
+    dylib_module_id: str = DEFAULT_DYLIB_MODULE_ID
+    module_path: Path = None
+    dylib_path: Path = None
+    space_observer_path: Path = None
+    target_bundle_id: str = DOCK_BUNDLE_ID
+    interval: float = 0.5
+
+    def resolved(self):
+        lbl = validate_service_label(self.label)
+        root = Path(self.repo_root).resolve() if self.repo_root else default_repo_root()
+        py = Path(self.python_executable) if self.python_executable else default_venv_python(root)
+        la_dir = Path(self.launch_agents_dir) if self.launch_agents_dir else default_launch_agents_dir()
+        lg_dir = Path(self.log_dir) if self.log_dir else default_log_dir()
+        st_dir = Path(self.state_dir) if self.state_dir else default_state_dir()
+        store = Path(self.store_path) if self.store_path else (st_dir / "admission.json")
+        policy = Path(self.policy_path) if self.policy_path else (st_dir / "zero_slot_policy.json")
+        mod_path = Path(self.module_path) if self.module_path else (root / "Verification" / "DockZeroSlot" / "DockZeroSlotProbe.js")
+        dy_path = Path(self.dylib_path) if self.dylib_path else (root / "build" / "dock-zero-slot" / "libew_dock_zero_slot_arm64e.dylib")
+        obs_path = Path(self.space_observer_path) if self.space_observer_path else (root / "build" / "dock-space-observer" / "space-observer")
+        return ServiceConfig(
+            label=lbl, repo_root=root, python_executable=py, launch_agents_dir=la_dir,
+            log_dir=lg_dir, state_dir=st_dir, store_path=store, policy_path=policy,
+            module_id=self.module_id, dylib_module_id=self.dylib_module_id,
+            module_path=mod_path, dylib_path=dy_path, space_observer_path=obs_path,
+            target_bundle_id=self.target_bundle_id, interval=self.interval,
+        )
+
+    @property
+    def plist_path(self):
+        return self.launch_agents_dir / f"{self.label}.plist"
+
+    @property
+    def status_path(self):
+        return self.state_dir / f"{self.label}.status.json"
+
+    @property
+    def events_path(self):
+        return self.state_dir / f"{self.label}.events.jsonl"
+
+    @property
+    def stdout_log(self):
+        return self.log_dir / f"{self.label}.out.log"
+
+    @property
+    def stderr_log(self):
+        return self.log_dir / f"{self.label}.err.log"
+
+
+def build_launchagent_plist(config):
+    cfg = config.resolved()
+    program_args = [
+        str(cfg.python_executable), "-m", "ew_framework", "watch",
+        "--store", str(cfg.store_path),
+        "--policy-file", str(cfg.policy_path),
+        "--repo-root", str(cfg.repo_root),
+        "--module-id", cfg.module_id,
+        "--target", cfg.target_bundle_id,
+        "--module-path", str(cfg.module_path),
+        "--kind", DOCK_ZERO_SLOT,
+        "--dylib-module-id", cfg.dylib_module_id,
+        "--dylib-path", str(cfg.dylib_path),
+        "--space-observer", str(cfg.space_observer_path),
+        "--interval", str(cfg.interval),
+        "--events-log", str(cfg.events_path),
+        "--status-file", str(cfg.status_path),
+    ]
+    return {
+        "Label": cfg.label,
+        "ProgramArguments": program_args,
+        "WorkingDirectory": str(cfg.repo_root),
+        "EnvironmentVariables": {
+            "PYTHONPATH": str(cfg.repo_root / "Runtime"),
+            "PYTHONUNBUFFERED": "1",
+            "EW_STATE_PATH": str(cfg.store_path),
+            "EW_POLICY_PATH": str(cfg.policy_path),
+        },
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ProcessType": "Background",
+        "ThrottleInterval": 5,
+        "StandardOutPath": str(cfg.stdout_log),
+        "StandardErrorPath": str(cfg.stderr_log),
+    }
+
+
+def parse_launchctl_print(returncode, stdout, stderr):
+    if returncode != 0:
+        return {"loaded": False, "pid": None, "lastExitCode": None, "state": "unloaded", "rawError": (stderr or stdout).strip()[:300]}
+    pid = None
+    last_exit = None
+    state = "loaded"
+    for line in stdout.splitlines():
+        s = line.strip()
+        if s.startswith("pid ="):
+            try:
+                pid = int(s.split("=", 1)[1].strip())
+            except ValueError:
+                pass
+        elif s.startswith("last exit code ="):
+            val = s.split("=", 1)[1].strip()
+            try:
+                last_exit = int(val)
+            except ValueError:
+                last_exit = val
+        elif s.startswith("state ="):
+            state = s.split("=", 1)[1].strip()
+    return {"loaded": True, "pid": pid, "lastExitCode": last_exit, "state": state, "rawError": None}
+
+
+def _default_launchctl(args, timeout=10.0):
+    proc = subprocess.run(["/bin/launchctl", *[str(a) for a in args]], capture_output=True, text=True, timeout=timeout)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _default_plutil_lint(plist_path):
+    if sys.platform != "darwin":
+        return 0, "skipped-non-darwin", ""
+    proc = subprocess.run(["/usr/bin/plutil", "-lint", str(plist_path)], capture_output=True, text=True, timeout=10)
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+
+def _default_pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _default_frida_caches():
+    tmp = Path("/tmp")
+    if not tmp.exists():
+        return []
+    return sorted(str(p) for p in tmp.glob("ew-frida-*"))
+
+
+class LaunchAgentManager:
+    """Pure ordinary-user (gui/<uid>) LaunchAgent controller with fail-closed start and one-click rollback."""
+
+    def __init__(
+        self,
+        config,
+        launchctl_fn=None,
+        plutil_fn=None,
+        pid_alive_fn=None,
+        preflight_fn=None,
+        health_fn=None,
+        dock_kill_fn=None,
+        caches_fn=None,
+        uid_fn=None,
+    ):
+        self.cfg = config.resolved()
+        self._launchctl = launchctl_fn or _default_launchctl
+        self._plutil = plutil_fn or _default_plutil_lint
+        self._pid_alive = pid_alive_fn or _default_pid_alive
+        self._preflight = preflight_fn
+        self._health = health_fn
+        self._dock_kill = dock_kill_fn
+        self._caches = caches_fn or _default_frida_caches
+        self._uid = uid_fn or os.getuid
+
+    @property
+    def domain(self):
+        return f"gui/{self._uid()}"
+
+    @property
+    def service_target(self):
+        return f"{self.domain}/{self.cfg.label}"
+
+    def _check_admission_and_policy(self):
+        store = AdmissionStore(self.cfg.store_path)
+        probe_dec = store.evaluate(self.cfg.module_id, self.cfg.target_bundle_id, module_path=self.cfg.module_path)
+        dylib_dec = store.evaluate(self.cfg.dylib_module_id, self.cfg.target_bundle_id, module_path=self.cfg.dylib_path)
+        policy_st = ZeroSlotPolicyStore(self.cfg.policy_path).status()
+        corrupt = probe_dec.store_corrupt or dylib_dec.store_corrupt or policy_st["corrupt"]
+        allowed = (not corrupt) and probe_dec.allowed and dylib_dec.allowed
+        return {
+            "allowed": allowed,
+            "corrupt": corrupt,
+            "probeAdmission": probe_dec.to_dict(),
+            "dylibAdmission": dylib_dec.to_dict(),
+            "policyStatus": policy_st,
+        }
+
+    def _read_daemon_status(self):
+        if not self.cfg.status_path.is_file():
+            return None
+        try:
+            return json.loads(self.cfg.status_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return {"corrupt": True, "error": str(exc)}
+
+    def install(self):
+        if self._uid() == 0:
+            raise RuntimeError("Refusing to install user LaunchAgent as root; run as ordinary user (EUID 501)")
+        self.cfg.launch_agents_dir.mkdir(parents=True, exist_ok=True)
+        self.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        plist_data = build_launchagent_plist(self.cfg)
+        xml_bytes = plistlib.dumps(plist_data, fmt=plistlib.FMT_XML, sort_keys=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".ew-plist-", suffix=".tmp", dir=str(self.cfg.launch_agents_dir))
+        try:
+            os.chmod(tmp_name, 0o644)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(xml_bytes)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self.cfg.plist_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        lint_rc, lint_out, lint_err = self._plutil(self.cfg.plist_path)
+        return {
+            "installed": lint_rc == 0,
+            "label": self.cfg.label,
+            "domain": self.domain,
+            "plistPath": str(self.cfg.plist_path),
+            "logDir": str(self.cfg.log_dir),
+            "stateDir": str(self.cfg.state_dir),
+            "plutilLintExitCode": lint_rc,
+            "plutilLintOutput": lint_out or lint_err,
+        }
+
+    def start(self, wait_ready=8.0, auto_install=False):
+        if self._uid() == 0:
+            raise RuntimeError("Refusing to start user LaunchAgent as root")
+        gate = self._check_admission_and_policy()
+        if not gate["allowed"]:
+            return {
+                "started": False,
+                "reason": "admission_or_policy_denied",
+                "exitCode": 4 if gate["corrupt"] else 3,
+                "label": self.cfg.label,
+                "domain": self.domain,
+                "bootstrapCalls": 0,
+                **gate,
+            }
+        if not self.cfg.plist_path.is_file():
+            if auto_install:
+                inst = self.install()
+                if not inst["installed"]:
+                    return {"started": False, "reason": "install_failed", "exitCode": 1, "install": inst, "bootstrapCalls": 0}
+            else:
+                return {"started": False, "reason": "plist_not_installed", "exitCode": 1, "plistPath": str(self.cfg.plist_path), "bootstrapCalls": 0}
+        rc_p, out_p, err_p = self._launchctl(["print", self.service_target])
+        parsed_before = parse_launchctl_print(rc_p, out_p, err_p)
+        boot_rc = 0
+        boot_out = boot_err = ""
+        boot_calls = 0
+        if not parsed_before["loaded"]:
+            boot_calls = 1
+            boot_rc, boot_out, boot_err = self._launchctl(["bootstrap", self.domain, str(self.cfg.plist_path)])
+            if boot_rc != 0:
+                return {
+                    "started": False, "reason": "bootstrap_failed", "exitCode": 1,
+                    "label": self.cfg.label, "domain": self.domain, "bootstrapCalls": boot_calls,
+                    "launchctlExitCode": boot_rc, "launchctlOutput": (boot_err or boot_out).strip(),
+                }
+        deadline = time.monotonic() + max(0.0, float(wait_ready))
+        daemon_st = None
+        while True:
+            daemon_st = self._read_daemon_status()
+            if isinstance(daemon_st, dict) and not daemon_st.get("corrupt") and (daemon_st.get("counters") or {}).get("reconcileCycles", 0) >= 1:
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+        st = self.status()
+        return {
+            "started": bool(st["launchctl"]["loaded"]),
+            "exitCode": 0 if st["launchctl"]["loaded"] else 1,
+            "label": self.cfg.label,
+            "domain": self.domain,
+            "bootstrapCalls": boot_calls,
+            "statusReady": daemon_st is not None and not daemon_st.get("corrupt"),
+            "status": st,
+        }
+
+    def status(self):
+        rc, out, err = self._launchctl(["print", self.service_target])
+        lc = parse_launchctl_print(rc, out, err)
+        daemon_st = self._read_daemon_status()
+        admission_st = AdmissionStore(self.cfg.store_path).status()
+        policy_st = ZeroSlotPolicyStore(self.cfg.policy_path).status()
+        counters = (daemon_st or {}).get("counters") or {}
+        return {
+            "schemaVersion": 1,
+            "checkedAtUTC": _utc_now(),
+            "label": self.cfg.label,
+            "domain": self.domain,
+            "plistPath": str(self.cfg.plist_path),
+            "plistExists": self.cfg.plist_path.is_file(),
+            "launchctl": lc,
+            "daemon": {
+                "statusFile": str(self.cfg.status_path),
+                "statusPresent": daemon_st is not None,
+                "watchedDockPid": (daemon_st or {}).get("watchedDockPid"),
+                "loaded": bool((daemon_st or {}).get("loaded")),
+                "hiddenBundles": list((daemon_st or {}).get("hiddenBundles") or []),
+                "restartReadmissionCount": counters.get("restartReadmissionCount", 0),
+                "lastAction": (daemon_st or {}).get("lastAction"),
+                "lastError": (daemon_st or {}).get("lastError"),
+                "counters": counters,
+            },
+            "admission": {
+                "storePath": admission_st["storePath"],
+                "corrupt": admission_st["corrupt"],
+                "env_opt_in": admission_st["env_opt_in"],
+                "approvalCount": len(admission_st["approvals"]),
+            },
+            "policy": {
+                "policyPath": policy_st["policyPath"],
+                "corrupt": policy_st["corrupt"],
+                "mode": policy_st["mode"],
+                "protect_defaults": policy_st["protect_defaults"],
+                "excludeCount": len(policy_st["exclude_bundles"]),
+                "includeCount": len(policy_st["include_bundles"]),
+            },
+        }
+
+    def stop(self, wait_stop=10.0):
+        rc_before, out_before, err_before = self._launchctl(["print", self.service_target])
+        before = parse_launchctl_print(rc_before, out_before, err_before)
+        known_pid = before.get("pid")
+        bootout_rc = 0
+        bootout_msg = ""
+        bootout_called = False
+        if before["loaded"] or self.cfg.plist_path.is_file():
+            bootout_called = True
+            bootout_rc, b_out, b_err = self._launchctl(["bootout", self.service_target])
+            bootout_msg = (b_err or b_out).strip()
+        deadline = time.monotonic() + max(0.0, float(wait_stop))
+        exited = False
+        while True:
+            rc_now, out_now, err_now = self._launchctl(["print", self.service_target])
+            now = parse_launchctl_print(rc_now, out_now, err_now)
+            pid_gone = (known_pid is None) or (not self._pid_alive(known_pid))
+            if (not now["loaded"]) and pid_gone:
+                exited = True
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+        caches = self._caches()
+        return {
+            "stopped": exited,
+            "exitCode": 0 if (exited and not caches) else 1,
+            "label": self.cfg.label,
+            "domain": self.domain,
+            "wasLoaded": before["loaded"],
+            "previousPid": known_pid,
+            "bootoutCalled": bootout_called,
+            "bootoutExitCode": bootout_rc,
+            "bootoutOutput": bootout_msg,
+            "processExited": exited,
+            "fridaCacheLeftovers": caches,
+        }
+
+    def _observe_dock_health(self):
+        pf_fn = self._preflight or (lambda: run_preflight_binary(self.cfg.repo_root, DOCK_BUNDLE_ID, None, "rollback-preflight"))
+        pf = pf_fn()
+        dock_pid = pf["host"]["pid"]
+        h_fn = self._health or (lambda pid: run_dock_health_binary(self.cfg.repo_root, pid, None, "rollback-health"))
+        health = h_fn(dock_pid)
+        return dock_pid, pf, health
+
+    def rollback(self, wait_stop=10.0, check_dock_health=True):
+        steps = []
+        # 1. Disable Gate 1 (env_opt_in=False) so even a racing restart refuses to load.
+        store = AdmissionStore(self.cfg.store_path)
+        env_disabled = False
+        env_err = None
+        try:
+            st = store.env_disable(note="service rollback")
+            env_disabled = st["env_opt_in"] is False
+        except Exception as exc:
+            env_err = f"{type(exc).__name__}: {exc}"
+        steps.append({"step": "env_disable", "ok": env_disabled, "error": env_err})
+
+        # 2. Bootout LaunchAgent and wait for clean daemon exit.
+        stop_res = self.stop(wait_stop=wait_stop)
+        steps.append({"step": "stop_daemon", "ok": stop_res["stopped"], "result": stop_res})
+
+        # 3. Remove LaunchAgent plist.
+        plist_removed = False
+        plist_existed = self.cfg.plist_path.is_file()
+        if plist_existed:
+            self.cfg.plist_path.unlink()
+            plist_removed = not self.cfg.plist_path.exists()
+        else:
+            plist_removed = True
+        steps.append({"step": "remove_plist", "ok": plist_removed, "existed": plist_existed, "plistPath": str(self.cfg.plist_path)})
+
+        # 4. Verify native Apple Dock AX health; bounded recovery ONLY if confirmed unresponsive.
+        dock_health = None
+        dock_pid = None
+        recovery_attempted = False
+        recovery_result = None
+        dock_healthy = True
+        if check_dock_health:
+            try:
+                dock_pid, pf, dock_health = self._observe_dock_health()
+                dock_healthy = bool(dock_health.get("responsive") is True)
+                steps.append({"step": "dock_health_check", "ok": dock_healthy, "dockPid": dock_pid, "health": dock_health})
+                if dock_health.get("axTrusted") is True and dock_health.get("axError") == -25204:
+                    recovery_attempted = True
+                    kill_fn = self._dock_kill or (lambda pid: subprocess.run(["/bin/kill", "-TERM", str(pid)], capture_output=True, text=True, timeout=4).returncode)
+                    kill_rc = kill_fn(dock_pid)
+                    time.sleep(0.5)
+                    after_pid, _, after_health = self._observe_dock_health()
+                    dock_healthy = bool(after_health.get("responsive") is True)
+                    recovery_result = {"signaledPid": dock_pid, "killExitCode": kill_rc, "afterDockPid": after_pid, "afterHealth": after_health}
+                    steps.append({"step": "bounded_dock_recovery", "ok": dock_healthy, "result": recovery_result})
+            except Exception as exc:
+                dock_healthy = False
+                steps.append({"step": "dock_health_check", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+        caches = self._caches()
+        rolled_back = env_disabled and stop_res["stopped"] and plist_removed and dock_healthy and (not caches)
+        return {
+            "schemaVersion": 1,
+            "rolledBackAtUTC": _utc_now(),
+            "rolledBack": rolled_back,
+            "exitCode": 0 if rolled_back else 1,
+            "label": self.cfg.label,
+            "domain": self.domain,
+            "envOptInAfter": False if env_disabled else None,
+            "daemonExited": stop_res["stopped"],
+            "plistRemoved": plist_removed,
+            "dockPid": dock_pid,
+            "dockHealth": dock_health,
+            "dockRecoveryAttempted": recovery_attempted,
+            "dockRecovery": recovery_result,
+            "fridaCacheLeftovers": caches,
+            "steps": steps,
+        }
+
+    def uninstall(self, purge_state=False, wait_stop=10.0):
+        stop_res = self.stop(wait_stop=wait_stop)
+        plist_existed = self.cfg.plist_path.is_file()
+        if plist_existed:
+            self.cfg.plist_path.unlink()
+        plist_removed = not self.cfg.plist_path.exists()
+        purged = []
+        if purge_state:
+            for p in (self.cfg.status_path, self.cfg.events_path, self.cfg.stdout_log, self.cfg.stderr_log):
+                if p.is_file():
+                    p.unlink()
+                    purged.append(str(p))
+        ok = stop_res["stopped"] and plist_removed and not stop_res["fridaCacheLeftovers"]
+        return {
+            "uninstalled": ok,
+            "exitCode": 0 if ok else 1,
+            "label": self.cfg.label,
+            "domain": self.domain,
+            "plistExisted": plist_existed,
+            "plistRemoved": plist_removed,
+            "ledgerPreserved": True,
+            "purgedRuntimeFiles": purged,
+            "stop": stop_res,
+        }
