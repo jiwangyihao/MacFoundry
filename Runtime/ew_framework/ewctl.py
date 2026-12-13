@@ -1,0 +1,893 @@
+"""End-user one-click CLI (ewctl) for ExtensionWorkbench.
+
+Provides 8 user-facing commands with human-readable output and --json:
+  doctor, install, enable, disable, status, rollback, uninstall, policy
+
+Strictly ordinary-user (no sudo, no root daemon), preserves Authenticated Root,
+and keeps install fail-closed (never injects until explicit `ewctl enable`).
+"""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+
+from .admission import AdmissionStore, StoreCorruptionError, ValidationError, sha256_file
+from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, default_repo_root, environment_debugging_ready
+from .launchagent import (
+    DEFAULT_DYLIB_MODULE_ID,
+    DEFAULT_PROBE_MODULE_ID,
+    DEFAULT_SERVICE_LABEL,
+    LaunchAgentManager,
+    ServiceConfig,
+    default_venv_python,
+)
+from .policy import (
+    ALLOWED_POLICY_MODES,
+    DEFAULT_HIDE_DEBOUNCE_MS,
+    DEFAULT_PROTECTED_BUNDLE_IDS,
+    PolicyCorruptionError,
+    ZeroSlotPolicyStore,
+)
+from .probes import DOCK_ZERO_SLOT
+
+
+def _utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _default_run_cmd(argv, cwd=None, timeout=60.0):
+    try:
+        proc = subprocess.run(
+            [str(a) for a in argv],
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except FileNotFoundError as exc:
+        return 127, "", str(exc)
+    except subprocess.TimeoutExpired:
+        return -1, "", f"timeout after {timeout}s"
+
+
+def _parse_bool_flag(text):
+    low = str(text).strip().lower()
+    if low in ("true", "1", "yes", "on"):
+        return True
+    if low in ("false", "0", "no", "off"):
+        return False
+    raise ValidationError(f"Expected boolean true/false, got {text!r}")
+
+
+def _parse_csrutil_status(rc, stdout, stderr):
+    out = (stdout or "") + ("\n" + stderr if stderr else "")
+    low = out.lower()
+    if rc != 0:
+        return {"state": "unknown", "debuggingDisabled": False, "output": out.strip()}
+    if "system integrity protection status: disabled" in low:
+        return {"state": "disabled", "debuggingDisabled": True, "output": out.strip()}
+    if "system integrity protection status: enabled" in low:
+        return {"state": "enabled", "debuggingDisabled": False, "output": out.strip()}
+    dbg_lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("Debugging Restrictions:")]
+    is_custom = "custom configuration" in low or bool(dbg_lines)
+    dbg_disabled = dbg_lines == ["Debugging Restrictions: disabled"]
+    return {
+        "state": "custom" if is_custom else "unknown",
+        "debuggingDisabled": dbg_disabled,
+        "output": out.strip(),
+    }
+
+
+def _parse_authenticated_root(rc, stdout, stderr):
+    out = (stdout or "") + ("\n" + stderr if stderr else "")
+    low = out.lower()
+    if rc != 0:
+        return {"state": "unknown", "enabled": False, "output": out.strip()}
+    if "authenticated root status: enabled" in low:
+        return {"state": "enabled", "enabled": True, "output": out.strip()}
+    if "authenticated root status: disabled" in low:
+        return {"state": "disabled", "enabled": False, "output": out.strip()}
+    return {"state": "unknown", "enabled": False, "output": out.strip()}
+
+
+class EwctlController:
+    """High-level user operations built on AdmissionStore, ZeroSlotPolicyStore, and LaunchAgentManager."""
+
+    def __init__(
+        self,
+        config,
+        manager=None,
+        run_cmd_fn=None,
+        platform_name=None,
+        machine_name=None,
+        uid_fn=None,
+    ):
+        self.cfg = config.resolved()
+        self._run = run_cmd_fn or _default_run_cmd
+        self._platform = platform_name if platform_name is not None else sys.platform
+        self._machine = machine_name if machine_name is not None else platform.machine()
+        self._uid = uid_fn or os.getuid
+        self.mgr = manager if manager is not None else LaunchAgentManager(self.cfg, uid_fn=self._uid)
+
+    def _core_artifacts(self):
+        root = self.cfg.repo_root
+        return {
+            "ewPreflight": root / "build" / "ew-preflight",
+            "spaceObserver": self.cfg.space_observer_path,
+            "dockZeroSlotDylib": self.cfg.dylib_path,
+            "dockZeroSlotProbe": self.cfg.module_path,
+            "dockHealthProbe": root / "build" / "frida-verification" / "DockHealthProbe",
+        }
+
+    def doctor(self):
+        checks = []
+        remediation = []
+
+        def _add(name, ok, summary, details=None, fix=None):
+            checks.append({
+                "name": name,
+                "ok": bool(ok),
+                "summary": summary,
+                "details": details or {},
+                "remediation": fix,
+            })
+            if not ok and fix:
+                remediation.append({"check": name, "fix": fix})
+
+        # 1. OS / Architecture
+        is_darwin = self._platform == "darwin"
+        prod_ver = None
+        build_ver = None
+        if is_darwin:
+            rc_p, out_p, _ = self._run(["/usr/bin/sw_vers", "-productVersion"], timeout=5)
+            rc_b, out_b, _ = self._run(["/usr/bin/sw_vers", "-buildVersion"], timeout=5)
+            prod_ver = out_p.strip() if rc_p == 0 else None
+            build_ver = out_b.strip() if rc_b == 0 else None
+        os_ok = is_darwin and self._machine in ("arm64", "arm64e")
+        _add(
+            "platform",
+            os_ok,
+            f"{self._platform}/{self._machine}" + (f" macOS {prod_ver} ({build_ver})" if prod_ver else ""),
+            {"platform": self._platform, "machine": self._machine, "productVersion": prod_ver, "buildVersion": build_ver},
+            None if os_ok else "ExtensionWorkbench native DockZeroSlot targets Apple Silicon macOS (darwin/arm64).",
+        )
+
+        # 2. SIP Debugging Restrictions
+        if is_darwin:
+            rc_sip, out_sip, err_sip = self._run(["/usr/bin/csrutil", "status"], timeout=5)
+            sip_info = _parse_csrutil_status(rc_sip, out_sip, err_sip)
+            _add(
+                "sip_debugging",
+                sip_info["debuggingDisabled"],
+                f"SIP={sip_info['state']}, debuggingDisabled={sip_info['debuggingDisabled']}",
+                sip_info,
+                None if sip_info["debuggingDisabled"] else (
+                    "In macOS Recovery Mode Terminal run: csrutil enable --without debug --without fs --without nvram "
+                    "(keep Authenticated Root, Kext Signing, and Kernel Integrity enabled)."
+                ),
+            )
+        else:
+            _add(
+                "sip_debugging",
+                False,
+                "Not running on macOS; csrutil unavailable",
+                {"state": "unavailable"},
+                "Run ewctl doctor on macOS to inspect SIP Debugging Restrictions.",
+            )
+
+        # 3. Authenticated Root = enabled
+        if is_darwin:
+            rc_ar, out_ar, err_ar = self._run(["/usr/bin/csrutil", "authenticated-root", "status"], timeout=5)
+            ar_info = _parse_authenticated_root(rc_ar, out_ar, err_ar)
+            _add(
+                "authenticated_root",
+                ar_info["enabled"],
+                f"Authenticated Root={ar_info['state']}",
+                ar_info,
+                None if ar_info["enabled"] else (
+                    "ExtensionWorkbench does NOT require disabling Authenticated Root. "
+                    "Re-enable in Recovery Mode: csrutil authenticated-root enable"
+                ),
+            )
+        else:
+            _add(
+                "authenticated_root",
+                False,
+                "Not running on macOS; authenticated-root status unavailable",
+                {"state": "unavailable"},
+                "Run ewctl doctor on macOS to verify Authenticated Root remains enabled.",
+            )
+
+        # 4. sysctl kern.bootargs (-arm64e_preview_abi)
+        if is_darwin:
+            rc_ba, out_ba, err_ba = self._run(["/usr/sbin/sysctl", "-n", "kern.bootargs"], timeout=5)
+            boot_args = out_ba.strip() if rc_ba == 0 else ""
+            has_preview_abi = "-arm64e_preview_abi" in boot_args.split()
+            _add(
+                "boot_args",
+                has_preview_abi,
+                f"kern.bootargs={'present (-arm64e_preview_abi)' if has_preview_abi else 'missing -arm64e_preview_abi'}",
+                {"exitCode": rc_ba, "bootArgs": boot_args, "hasArm64ePreviewAbi": has_preview_abi, "stderr": err_ba.strip()},
+                None if has_preview_abi else (
+                    "Enable arm64e preview ABI boot-arg (requires NVRAM restrictions unlocked) and reboot: "
+                    "sudo nvram boot-args=\"-arm64e_preview_abi\""
+                ),
+            )
+        else:
+            _add(
+                "boot_args",
+                False,
+                "Not running on macOS; kern.bootargs unavailable",
+                {"hasArm64ePreviewAbi": False},
+                "Run ewctl doctor on macOS to check sysctl -n kern.bootargs.",
+            )
+
+        # 5. clang toolchain
+        if is_darwin:
+            rc_cl, out_cl, err_cl = self._run(["/usr/bin/xcrun", "--find", "clang"], timeout=5)
+        else:
+            rc_cl, out_cl, err_cl = self._run(["clang", "--version"], timeout=5)
+        clang_path = out_cl.strip().splitlines()[0] if (rc_cl == 0 and out_cl.strip()) else None
+        _add(
+            "clang",
+            rc_cl == 0 and bool(clang_path),
+            f"clang={clang_path or 'missing'}",
+            {"exitCode": rc_cl, "path": clang_path, "stderr": err_cl.strip()},
+            None if (rc_cl == 0 and clang_path) else "Install Xcode Command Line Tools: xcode-select --install",
+        )
+
+        # 6. Pinned Frida venv
+        py_bin = self.cfg.python_executable
+        frida_ver = None
+        frida_ok = False
+        frida_err = ""
+        if py_bin.is_file():
+            rc_fr, out_fr, err_fr = self._run([str(py_bin), "-c", "import frida; print(frida.__version__)"], timeout=8)
+            if rc_fr == 0 and out_fr.strip():
+                frida_ver = out_fr.strip().splitlines()[-1]
+                frida_ok = frida_ver == PINNED_FRIDA_VERSION
+            else:
+                frida_err = (err_fr or out_fr).strip()[:200]
+        else:
+            frida_err = f"Python executable not found: {py_bin}"
+        _add(
+            "frida_venv",
+            frida_ok,
+            f"python={py_bin}, frida={frida_ver or 'missing'} (expected {PINNED_FRIDA_VERSION})",
+            {"python": str(py_bin), "fridaVersion": frida_ver, "expectedVersion": PINNED_FRIDA_VERSION, "error": frida_err or None},
+            None if frida_ok else (
+                "Create pinned Frida venv: python3 -m venv build/frida-verify-venv && "
+                "build/frida-verify-venv/bin/python -m pip install --only-binary=:all: --require-hashes "
+                "-r Verification/Frida/requirements-arm64.txt"
+            ),
+        )
+
+        # 7. Core compiled binaries & probe script
+        artifacts = self._core_artifacts()
+        artifact_status = {k: p.is_file() for k, p in artifacts.items()}
+        missing_artifacts = [f"{k} ({artifacts[k]})" for k, ok in artifact_status.items() if not ok]
+        _add(
+            "core_binaries",
+            len(missing_artifacts) == 0,
+            "all core binaries present" if not missing_artifacts else f"missing {len(missing_artifacts)} artifact(s)",
+            {"artifacts": {k: {"path": str(p), "exists": p.is_file()} for k, p in artifacts.items()}},
+            None if not missing_artifacts else "Run: Scripts/ewctl install",
+        )
+
+        # 8. Native Apple Dock identity via ew-preflight (strictly read-only)
+        preflight_bin = artifacts["ewPreflight"]
+        dock_ok = False
+        dock_details = {}
+        if is_darwin and preflight_bin.is_file():
+            rc_pf, out_pf, err_pf = self._run([str(preflight_bin)], timeout=8)
+            if rc_pf == 0 and out_pf.strip():
+                try:
+                    pf = json.loads(out_pf)
+                    host = pf.get("host") or {}
+                    obs = pf.get("observations") or {}
+                    dock_ok = bool(
+                        host.get("originalSystemDockVerified") is True
+                        and host.get("identityStableDuringObservation") is True
+                        and host.get("appleAnchorSatisfied") is True
+                    )
+                    dock_details = {
+                        "dockPid": host.get("pid"),
+                        "bundleVersion": host.get("bundleVersion"),
+                        "cdhash": host.get("cdhash"),
+                        "originalSystemDockVerified": host.get("originalSystemDockVerified"),
+                        "accessibilityTrusted": obs.get("accessibilityTrusted"),
+                        "debuggingReady": environment_debugging_ready(pf),
+                    }
+                except Exception as exc:
+                    dock_details = {"parseError": str(exc)}
+            else:
+                dock_details = {"exitCode": rc_pf, "stderr": err_pf.strip()[:200]}
+        else:
+            dock_details = {"skipped": True, "reason": "ew-preflight missing or non-darwin"}
+        _add(
+            "dock_identity",
+            dock_ok,
+            (
+                f"Apple Dock verified (pid={dock_details.get('dockPid')}, version={dock_details.get('bundleVersion')})"
+                if dock_ok else "Native Apple Dock identity not yet verified"
+            ),
+            dock_details,
+            None if dock_ok else "Build ew-preflight via Scripts/ewctl install and run inside a logged-in macOS GUI session.",
+        )
+
+        # 9. Two-gate admission status
+        store = AdmissionStore(self.cfg.store_path)
+        adm_st = store.status()
+        probe_dec = store.evaluate(self.cfg.module_id, self.cfg.target_bundle_id, module_path=self.cfg.module_path)
+        dylib_dec = store.evaluate(self.cfg.dylib_module_id, self.cfg.target_bundle_id, module_path=self.cfg.dylib_path)
+        adm_ok = (not adm_st["corrupt"]) and probe_dec.allowed and dylib_dec.allowed
+        _add(
+            "admission",
+            adm_ok,
+            f"gate1(env_opt_in)={adm_st['env_opt_in']}, probe={probe_dec.code}, dylib={dylib_dec.code}",
+            {
+                "storePath": adm_st["storePath"],
+                "corrupt": adm_st["corrupt"],
+                "env_opt_in": adm_st["env_opt_in"],
+                "approvalCount": len(adm_st["approvals"]),
+                "probeDecision": probe_dec.to_dict(),
+                "dylibDecision": dylib_dec.to_dict(),
+            },
+            None if adm_ok else (
+                "Fix corrupt admission store or run: Scripts/ewctl enable"
+                if not adm_st["corrupt"] else f"Admission store is corrupt ({adm_st['storePath']}); inspect or remove it before re-enabling."
+            ),
+        )
+
+        # 10. Zero-Slot policy status
+        pstore = ZeroSlotPolicyStore(self.cfg.policy_path)
+        pol_st = pstore.status()
+        pol_ok = not pol_st["corrupt"]
+        _add(
+            "policy",
+            pol_ok,
+            (
+                f"mode={pol_st['mode']}, protect_defaults={pol_st['protect_defaults']}, hide_debounce_ms={pol_st['hide_debounce_ms']}ms"
+                if pol_ok else f"policy corrupt: {pol_st['error']}"
+            ),
+            pol_st,
+            None if pol_ok else "Reset corrupt policy atomically: Scripts/ewctl policy set --reset",
+        )
+
+        env_names = {"platform", "sip_debugging", "authenticated_root", "boot_args", "clang", "frida_venv", "core_binaries", "dock_identity"}
+        env_ready = all(c["ok"] for c in checks if c["name"] in env_names)
+        all_ready = all(c["ok"] for c in checks)
+        return {
+            "schemaVersion": 1,
+            "command": "doctor",
+            "checkedAtUTC": _utc_now(),
+            "repoRoot": str(self.cfg.repo_root),
+            "environmentReady": env_ready,
+            "ready": all_ready,
+            "exitCode": 0 if all_ready else 1,
+            "checks": checks,
+            "missing": [c["name"] for c in checks if not c["ok"]],
+            "remediation": remediation,
+        }
+
+    def install(self, skip_build=False):
+        if self._uid() == 0:
+            raise RuntimeError("Refusing to run ewctl install as root; run as ordinary user (no sudo).")
+
+        built_steps = []
+        artifacts = self._core_artifacts()
+        if not skip_build:
+            core_targets = []
+            if not artifacts["ewPreflight"].is_file():
+                core_targets.append("preflight")
+            if not artifacts["spaceObserver"].is_file():
+                core_targets.append("dock-observer")
+            if not artifacts["dockZeroSlotDylib"].is_file():
+                core_targets.append("dock-zero-slot")
+            if core_targets:
+                rc, out, err = self._run(["make", *core_targets], cwd=self.cfg.repo_root, timeout=180)
+                built_steps.append({"targets": core_targets, "exitCode": rc, "stderrTail": err[-400:]})
+                if rc != 0:
+                    return {
+                        "schemaVersion": 1,
+                        "command": "install",
+                        "installed": False,
+                        "exitCode": 1,
+                        "reason": "build_failed",
+                        "builtSteps": built_steps,
+                        "injected": False,
+                    }
+            if not artifacts["dockHealthProbe"].is_file():
+                rc, out, err = self._run(
+                    ["make", "-f", "Verification/Frida/build.mk", "build/frida-verification/DockHealthProbe"],
+                    cwd=self.cfg.repo_root,
+                    timeout=90,
+                )
+                built_steps.append({"targets": ["DockHealthProbe"], "exitCode": rc, "stderrTail": err[-400:]})
+                if rc != 0:
+                    return {
+                        "schemaVersion": 1,
+                        "command": "install",
+                        "installed": False,
+                        "exitCode": 1,
+                        "reason": "build_failed",
+                        "builtSteps": built_steps,
+                        "injected": False,
+                    }
+
+        # Initialize default safe policy (11 protected bundles + 250ms asymmetric debounce) if missing.
+        pstore = ZeroSlotPolicyStore(self.cfg.policy_path)
+        policy_initialized = False
+        if not pstore.path.exists():
+            policy_st = pstore.update(
+                mode="all_non_pinned",
+                protect_defaults=True,
+                hide_debounce_ms=DEFAULT_HIDE_DEBOUNCE_MS,
+                reset=True,
+            )
+            policy_initialized = True
+        else:
+            policy_st = pstore.status()
+            if policy_st["corrupt"]:
+                return {
+                    "schemaVersion": 1,
+                    "command": "install",
+                    "installed": False,
+                    "exitCode": 4,
+                    "reason": "policy_store_corrupt",
+                    "policy": policy_st,
+                    "injected": False,
+                }
+
+        # Install LaunchAgent plist & plutil -lint; strictly fail-closed (never enable or bootstrap).
+        la_res = self.mgr.install()
+        adm_st = AdmissionStore(self.cfg.store_path).status()
+        ok = bool(la_res.get("installed"))
+        return {
+            "schemaVersion": 1,
+            "command": "install",
+            "installedAtUTC": _utc_now(),
+            "installed": ok,
+            "exitCode": 0 if ok else 1,
+            "builtSteps": built_steps,
+            "policyInitialized": policy_initialized,
+            "protectedDefaultsCount": len(DEFAULT_PROTECTED_BUNDLE_IDS),
+            "policy": {
+                "policyPath": policy_st["policyPath"],
+                "mode": policy_st["mode"],
+                "protect_defaults": policy_st["protect_defaults"],
+                "hide_debounce_ms": policy_st["hide_debounce_ms"],
+            },
+            "launchAgent": la_res,
+            "gate1Enabled": adm_st["env_opt_in"],
+            "injected": False,
+            "nextStep": "Fail-closed install complete (not running). Run 'Scripts/ewctl enable' to opt in and start.",
+        }
+
+    def enable(self, note=None, wait_ready=8.0):
+        if self._uid() == 0:
+            raise RuntimeError("Refusing to run ewctl enable as root; run as ordinary user (no sudo).")
+        missing = []
+        for label, path in (
+            ("DockZeroSlotProbe.js", self.cfg.module_path),
+            ("libew_dock_zero_slot_arm64e.dylib", self.cfg.dylib_path),
+            ("space-observer", self.cfg.space_observer_path),
+        ):
+            if not path.is_file():
+                missing.append(f"{label}: {path}")
+        if missing:
+            return {
+                "schemaVersion": 1,
+                "command": "enable",
+                "enabled": False,
+                "exitCode": 2,
+                "reason": "missing_artifacts",
+                "missing": missing,
+                "remediation": "Run 'Scripts/ewctl install' first to build required binaries.",
+            }
+
+        pstore = ZeroSlotPolicyStore(self.cfg.policy_path)
+        if not pstore.path.exists():
+            pstore.update(mode="all_non_pinned", protect_defaults=True, hide_debounce_ms=DEFAULT_HIDE_DEBOUNCE_MS, reset=True)
+        else:
+            pst = pstore.status()
+            if pst["corrupt"]:
+                return {
+                    "schemaVersion": 1,
+                    "command": "enable",
+                    "enabled": False,
+                    "exitCode": 4,
+                    "reason": "policy_store_corrupt",
+                    "policy": pst,
+                }
+
+        reason_note = note or "ewctl enable"
+        probe_sha = sha256_file(self.cfg.module_path)
+        dylib_sha = sha256_file(self.cfg.dylib_path)
+        store = AdmissionStore(self.cfg.store_path)
+        gate1 = store.env_enable(note=reason_note)
+        app_probe = store.approve_module(
+            module_id=self.cfg.module_id,
+            target_bundle_id=self.cfg.target_bundle_id,
+            code_sha256=probe_sha,
+            module_path=self.cfg.module_path,
+            module_kind=DOCK_ZERO_SLOT,
+            note=reason_note,
+        )
+        app_dylib = store.approve_module(
+            module_id=self.cfg.dylib_module_id,
+            target_bundle_id=self.cfg.target_bundle_id,
+            code_sha256=dylib_sha,
+            module_path=self.cfg.dylib_path,
+            module_kind=DOCK_ZERO_SLOT,
+            note=reason_note,
+        )
+        start_res = self.mgr.start(wait_ready=wait_ready, auto_install=True)
+        ok = bool(start_res.get("started"))
+        return {
+            "schemaVersion": 1,
+            "command": "enable",
+            "enabledAtUTC": _utc_now(),
+            "enabled": ok,
+            "exitCode": int(start_res.get("exitCode", 1)),
+            "target": self.cfg.target_bundle_id,
+            "probeSha256": probe_sha,
+            "dylibSha256": dylib_sha,
+            "gate1": {"env_opt_in": gate1["env_opt_in"]},
+            "approvals": {"probe": app_probe, "dylib": app_dylib},
+            "service": start_res,
+        }
+
+    def disable(self, note=None, wait_stop=10.0):
+        reason_note = note or "ewctl disable"
+        store = AdmissionStore(self.cfg.store_path)
+        env_disabled = False
+        env_err = None
+        try:
+            st = store.env_disable(note=reason_note)
+            env_disabled = st["env_opt_in"] is False
+        except Exception as exc:
+            env_err = f"{type(exc).__name__}: {exc}"
+        stop_res = self.mgr.stop(wait_stop=wait_stop)
+        ok = env_disabled and bool(stop_res.get("stopped"))
+        return {
+            "schemaVersion": 1,
+            "command": "disable",
+            "disabledAtUTC": _utc_now(),
+            "disabled": ok,
+            "exitCode": 0 if ok else 1,
+            "envOptInAfter": False if env_disabled else None,
+            "envDisableError": env_err,
+            "plistPreserved": self.cfg.plist_path.is_file(),
+            "plistPath": str(self.cfg.plist_path),
+            "stop": stop_res,
+        }
+
+    def status(self):
+        st = self.mgr.status()
+        store = AdmissionStore(self.cfg.store_path)
+        probe_dec = store.evaluate(self.cfg.module_id, self.cfg.target_bundle_id, module_path=self.cfg.module_path)
+        dylib_dec = store.evaluate(self.cfg.dylib_module_id, self.cfg.target_bundle_id, module_path=self.cfg.dylib_path)
+        st["command"] = "status"
+        st["admission"]["probeAllowed"] = probe_dec.allowed
+        st["admission"]["probeCode"] = probe_dec.code
+        st["admission"]["dylibAllowed"] = dylib_dec.allowed
+        st["admission"]["dylibCode"] = dylib_dec.code
+        st["exitCode"] = 4 if (st["admission"]["corrupt"] or st["policy"]["corrupt"]) else 0
+        return st
+
+    def rollback(self, wait_stop=10.0, skip_dock_health=False):
+        res = self.mgr.rollback(wait_stop=wait_stop, check_dock_health=not skip_dock_health)
+        res["command"] = "rollback"
+        return res
+
+    def uninstall(self, purge_state=False, wait_stop=10.0):
+        store = AdmissionStore(self.cfg.store_path)
+        env_disabled = None
+        try:
+            if store.path.exists():
+                st = store.env_disable(note="ewctl uninstall")
+                env_disabled = st["env_opt_in"] is False
+        except Exception:
+            env_disabled = False
+        res = self.mgr.uninstall(purge_state=purge_state, wait_stop=wait_stop)
+        res["command"] = "uninstall"
+        res["envDisabled"] = env_disabled
+        return res
+
+    def policy(
+        self,
+        action=None,
+        mode=None,
+        protect_defaults=None,
+        hide_debounce_ms=None,
+        add_exclude=None,
+        remove_exclude=None,
+        add_include=None,
+        remove_include=None,
+        reset=False,
+    ):
+        pstore = ZeroSlotPolicyStore(self.cfg.policy_path)
+        mutating = any([
+            action == "set",
+            mode is not None,
+            protect_defaults is not None,
+            hide_debounce_ms is not None,
+            bool(add_exclude),
+            bool(remove_exclude),
+            bool(add_include),
+            bool(remove_include),
+            bool(reset),
+        ])
+        if mutating:
+            st = pstore.update(
+                mode=mode,
+                protect_defaults=protect_defaults,
+                hide_debounce_ms=hide_debounce_ms,
+                add_exclude=add_exclude,
+                remove_exclude=remove_exclude,
+                add_include=add_include,
+                remove_include=remove_include,
+                reset=reset,
+            )
+            st["command"] = "policy"
+            st["action"] = "set"
+            st["exitCode"] = 0
+            return st
+        st = pstore.status()
+        st["command"] = "policy"
+        st["action"] = "show"
+        st["exitCode"] = 4 if st["corrupt"] else 0
+        return st
+
+
+def format_human(payload):
+    cmd = payload.get("command")
+    lines = []
+    if cmd == "doctor":
+        lines.append(f"ExtensionWorkbench Doctor — ready={payload['ready']} (env={payload['environmentReady']})")
+        for c in payload.get("checks", []):
+            tag = "[OK]  " if c["ok"] else "[FAIL]"
+            lines.append(f"  {tag} {c['name']}: {c['summary']}")
+        if payload.get("remediation"):
+            lines.append("Remediation:")
+            for item in payload["remediation"]:
+                lines.append(f"  - {item['check']}: {item['fix']}")
+        return "\n".join(lines)
+    if cmd == "status":
+        lc = payload.get("launchctl") or {}
+        dm = payload.get("daemon") or {}
+        ad = payload.get("admission") or {}
+        po = payload.get("policy") or {}
+        lines.append(f"ExtensionWorkbench Status ({payload.get('label')} @ {payload.get('domain')})")
+        lines.append(f"  LaunchAgent: loaded={lc.get('loaded')} state={lc.get('state')} pid={lc.get('pid')} plistExists={payload.get('plistExists')}")
+        lines.append(
+            f"  Daemon:      loaded={dm.get('loaded')} dockPid={dm.get('watchedDockPid')} "
+            f"hidden={dm.get('hiddenBundles')} debounceMs={dm.get('hideDebounceMs')}"
+        )
+        lines.append(
+            f"  Resilience:  dockReadmissions={dm.get('restartReadmissionCount')} "
+            f"observerRestarts={dm.get('observerRestartCount')} rssKb={dm.get('daemonRssKb')}"
+        )
+        lines.append(
+            f"  Admission:   gate1(env_opt_in)={ad.get('env_opt_in')} "
+            f"probe={ad.get('probeCode')} dylib={ad.get('dylibCode')} approvals={ad.get('approvalCount')}"
+        )
+        lines.append(
+            f"  Policy:      mode={po.get('mode')} protect_defaults={po.get('protect_defaults')} "
+            f"hide_debounce_ms={po.get('hide_debounce_ms')} excludes={po.get('excludeCount')} includes={po.get('includeCount')}"
+        )
+        return "\n".join(lines)
+    if cmd == "install":
+        lines.append(f"ExtensionWorkbench Install — installed={payload.get('installed')} (injected={payload.get('injected')})")
+        la = payload.get("launchAgent") or {}
+        po = payload.get("policy") or {}
+        lines.append(f"  LaunchAgent plist: {la.get('plistPath')} (plutil exit={la.get('plutilLintExitCode')})")
+        lines.append(
+            f"  Policy: mode={po.get('mode')} protect_defaults={po.get('protect_defaults')} "
+            f"({payload.get('protectedDefaultsCount')} protected) hide_debounce_ms={po.get('hide_debounce_ms')}ms"
+        )
+        if payload.get("nextStep"):
+            lines.append(f"  Next: {payload['nextStep']}")
+        return "\n".join(lines)
+    if cmd == "enable":
+        lines.append(f"ExtensionWorkbench Enable — enabled={payload.get('enabled')} target={payload.get('target')}")
+        if payload.get("probeSha256"):
+            lines.append(f"  Probe SHA-256: {payload['probeSha256']}")
+            lines.append(f"  Dylib SHA-256: {payload['dylibSha256']}")
+        if payload.get("remediation"):
+            lines.append(f"  Fix: {payload['remediation']}")
+        return "\n".join(lines)
+    if cmd == "disable":
+        lines.append(
+            f"ExtensionWorkbench Disable — disabled={payload.get('disabled')} "
+            f"env_opt_in={payload.get('envOptInAfter')} plistPreserved={payload.get('plistPreserved')}"
+        )
+        return "\n".join(lines)
+    if cmd == "rollback":
+        lines.append(
+            f"ExtensionWorkbench Rollback — rolledBack={payload.get('rolledBack')} "
+            f"plistRemoved={payload.get('plistRemoved')} dockPid={payload.get('dockPid')}"
+        )
+        return "\n".join(lines)
+    if cmd == "uninstall":
+        lines.append(
+            f"ExtensionWorkbench Uninstall — uninstalled={payload.get('uninstalled')} "
+            f"plistRemoved={payload.get('plistRemoved')} purged={len(payload.get('purgedRuntimeFiles') or [])}"
+        )
+        return "\n".join(lines)
+    if cmd == "policy":
+        lines.append(
+            f"ExtensionWorkbench Policy ({payload.get('action')}) — mode={payload.get('mode')} "
+            f"protect_defaults={payload.get('protect_defaults')} hide_debounce_ms={payload.get('hide_debounce_ms')}ms"
+        )
+        lines.append(f"  User excludes: {payload.get('exclude_bundles')}")
+        lines.append(f"  User includes: {payload.get('include_bundles')}")
+        lines.append(f"  Effective excludes ({len(payload.get('effective_exclude_bundles') or [])}): {payload.get('effective_exclude_bundles')}")
+        return "\n".join(lines)
+    return json.dumps(payload, indent=2, sort_keys=True)
+
+
+def _add_common_flags(parser, suppress_defaults=False):
+    def _d(val):
+        return argparse.SUPPRESS if suppress_defaults else val
+
+    parser.add_argument("--json", action="store_true", default=_d(False), help="Emit machine-readable JSON output")
+    parser.add_argument("--repo-root", type=Path, default=_d(None), help="Repository root directory")
+    parser.add_argument("--label", default=_d(DEFAULT_SERVICE_LABEL), help="User LaunchAgent label")
+    parser.add_argument("--python", type=Path, default=_d(None), dest="python_executable", help="Frida venv Python path")
+    parser.add_argument("--launch-agents-dir", type=Path, default=_d(None))
+    parser.add_argument("--log-dir", type=Path, default=_d(None))
+    parser.add_argument("--state-dir", type=Path, default=_d(None))
+    parser.add_argument("--store", type=Path, default=_d(None), help="Admission store path")
+    parser.add_argument("--policy-file", type=Path, default=_d(None), help="Zero-Slot policy store path")
+
+
+def build_ewctl_parser(prog="ewctl"):
+    parser = argparse.ArgumentParser(
+        prog=prog,
+        description="ExtensionWorkbench ordinary-user CLI (no sudo; Authenticated Root stays enabled).",
+    )
+    _add_common_flags(parser, suppress_defaults=False)
+    sub = parser.add_subparsers(dest="ewctl_command", required=True)
+
+    p_doc = sub.add_parser("doctor", help="Check macOS SIP/AR/boot-args, toolchain, Frida venv, binaries, Dock, and gates")
+    _add_common_flags(p_doc, suppress_defaults=True)
+
+    p_inst = sub.add_parser("install", help="Build local binaries, initialize safe policy, and install LaunchAgent (fail-closed)")
+    _add_common_flags(p_inst, suppress_defaults=True)
+    p_inst.add_argument("--skip-build", action="store_true", help="Skip make builds when binaries already exist")
+
+    p_en = sub.add_parser("enable", help="Enable Gate 1, approve live SHA-256s for Dock, and start LaunchAgent")
+    _add_common_flags(p_en, suppress_defaults=True)
+    p_en.add_argument("--note", default=None)
+    p_en.add_argument("--wait-ready", type=float, default=8.0)
+
+    p_dis = sub.add_parser("disable", help="Disable Gate 1, stop LaunchAgent (restoring Dock slots), keep installed files")
+    _add_common_flags(p_dis, suppress_defaults=True)
+    p_dis.add_argument("--note", default=None)
+    p_dis.add_argument("--wait-stop", type=float, default=10.0)
+
+    p_st = sub.add_parser("status", help="Show LaunchAgent, Dock PID, hidden slots, debounce, restarts, RSS, and gates")
+    _add_common_flags(p_st, suppress_defaults=True)
+
+    p_rb = sub.add_parser("rollback", help="Emergency rollback: env-disable -> bootout -> remove plist -> verify Dock AX health")
+    _add_common_flags(p_rb, suppress_defaults=True)
+    p_rb.add_argument("--wait-stop", type=float, default=10.0)
+    p_rb.add_argument("--skip-dock-health", action="store_true")
+
+    p_un = sub.add_parser("uninstall", help="Stop service and remove LaunchAgent plist (--purge-state cleans runtime logs)")
+    _add_common_flags(p_un, suppress_defaults=True)
+    p_un.add_argument("--wait-stop", type=float, default=10.0)
+    p_un.add_argument("--purge-state", action="store_true")
+
+    p_pol = sub.add_parser("policy", help="Show or update Zero-Slot exclusions and hide-debounce-ms")
+    _add_common_flags(p_pol, suppress_defaults=True)
+    p_pol.add_argument("policy_action", nargs="?", choices=("show", "set"), default=None)
+    p_pol.add_argument("--mode", choices=ALLOWED_POLICY_MODES, default=None)
+    p_pol.add_argument("--protect-defaults", default=None, help="true or false")
+    p_pol.add_argument("--hide-debounce-ms", type=int, default=None, help="Asymmetric hide debounce in ms (0..5000)")
+    p_pol.add_argument("--add-exclude", action="append", default=[])
+    p_pol.add_argument("--remove-exclude", action="append", default=[])
+    p_pol.add_argument("--add-include", action="append", default=[])
+    p_pol.add_argument("--remove-include", action="append", default=[])
+    p_pol.add_argument("--reset", action="store_true")
+
+    return parser
+
+
+def _controller_from_args(args, manager=None, run_cmd_fn=None, platform_name=None, machine_name=None, uid_fn=None):
+    cfg = ServiceConfig(
+        label=args.label,
+        repo_root=args.repo_root,
+        python_executable=args.python_executable,
+        launch_agents_dir=args.launch_agents_dir,
+        log_dir=args.log_dir,
+        state_dir=args.state_dir,
+        store_path=args.store,
+        policy_path=args.policy_file,
+        module_id=DEFAULT_PROBE_MODULE_ID,
+        dylib_module_id=DEFAULT_DYLIB_MODULE_ID,
+        target_bundle_id=DOCK_BUNDLE_ID,
+    )
+    return EwctlController(
+        cfg,
+        manager=manager,
+        run_cmd_fn=run_cmd_fn,
+        platform_name=platform_name,
+        machine_name=machine_name,
+        uid_fn=uid_fn,
+    )
+
+
+def run_ewctl(argv=None, controller_factory=None):
+    parser = build_ewctl_parser()
+    args = parser.parse_args(argv)
+    ctrl = controller_factory(args) if controller_factory is not None else _controller_from_args(args)
+    try:
+        cmd = args.ewctl_command
+        if cmd == "doctor":
+            res = ctrl.doctor()
+        elif cmd == "install":
+            res = ctrl.install(skip_build=args.skip_build)
+        elif cmd == "enable":
+            res = ctrl.enable(note=args.note, wait_ready=args.wait_ready)
+        elif cmd == "disable":
+            res = ctrl.disable(note=args.note, wait_stop=args.wait_stop)
+        elif cmd == "status":
+            res = ctrl.status()
+        elif cmd == "rollback":
+            res = ctrl.rollback(wait_stop=args.wait_stop, skip_dock_health=args.skip_dock_health)
+        elif cmd == "uninstall":
+            res = ctrl.uninstall(purge_state=args.purge_state, wait_stop=args.wait_stop)
+        elif cmd == "policy":
+            prot = _parse_bool_flag(args.protect_defaults) if args.protect_defaults is not None else None
+            res = ctrl.policy(
+                action=args.policy_action,
+                mode=args.mode,
+                protect_defaults=prot,
+                hide_debounce_ms=args.hide_debounce_ms,
+                add_exclude=args.add_exclude,
+                remove_exclude=args.remove_exclude,
+                add_include=args.add_include,
+                remove_include=args.remove_include,
+                reset=args.reset,
+            )
+        else:
+            return 2
+        if args.json:
+            print(json.dumps(res, indent=2, sort_keys=True), flush=True)
+        else:
+            print(format_human(res), flush=True)
+        return int(res.get("exitCode", 0))
+    except ValidationError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"error": str(exc), "kind": "validation_error", "exitCode": 2}, indent=2, sort_keys=True), flush=True)
+        else:
+            sys.stderr.write(f"ewctl validation error: {exc}\n")
+        return 2
+    except (StoreCorruptionError, PolicyCorruptionError) as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"error": str(exc), "kind": "store_corruption", "exitCode": 4}, indent=2, sort_keys=True), flush=True)
+        else:
+            sys.stderr.write(f"ewctl store corruption: {exc}\n")
+        return 4
+    except (RuntimeError, FileNotFoundError, ValueError) as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"error": str(exc), "kind": "runtime_error", "exitCode": 2}, indent=2, sort_keys=True), flush=True)
+        else:
+            sys.stderr.write(f"ewctl error: {exc}\n")
+        return 2
+
+
+def main(argv=None):
+    return run_ewctl(argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

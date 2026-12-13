@@ -18,6 +18,9 @@ POLICY_SCHEMA_VERSION = 1
 DEFAULT_POLICY_ENV = "EW_POLICY_PATH"
 DEFAULT_POLICY_PATH = Path.home() / ".config" / "ExtensionWorkbench" / "zero_slot_policy.json"
 ALLOWED_POLICY_MODES = ("all_non_pinned", "scoped")
+DEFAULT_HIDE_DEBOUNCE_MS = 250
+MIN_HIDE_DEBOUNCE_MS = 0
+MAX_HIDE_DEBOUNCE_MS = 5000
 
 DEFAULT_PROTECTED_BUNDLE_IDS = (
     "com.apple.finder",
@@ -52,6 +55,7 @@ def _default_policy_state():
         "schemaVersion": POLICY_SCHEMA_VERSION,
         "mode": "all_non_pinned",
         "protect_defaults": True,
+        "hide_debounce_ms": DEFAULT_HIDE_DEBOUNCE_MS,
         "exclude_bundles": [],
         "include_bundles": [],
         "updated_at": None,
@@ -71,6 +75,14 @@ def _validate_bundle_list(value, field_name):
             out.append(bid)
     return sorted(out)
 
+def _validate_hide_debounce_ms(value, for_store=True):
+    err_cls = PolicyCorruptionError if for_store else ValidationError
+    if type(value) is not int or value < MIN_HIDE_DEBOUNCE_MS or value > MAX_HIDE_DEBOUNCE_MS:
+        raise err_cls(
+            f"hide_debounce_ms must be an integer in [{MIN_HIDE_DEBOUNCE_MS}, {MAX_HIDE_DEBOUNCE_MS}], got {value!r}"
+        )
+    return value
+
 
 def _validate_policy_payload(payload):
     if not isinstance(payload, dict):
@@ -82,12 +94,15 @@ def _validate_policy_payload(payload):
         raise PolicyCorruptionError(f"Unsupported policy mode: {mode!r}")
     if type(payload.get("protect_defaults")) is not bool:
         raise PolicyCorruptionError("protect_defaults must be a strict JSON boolean")
+    raw_debounce = payload.get("hide_debounce_ms", DEFAULT_HIDE_DEBOUNCE_MS)
+    debounce_ms = _validate_hide_debounce_ms(raw_debounce, for_store=True)
     excludes = _validate_bundle_list(payload.get("exclude_bundles"), "exclude_bundles")
     includes = _validate_bundle_list(payload.get("include_bundles"), "include_bundles")
     return {
         "schemaVersion": POLICY_SCHEMA_VERSION,
         "mode": mode,
         "protect_defaults": payload["protect_defaults"],
+        "hide_debounce_ms": debounce_ms,
         "exclude_bundles": excludes,
         "include_bundles": includes,
         "updated_at": payload.get("updated_at"),
@@ -165,6 +180,7 @@ class ZeroSlotPolicyStore:
                 "error": str(exc),
                 "mode": None,
                 "protect_defaults": True,
+                "hide_debounce_ms": DEFAULT_HIDE_DEBOUNCE_MS,
                 "default_protected_bundles": list(DEFAULT_PROTECTED_BUNDLE_IDS),
                 "exclude_bundles": [],
                 "include_bundles": [],
@@ -182,6 +198,7 @@ class ZeroSlotPolicyStore:
             "error": None,
             "mode": data["mode"],
             "protect_defaults": data["protect_defaults"],
+            "hide_debounce_ms": data["hide_debounce_ms"],
             "default_protected_bundles": list(DEFAULT_PROTECTED_BUNDLE_IDS),
             "exclude_bundles": list(data["exclude_bundles"]),
             "include_bundles": list(data["include_bundles"]),
@@ -193,6 +210,7 @@ class ZeroSlotPolicyStore:
         self,
         mode=None,
         protect_defaults=None,
+        hide_debounce_ms=None,
         add_exclude=None,
         remove_exclude=None,
         add_include=None,
@@ -208,6 +226,8 @@ class ZeroSlotPolicyStore:
             if type(protect_defaults) is not bool:
                 raise ValidationError("protect_defaults must be a boolean")
             data["protect_defaults"] = protect_defaults
+        if hide_debounce_ms is not None:
+            data["hide_debounce_ms"] = _validate_hide_debounce_ms(hide_debounce_ms, for_store=False)
         excludes = set(data["exclude_bundles"])
         includes = set(data["include_bundles"])
         for bid in (add_exclude or []):

@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import resource
 import secrets
 import signal
 import subprocess
@@ -24,12 +25,42 @@ import time
 
 from .admission import AdmissionStore, sha256_file
 from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, environment_debugging_ready, run_preflight_binary
-from .policy import ZeroSlotPolicyStore
+from .policy import DEFAULT_HIDE_DEBOUNCE_MS, PolicyCorruptionError, ZeroSlotPolicyStore
 from .probes import DOCK_ZERO_SLOT, NATIVE_DYLIB_PROBE, ProbeSpec, require, verify_identity_receipt
 
 
 def utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def current_process_rss_kb():
+    """Return current process resident memory in KiB (best-effort, stdlib only)."""
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["/bin/ps", "-o", "rss=", "-p", str(os.getpid())],
+                capture_output=True, text=True, timeout=2,
+            )
+            if proc.returncode == 0 and proc.stdout.strip().isdigit():
+                return int(proc.stdout.strip())
+        except Exception:
+            pass
+        try:
+            return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+        except Exception:
+            return None
+    try:
+        for line in Path("/proc/self/status").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("VmRSS:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    return int(parts[1])
+    except OSError:
+        pass
+    try:
+        return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    except Exception:
+        return None
+
 
 
 def _load_frida_cache_module(repo_root):
@@ -240,6 +271,9 @@ class SessionBackend:
 
     def sync_policy(self, active, policy_store):
         return None
+    def runtime_metrics(self, active):
+        return {}
+
 
     def close(self):
         return {"closed": True}
@@ -253,14 +287,25 @@ class FridaPersistentBackend(SessionBackend):
     enforcement + clean uninstall/dlclose + post-unload RPC rejection).
     """
 
-    def __init__(self, repo_root, policy_store=None):
+    def __init__(
+        self,
+        repo_root,
+        policy_store=None,
+        observer_popen_fn=None,
+        timer_factory=None,
+        observer_backoff_base=0.25,
+        observer_backoff_max=5.0,
+    ):
         self.repo_root = Path(repo_root).resolve()
         self.policy_store = policy_store
+        self._observer_popen = observer_popen_fn or subprocess.Popen
+        self._timer_factory = timer_factory or threading.Timer
+        self.observer_backoff_base = max(0.0, float(observer_backoff_base))
+        self.observer_backoff_max = max(self.observer_backoff_base, float(observer_backoff_max))
         self._fc = _load_frida_cache_module(self.repo_root)
         self._cache_cm = None
         self._cache_info = None
         self._frida = None
-
     def _ensure_frida_ready(self):
         if self._cache_cm is None:
             self._cache_cm = self._fc.short_frida_cache()
@@ -279,6 +324,113 @@ class FridaPersistentBackend(SessionBackend):
             return ZeroSlotPolicyStore(opts["policy_path"])
         return ZeroSlotPolicyStore()
 
+    def _read_hide_debounce_ms(self, pstore):
+        if pstore is None:
+            return DEFAULT_HIDE_DEBOUNCE_MS
+        try:
+            return int(pstore.load_raw().get("hide_debounce_ms", DEFAULT_HIDE_DEBOUNCE_MS))
+        except PolicyCorruptionError:
+            return DEFAULT_HIDE_DEBOUNCE_MS
+
+    def _cancel_pending_hide_locked(self, handle, bundle, count_cancel=True):
+        pending = (handle.get("pending_hides") or {}).pop(bundle, None)
+        if pending is None:
+            return False
+        timer = pending.get("timer")
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        if count_cancel:
+            stats = handle.setdefault("debounce_stats", {"scheduled": 0, "committed": 0, "cancelled": 0})
+            stats["cancelled"] = int(stats.get("cancelled", 0)) + 1
+        return True
+
+    def _cancel_all_pending_hides_locked(self, handle, count_cancel=False):
+        pending_map = handle.get("pending_hides")
+        if not pending_map:
+            return 0
+        count = 0
+        for bundle in list(pending_map.keys()):
+            if self._cancel_pending_hide_locked(handle, bundle, count_cancel=count_cancel):
+                count += 1
+        return count
+
+    def _commit_hide_locked(self, handle, bundle):
+        try:
+            res = handle["script"].exports_sync.apply_decision(bundle, "hide", "")
+            data = (res or {}).get("data") or {}
+            if (res or {}).get("returnCode") == 0 and data.get("action") in ("hidden", "already_hidden"):
+                handle["hidden_set"].add(bundle)
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _schedule_hide_locked(self, handle, bundle, pstore, debounce_ms):
+        hidden = handle["hidden_set"]
+        if bundle in hidden:
+            self._cancel_pending_hide_locked(handle, bundle, count_cancel=False)
+            return False
+        handle["hide_debounce_ms"] = int(debounce_ms)
+        if debounce_ms <= 0:
+            self._cancel_pending_hide_locked(handle, bundle, count_cancel=False)
+            committed = self._commit_hide_locked(handle, bundle)
+            if committed:
+                stats = handle.setdefault("debounce_stats", {"scheduled": 0, "committed": 0, "cancelled": 0})
+                stats["committed"] = int(stats.get("committed", 0)) + 1
+            return committed
+        pending_map = handle.setdefault("pending_hides", {})
+        if bundle in pending_map:
+            return False
+        seq = int(handle.get("debounce_seq", 0)) + 1
+        handle["debounce_seq"] = seq
+        timer = self._timer_factory(
+            debounce_ms / 1000.0,
+            self._fire_debounced_hide,
+            args=(handle, bundle, seq, pstore),
+        )
+        try:
+            timer.daemon = True
+        except Exception:
+            pass
+        pending_map[bundle] = {"timer": timer, "token": seq, "debounceMs": int(debounce_ms)}
+        stats = handle.setdefault("debounce_stats", {"scheduled": 0, "committed": 0, "cancelled": 0})
+        stats["scheduled"] = int(stats.get("scheduled", 0)) + 1
+        timer.start()
+        return False
+
+    def _fire_debounced_hide(self, handle, bundle, token, pstore):
+        rpc_lock = handle["rpc_lock"]
+        with rpc_lock:
+            pending_map = handle.get("pending_hides") or {}
+            pending = pending_map.get(bundle)
+            if pending is None or pending.get("token") != token:
+                return
+            pending_map.pop(bundle, None)
+            if handle["detached_event"].is_set() or handle["session"].is_detached or handle["observer_stop"].is_set():
+                return
+            desired = (handle.get("desired_decisions") or {}).get(bundle)
+            if not desired or desired[0] != "hide":
+                return
+            pdec = pstore.evaluate_bundle(bundle, "hide")
+            if pdec.store_corrupt:
+                self._cancel_all_pending_hides_locked(handle, count_cancel=True)
+                for existing in list(handle["hidden_set"]):
+                    try:
+                        handle["script"].exports_sync.apply_decision(existing, "show", "")
+                        handle["hidden_set"].discard(existing)
+                    except Exception:
+                        pass
+                return
+            if not pdec.allow_hide:
+                return
+            if bundle not in handle["hidden_set"]:
+                if self._commit_hide_locked(handle, bundle):
+                    stats = handle.setdefault("debounce_stats", {"scheduled": 0, "committed": 0, "cancelled": 0})
+                    stats["committed"] = int(stats.get("committed", 0)) + 1
+
     def _apply_observer_record(self, record, handle, pstore):
         if not isinstance(record, dict):
             return
@@ -289,11 +441,13 @@ class FridaPersistentBackend(SessionBackend):
         if not isinstance(bundle, str) or not bundle:
             return
         pdec = pstore.evaluate_bundle(bundle, decision)
+        debounce_ms = self._read_hide_debounce_ms(pstore)
         rpc_lock = handle["rpc_lock"]
         script = handle["script"]
         hidden = handle["hidden_set"]
         desired = handle.setdefault("desired_decisions", {})
         with rpc_lock:
+            handle["hide_debounce_ms"] = debounce_ms
             if reason == "no_running_instance":
                 desired.pop(bundle, None)
             else:
@@ -301,6 +455,7 @@ class FridaPersistentBackend(SessionBackend):
             if handle["detached_event"].is_set() or handle["session"].is_detached or handle["observer_stop"].is_set():
                 return
             if pdec.store_corrupt:
+                self._cancel_all_pending_hides_locked(handle, count_cancel=True)
                 for existing in list(hidden):
                     try:
                         script.exports_sync.apply_decision(existing, "show", "")
@@ -309,6 +464,7 @@ class FridaPersistentBackend(SessionBackend):
                         pass
                 return
             if reason == "no_running_instance":
+                self._cancel_pending_hide_locked(handle, bundle, count_cancel=True)
                 if bundle in hidden:
                     try:
                         script.exports_sync.drop_dead(bundle)
@@ -317,15 +473,12 @@ class FridaPersistentBackend(SessionBackend):
                     hidden.discard(bundle)
                 return
             if decision == "hide" and pdec.allow_hide:
-                try:
-                    res = script.exports_sync.apply_decision(bundle, "hide", "")
-                    data = (res or {}).get("data") or {}
-                    if (res or {}).get("returnCode") == 0 and data.get("action") in ("hidden", "already_hidden"):
-                        hidden.add(bundle)
-                except Exception:
-                    pass
+                self._schedule_hide_locked(handle, bundle, pstore, debounce_ms)
                 return
-            if decision == "show" or (bundle in hidden and not pdec.allow_hide):
+            # Asymmetric fast-path: show, unknown (e.g. Cmd+H), or policy exclusion cancel pending hide
+            # immediately (0ms) and restore any currently hidden slot without delay.
+            self._cancel_pending_hide_locked(handle, bundle, count_cancel=True)
+            if decision in ("show", "unknown") or (bundle in hidden and not pdec.allow_hide):
                 if bundle in hidden:
                     try:
                         script.exports_sync.apply_decision(bundle, "show", "")
@@ -338,28 +491,94 @@ class FridaPersistentBackend(SessionBackend):
         bundle_filter = (spec.options or {}).get("observer_bundle_filter")
         if bundle_filter:
             cmd.extend(["--bundle", str(bundle_filter)])
-        proc = subprocess.Popen(
-            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1,
-        )
-        handle["observer_proc"] = proc
         stop_ev = handle["observer_stop"]
-        def _consume():
-            try:
-                for line in proc.stdout:
-                    if stop_ev.is_set() or handle["detached_event"].is_set():
+        handle["hide_debounce_ms"] = self._read_hide_debounce_ms(pstore)
+
+        def _supervise():
+            consecutive_exits = 0
+            while not stop_ev.is_set() and not handle["detached_event"].is_set():
+                try:
+                    proc = self._observer_popen(
+                        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        text=True, bufsize=1,
+                    )
+                except Exception as exc:
+                    with handle["rpc_lock"]:
+                        handle["observer_alive"] = False
+                        handle["observer_pid"] = None
+                        handle["observer_last_error"] = f"{type(exc).__name__}: {exc}"
+                    consecutive_exits += 1
+                    delay = min(self.observer_backoff_max, self.observer_backoff_base * (2 ** (consecutive_exits - 1))) if self.observer_backoff_base > 0 else 0.0
+                    if stop_ev.wait(delay):
                         break
-                    s = line.strip()
-                    if not s:
-                        continue
+                    if handle["detached_event"].is_set() or handle["session"].is_detached:
+                        break
+                    with handle["rpc_lock"]:
+                        handle["observer_restart_count"] = int(handle.get("observer_restart_count", 0)) + 1
+                        handle["observer_last_restart_utc"] = utc_now()
+                    continue
+
+                started_at = time.monotonic()
+                with handle["rpc_lock"]:
+                    handle["observer_proc"] = proc
+                    handle["observer_pid"] = getattr(proc, "pid", None)
+                    handle["observer_alive"] = True
+                    handle["observer_last_error"] = None
+                saw_record = False
+                try:
+                    if proc.stdout is not None:
+                        for line in proc.stdout:
+                            if stop_ev.is_set() or handle["detached_event"].is_set():
+                                break
+                            s = line.strip()
+                            if not s:
+                                continue
+                            try:
+                                rec = json.loads(s)
+                            except json.JSONDecodeError:
+                                continue
+                            saw_record = True
+                            consecutive_exits = 0
+                            self._apply_observer_record(rec, handle, pstore)
+                except Exception:
+                    pass
+
+                rc = proc.poll()
+                if rc is None and not stop_ev.is_set():
                     try:
-                        rec = json.loads(s)
-                    except json.JSONDecodeError:
-                        continue
-                    self._apply_observer_record(rec, handle, pstore)
-            except Exception:
-                pass
-        thread = threading.Thread(target=_consume, name="ew-space-observer-consumer", daemon=True)
+                        rc = proc.wait(timeout=1.0)
+                    except Exception:
+                        rc = proc.poll()
+                for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+                    try:
+                        if stream is not None:
+                            stream.close()
+                    except Exception:
+                        pass
+                with handle["rpc_lock"]:
+                    if handle.get("observer_proc") is proc:
+                        handle["observer_proc"] = None
+                    handle["observer_alive"] = False
+                    handle["observer_pid"] = None
+                    handle["observer_last_exit_code"] = rc
+                    self._cancel_all_pending_hides_locked(handle, count_cancel=False)
+
+                if stop_ev.is_set() or handle["detached_event"].is_set() or handle["session"].is_detached:
+                    break
+                if saw_record and (time.monotonic() - started_at) >= 5.0:
+                    consecutive_exits = 1
+                else:
+                    consecutive_exits += 1
+                delay = min(self.observer_backoff_max, self.observer_backoff_base * (2 ** (consecutive_exits - 1))) if self.observer_backoff_base > 0 else 0.0
+                if stop_ev.wait(delay):
+                    break
+                if handle["detached_event"].is_set() or handle["session"].is_detached:
+                    break
+                with handle["rpc_lock"]:
+                    handle["observer_restart_count"] = int(handle.get("observer_restart_count", 0)) + 1
+                    handle["observer_last_restart_utc"] = utc_now()
+
+        thread = threading.Thread(target=_supervise, name="ew-space-observer-supervisor", daemon=True)
         handle["observer_thread"] = thread
         thread.start()
 
@@ -367,7 +586,14 @@ class FridaPersistentBackend(SessionBackend):
         stop_ev = handle.get("observer_stop")
         if stop_ev is not None:
             stop_ev.set()
-        proc = handle.get("observer_proc")
+        rpc_lock = handle.get("rpc_lock")
+        proc = None
+        if rpc_lock is not None:
+            with rpc_lock:
+                self._cancel_all_pending_hides_locked(handle, count_cancel=False)
+                proc = handle.get("observer_proc")
+        else:
+            proc = handle.get("observer_proc")
         stopped = True
         if proc is not None:
             if proc.poll() is None:
@@ -380,16 +606,33 @@ class FridaPersistentBackend(SessionBackend):
                 except OSError:
                     pass
             stopped = proc.poll() is not None
-            for stream in (proc.stdout, proc.stderr):
+            for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
                 try:
                     if stream is not None:
                         stream.close()
                 except Exception:
                     pass
-            handle["observer_proc"] = None
         thread = handle.get("observer_thread")
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
+        if rpc_lock is not None:
+            with rpc_lock:
+                stray = handle.get("observer_proc")
+                handle["observer_proc"] = None
+                handle["observer_alive"] = False
+                handle["observer_pid"] = None
+                self._cancel_all_pending_hides_locked(handle, count_cancel=False)
+            if stray is not None and stray is not proc and stray.poll() is None:
+                try:
+                    stray.terminate()
+                    stray.wait(timeout=1.5)
+                except Exception:
+                    try:
+                        stray.kill()
+                    except Exception:
+                        pass
+        else:
+            handle["observer_proc"] = None
         handle["observer_thread"] = None
         return stopped
 
@@ -436,9 +679,19 @@ class FridaPersistentBackend(SessionBackend):
                 "rpc_lock": rpc_lock,
                 "hidden_set": hidden_set,
                 "desired_decisions": {},
+                "pending_hides": {},
+                "debounce_seq": 0,
+                "hide_debounce_ms": DEFAULT_HIDE_DEBOUNCE_MS,
+                "debounce_stats": {"scheduled": 0, "committed": 0, "cancelled": 0},
                 "observer_stop": observer_stop,
                 "observer_proc": None,
                 "observer_thread": None,
+                "observer_alive": False,
+                "observer_pid": None,
+                "observer_restart_count": 0,
+                "observer_last_exit_code": None,
+                "observer_last_error": None,
+                "observer_last_restart_utc": None,
                 "detached_event": detached_event,
                 "detach_reason": detach_reason,
                 "messages": messages,
@@ -503,14 +756,35 @@ class FridaPersistentBackend(SessionBackend):
         h = active.handle
         if h["detached_event"].is_set() or h["session"].is_detached:
             return False
-        obs_proc = h.get("observer_proc")
-        if active.module_kind == DOCK_ZERO_SLOT and obs_proc is not None and obs_proc.poll() is not None:
+        obs_thread = h.get("observer_thread")
+        if active.module_kind == DOCK_ZERO_SLOT and obs_thread is not None and not obs_thread.is_alive():
             return False
         try:
             os.kill(active.host.pid, 0)
             return True
         except OSError:
             return False
+
+    def runtime_metrics(self, active):
+        if active is None:
+            return {}
+        h = active.handle
+        lock = h.get("rpc_lock")
+        def _extract():
+            return {
+                "observerRestartCount": int(h.get("observer_restart_count", 0)),
+                "observerAlive": bool(h.get("observer_alive", False)),
+                "observerPid": h.get("observer_pid"),
+                "observerLastExitCode": h.get("observer_last_exit_code"),
+                "observerLastRestartUTC": h.get("observer_last_restart_utc"),
+                "hideDebounceMs": h.get("hide_debounce_ms", DEFAULT_HIDE_DEBOUNCE_MS),
+                "pendingHideCount": len(h.get("pending_hides") or {}),
+                "debounceStats": dict(h.get("debounce_stats") or {}),
+            }
+        if lock is not None:
+            with lock:
+                return _extract()
+        return _extract()
 
     def hidden_bundles(self, active):
         if active is None:
@@ -530,11 +804,17 @@ class FridaPersistentBackend(SessionBackend):
             return None
         h = active.handle
         restored = []
+        debounce_ms = self._read_hide_debounce_ms(policy_store)
         with h["rpc_lock"]:
             if h["detached_event"].is_set() or h["session"].is_detached:
                 return {"restored": restored}
+            h["hide_debounce_ms"] = debounce_ms
             hidden = h["hidden_set"]
             applied = []
+            for bundle in list((h.get("pending_hides") or {}).keys()):
+                pdec = policy_store.evaluate_bundle(bundle, "hide")
+                if not pdec.allow_hide:
+                    self._cancel_pending_hide_locked(h, bundle, count_cancel=True)
             for bundle in list(hidden):
                 pdec = policy_store.evaluate_bundle(bundle, "hide")
                 if not pdec.allow_hide:
@@ -548,14 +828,8 @@ class FridaPersistentBackend(SessionBackend):
                 if dec == "hide" and bundle not in hidden:
                     pdec = policy_store.evaluate_bundle(bundle, "hide")
                     if pdec.allow_hide:
-                        try:
-                            res = h["script"].exports_sync.apply_decision(bundle, "hide", "")
-                            data = (res or {}).get("data") or {}
-                            if (res or {}).get("returnCode") == 0 and data.get("action") in ("hidden", "already_hidden"):
-                                hidden.add(bundle)
-                                applied.append(bundle)
-                        except Exception:
-                            pass
+                        if self._schedule_hide_locked(h, bundle, policy_store, debounce_ms):
+                            applied.append(bundle)
         return {"restored": sorted(restored), "applied": sorted(applied)}
 
     def unload(self, active, reason):
@@ -690,6 +964,7 @@ class ReconcileDaemon:
         self.circuit_opened_at = 0.0
         self.circuit_host_key = None
         self.circuit_code_sha = ""
+        self._banked_observer_restarts = 0
         self.events = []
         self.counters = {
             "reconcileCycles": 0,
@@ -704,6 +979,7 @@ class ReconcileDaemon:
             "circuitTrips": 0,
             "backoffSkips": 0,
             "idempotentSkips": 0,
+            "observerRestartCount": 0,
         }
 
     def _record_event(self, event_name, host=None, decision_code=None, details=None):
@@ -738,6 +1014,12 @@ class ReconcileDaemon:
     def _unload_active(self, reason, decision_code=None):
         if self.active is None:
             return None
+        try:
+            m = self.backend.runtime_metrics(self.active) or {}
+            self._banked_observer_restarts += int(m.get("observerRestartCount", 0))
+            self.counters["observerRestartCount"] = self._banked_observer_restarts
+        except Exception:
+            pass
         old = self.active
         self.active = None
         self.counters["unloadAttempts"] += 1
@@ -772,11 +1054,24 @@ class ReconcileDaemon:
 
     def snapshot_status(self):
         hidden = []
+        metrics = {}
         if self.active is not None:
             try:
                 hidden = list(self.backend.hidden_bundles(self.active) or [])
             except Exception:
                 hidden = []
+            try:
+                metrics = dict(self.backend.runtime_metrics(self.active) or {})
+            except Exception:
+                metrics = {}
+        obs_restarts = self._banked_observer_restarts + int(metrics.get("observerRestartCount", 0))
+        self.counters["observerRestartCount"] = obs_restarts
+        policy_st = self.policy_store.status() if self.policy_store is not None else None
+        debounce_ms = (
+            policy_st.get("hide_debounce_ms")
+            if isinstance(policy_st, dict) and policy_st.get("hide_debounce_ms") is not None
+            else metrics.get("hideDebounceMs", DEFAULT_HIDE_DEBOUNCE_MS)
+        )
         return {
             "schemaVersion": 1,
             "updatedAtUTC": utc_now(),
@@ -786,12 +1081,27 @@ class ReconcileDaemon:
             "watchedDockPid": self.last_host.pid if self.last_host is not None else None,
             "loaded": self.active is not None,
             "hiddenBundles": hidden,
+            "hideDebounceMs": debounce_ms,
             "restartReadmissionCount": self.counters["restartReadmissionCount"],
+            "observerRestartCount": obs_restarts,
+            "daemonRssKb": current_process_rss_kb(),
+            "observer": {
+                "alive": bool(metrics.get("observerAlive", False)),
+                "pid": metrics.get("observerPid"),
+                "restartCount": obs_restarts,
+                "lastExitCode": metrics.get("observerLastExitCode"),
+                "lastRestartUTC": metrics.get("observerLastRestartUTC"),
+            },
+            "debounce": {
+                "hideDebounceMs": debounce_ms,
+                "pendingHideCount": int(metrics.get("pendingHideCount", 0)),
+                "stats": dict(metrics.get("debounceStats") or {}),
+            },
             "lastAction": self.last_action,
             "lastError": self.last_error,
             "admitted": bool(self.last_decision and self.last_decision.get("allowed")),
             "lastDecision": self.last_decision,
-            "policy": self.policy_store.status() if self.policy_store is not None else None,
+            "policy": policy_st,
             "host": self.last_host.to_dict() if self.last_host is not None else None,
             "activeSession": self.active.to_dict() if self.active is not None else None,
             "circuitBreaker": {

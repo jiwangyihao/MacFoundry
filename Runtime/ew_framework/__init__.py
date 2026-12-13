@@ -33,6 +33,12 @@ from .engine import (
     same_host,
     same_policy,
 )
+from .ewctl import (
+    EwctlController,
+    build_ewctl_parser,
+    format_human,
+    run_ewctl,
+)
 from .launchagent import (
     DEFAULT_DYLIB_MODULE_ID,
     DEFAULT_PROBE_MODULE_ID,
@@ -45,7 +51,10 @@ from .launchagent import (
 )
 from .policy import (
     ALLOWED_POLICY_MODES,
+    DEFAULT_HIDE_DEBOUNCE_MS,
     DEFAULT_PROTECTED_BUNDLE_IDS,
+    MAX_HIDE_DEBOUNCE_MS,
+    MIN_HIDE_DEBOUNCE_MS,
     POLICY_SCHEMA_VERSION,
     PolicyCorruptionError,
     PolicyDecision,

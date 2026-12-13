@@ -10,6 +10,7 @@ from .daemon import ExecutablePathHostResolver, FridaPersistentBackend, Prefligh
 from .engine import DOCK_BUNDLE_ID, FrameworkEngine, default_repo_root
 from .launchagent import DEFAULT_DYLIB_MODULE_ID, DEFAULT_PROBE_MODULE_ID, DEFAULT_SERVICE_LABEL, LaunchAgentManager, ServiceConfig
 from .policy import ALLOWED_POLICY_MODES, PolicyCorruptionError, ZeroSlotPolicyStore
+from .ewctl import run_ewctl
 from .probes import ProbeSpec
 
 
@@ -113,6 +114,7 @@ def build_parser():
     _add_policy_arg(p_pset)
     p_pset.add_argument("--mode", choices=ALLOWED_POLICY_MODES, default=None)
     p_pset.add_argument("--protect-defaults", default=None, help="true or false")
+    p_pset.add_argument("--hide-debounce-ms", type=int, default=None, help="Asymmetric hide debounce in ms (0..5000)")
     p_pset.add_argument("--add-exclude", action="append", default=[])
     p_pset.add_argument("--remove-exclude", action="append", default=[])
     p_pset.add_argument("--add-include", action="append", default=[])
@@ -206,8 +208,11 @@ def _build_service_manager(args):
 
 
 def main(argv=None):
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "ewctl":
+        return run_ewctl(raw_argv[1:])
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     store = AdmissionStore(getattr(args, "store", None))
     try:
         if args.command == "env-enable":
@@ -253,6 +258,7 @@ def main(argv=None):
             prot = _parse_bool_flag(args.protect_defaults) if args.protect_defaults is not None else None
             st = pstore.update(
                 mode=args.mode, protect_defaults=prot,
+                hide_debounce_ms=args.hide_debounce_ms,
                 add_exclude=args.add_exclude, remove_exclude=args.remove_exclude,
                 add_include=args.add_include, remove_include=args.remove_include,
                 reset=args.reset,

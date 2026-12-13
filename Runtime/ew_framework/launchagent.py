@@ -53,10 +53,15 @@ def default_venv_python(repo_root):
     override = os.environ.get("EW_VENV_PYTHON", "").strip()
     if override:
         return Path(override)
-    managed_venv = Path.home() / "Developer" / "ExtensionWorkbench" / "build" / "frida-verify-venv" / "bin" / "python"
+    env_venv = os.environ.get("EW_VENV", "").strip()
+    if env_venv:
+        cand = Path(env_venv) / "bin" / "python"
+        if cand.is_file():
+            return cand
     local_venv = Path(repo_root) / "build" / "frida-verify-venv" / "bin" / "python"
     if local_venv.is_file():
         return local_venv
+    managed_venv = Path.home() / "Developer" / "ExtensionWorkbench" / "build" / "frida-verify-venv" / "bin" / "python"
     if managed_venv.is_file():
         return managed_venv
     return Path(sys.executable)
@@ -380,7 +385,12 @@ class LaunchAgentManager:
                 "watchedDockPid": (daemon_st or {}).get("watchedDockPid"),
                 "loaded": bool((daemon_st or {}).get("loaded")),
                 "hiddenBundles": list((daemon_st or {}).get("hiddenBundles") or []),
+                "hideDebounceMs": (daemon_st or {}).get("hideDebounceMs", policy_st.get("hide_debounce_ms")),
                 "restartReadmissionCount": counters.get("restartReadmissionCount", 0),
+                "observerRestartCount": (daemon_st or {}).get("observerRestartCount", counters.get("observerRestartCount", 0)),
+                "daemonRssKb": (daemon_st or {}).get("daemonRssKb"),
+                "observer": (daemon_st or {}).get("observer"),
+                "debounce": (daemon_st or {}).get("debounce"),
                 "lastAction": (daemon_st or {}).get("lastAction"),
                 "lastError": (daemon_st or {}).get("lastError"),
                 "counters": counters,
@@ -396,6 +406,7 @@ class LaunchAgentManager:
                 "corrupt": policy_st["corrupt"],
                 "mode": policy_st["mode"],
                 "protect_defaults": policy_st["protect_defaults"],
+                "hide_debounce_ms": policy_st["hide_debounce_ms"],
                 "excludeCount": len(policy_st["exclude_bundles"]),
                 "includeCount": len(policy_st["include_bundles"]),
             },

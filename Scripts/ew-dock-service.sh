@@ -24,10 +24,10 @@ esac
 
 PYTHON_BIN="${EW_VENV_PYTHON:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
-  if [[ -x "$REPO_ROOT/build/frida-verify-venv/bin/python" ]]; then
+  if [[ -n "${EW_VENV:-}" && -x "${EW_VENV}/bin/python" ]]; then
+    PYTHON_BIN="${EW_VENV}/bin/python"
+  elif [[ -x "$REPO_ROOT/build/frida-verify-venv/bin/python" ]]; then
     PYTHON_BIN="$REPO_ROOT/build/frida-verify-venv/bin/python"
-  elif [[ -x "/Users/jwyh/Developer/ExtensionWorkbench/build/frida-verify-venv/bin/python" ]]; then
-    PYTHON_BIN="/Users/jwyh/Developer/ExtensionWorkbench/build/frida-verify-venv/bin/python"
   else
     PYTHON_BIN="$(command -v python3)"
   fi

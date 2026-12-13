@@ -1,11 +1,11 @@
 .DEFAULT_GOAL := all
 
-FRIDA_VENV ?= /Users/jwyh/Developer/ExtensionWorkbench/build/frida-verify-venv
+FRIDA_VENV ?= $(or $(EW_VENV),$(CURDIR)/build/frida-verify-venv)
 FRIDA_PYTHON ?= $(FRIDA_VENV)/bin/python
-SYNC_SOURCE ?= wawa-dev:/root/dev/projects/ExtensionWorkbench
-MANAGED_DIR ?= /Users/jwyh/Developer/ExtensionWorkbench-managed
+SYNC_SOURCE ?= $(EW_SYNC_SOURCE)
+MANAGED_DIR ?= $(or $(EW_MANAGED_DIR),$(HOME)/Developer/ExtensionWorkbench-managed)
 
-.PHONY: all catalog check-catalog dock-observer check-dock-observer sdk-example check-sdk zero-slot-fixture dock-zero-slot check-dock-zero-slot check-zero-slot-alignment check-multi-window-alignment check-runtime check-daemon check-policy-and-service check-daemon-fixture-live check-frida-offline check-offline mac-sync mac-regression-offline mac-regression-fixture-daemon mac-regression-live mac-regression-live-spaces mac-regression-live-launchagent
+.PHONY: all catalog check-catalog dock-observer check-dock-observer sdk-example check-sdk zero-slot-fixture dock-zero-slot check-dock-zero-slot check-zero-slot-alignment check-multi-window-alignment check-runtime check-daemon check-policy-and-service check-ewctl check-oss-hygiene check-daemon-fixture-live check-frida-offline check-offline ewctl-doctor ewctl-install ewctl-enable ewctl-disable ewctl-status ewctl-rollback ewctl-uninstall mac-sync mac-regression-offline mac-regression-fixture-daemon mac-regression-live mac-regression-live-spaces mac-regression-live-launchagent
 all: catalog native preflight dock-observer sdk-example zero-slot-fixture dock-zero-slot
 
 catalog: build/mf-catalog
@@ -52,6 +52,33 @@ check-daemon:
 
 check-policy-and-service:
 	PYTHONPATH=$(CURDIR)/Runtime python3 -m unittest discover -s Tests -p test_launchagent_and_policy.py -v
+
+check-ewctl:
+	PYTHONPATH=$(CURDIR)/Runtime python3 -m unittest discover -s Tests -p test_ewctl_and_debounce.py -v
+
+check-oss-hygiene:
+	python3 -m unittest discover -s Tests -p test_oss_hygiene.py -v
+
+ewctl-doctor:
+	./Scripts/ewctl doctor
+
+ewctl-install:
+	./Scripts/ewctl install
+
+ewctl-enable:
+	./Scripts/ewctl enable
+
+ewctl-disable:
+	./Scripts/ewctl disable
+
+ewctl-status:
+	./Scripts/ewctl status
+
+ewctl-rollback:
+	./Scripts/ewctl rollback
+
+ewctl-uninstall:
+	./Scripts/ewctl uninstall
 
 check-daemon-fixture-live:
 	$(MAKE) -f Verification/Frida/build.mk build/frida-verification/ExecutableMemoryHost
