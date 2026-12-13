@@ -5,8 +5,8 @@ FRIDA_PYTHON ?= $(FRIDA_VENV)/bin/python
 SYNC_SOURCE ?= wawa-dev:/root/dev/projects/ExtensionWorkbench
 MANAGED_DIR ?= /Users/jwyh/Developer/ExtensionWorkbench-managed
 
-.PHONY: all catalog check-catalog dock-observer check-dock-observer sdk-example check-sdk check-runtime check-daemon check-daemon-fixture-live check-frida-offline check-offline mac-sync mac-regression-offline mac-regression-fixture-daemon mac-regression-live
-all: catalog native preflight dock-observer sdk-example
+.PHONY: all catalog check-catalog dock-observer check-dock-observer sdk-example check-sdk zero-slot-fixture dock-zero-slot check-dock-zero-slot check-zero-slot-alignment check-runtime check-daemon check-daemon-fixture-live check-frida-offline check-offline mac-sync mac-regression-offline mac-regression-fixture-daemon mac-regression-live
+all: catalog native preflight dock-observer sdk-example zero-slot-fixture dock-zero-slot
 
 catalog: build/mf-catalog
 
@@ -28,6 +28,18 @@ sdk-example:
 
 check-sdk:
 	python3 -m unittest discover -s Tests -p test_sdk_contract.py -v
+
+zero-slot-fixture:
+	$(MAKE) -f Verification/ZeroSlotFixture/build.mk all
+
+dock-zero-slot:
+	$(MAKE) -f Verification/DockZeroSlot/build.mk all
+
+check-dock-zero-slot:
+	$(FRIDA_PYTHON) -m unittest discover -s Verification/DockZeroSlot -p "test_dock_zero_slot.py" -v
+
+check-zero-slot-alignment:
+	python3 Verification/ZeroSlotFixture/verify_alignment.py
 
 check-runtime:
 	PYTHONPATH=$(CURDIR)/Runtime python3 -m unittest discover -s Tests -p test_runtime_admission.py -v

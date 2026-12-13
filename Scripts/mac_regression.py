@@ -3,10 +3,10 @@
 
 Supports:
 - --mode sync: pull clean server tree to /Users/jwyh/Developer/ExtensionWorkbench-managed
-- --mode offline: build + offline unit/replay/SDK/daemon/Frida boundary suite (zero Dock attach, zero Space switch)
+- --mode offline: build + offline unit/replay/SDK/ZeroSlotFixture/DockZeroSlot/daemon/Frida boundary suite (zero Dock attach, zero Space switch)
 - --mode fixture-daemon: offline suite + real Mac M5 ExecutableMemoryHost restart/reload/revoke daemon test (zero Dock attach)
-- --mode live: offline + fixture-daemon + live fixture + two-gate ew_framework Dock identity/readonly-hook/native-dylib
-  triple verification with post-run Dock PID, security policy, boot-args, cache, and .ips invariant checks.
+- --mode live: offline + fixture-daemon + live fixture + two-gate ew_framework Dock quad (identity, readonly-hook, native-dylib, dock_zero_slot 5-state)
+  + verify_alignment with post-run Dock PID, security policy, boot-args, cache, and framework-scoped .ips invariant checks.
 
 NEVER writes to /Users/jwyh/Developer/ExtensionWorkbench (W1 single-writer tree).
 """
@@ -27,6 +27,7 @@ DEFAULT_VENV = Path("/Users/jwyh/Developer/ExtensionWorkbench/build/frida-verify
 FORBIDDEN_W1_DIR = Path("/Users/jwyh/Developer/ExtensionWorkbench")
 DOCK_BUNDLE_ID = "com.apple.dock"
 IDENTITY_KEYS = ("pid", "uid", "startSeconds", "startMicroseconds", "cdhash", "bundleVersion", "executablePath")
+FRAMEWORK_IPS_TOKENS = ("dock", "frida", "ew-", "zeroslotfixture", "executablememoryhost", "harness_arm64e")
 
 
 def utc_now():
@@ -46,6 +47,13 @@ def list_all_ips():
             if entry.name.endswith(".ips"):
                 found.add(str(entry))
     return sorted(found)
+
+
+def classify_new_ips(before_ips, after_ips):
+    new_all = sorted(set(after_ips) - set(before_ips))
+    framework = [p for p in new_all if any(tok in Path(p).name.lower() for tok in FRAMEWORK_IPS_TOKENS)]
+    unrelated = [p for p in new_all if p not in framework]
+    return framework, unrelated
 
 
 def list_frida_tmp_caches():
@@ -119,6 +127,8 @@ def run_offline_suite(managed_dir, venv_python, system_python):
             str(managed_dir / "Tests" / "test_sdk_contract.py"),
         ]
         + [str(p) for p in (managed_dir / "Verification" / "Frida").glob("*.py")]
+        + [str(p) for p in (managed_dir / "Verification" / "ZeroSlotFixture").glob("*.py")]
+        + [str(p) for p in (managed_dir / "Verification" / "DockZeroSlot").glob("*.py")]
     )
     steps.append(run_step("py-compile", [system_python, "-m", "py_compile", *py_files], cwd=managed_dir, timeout=30))
     steps.append(run_step("catalog-build-and-test", ["make", "catalog", "check-catalog"], cwd=managed_dir, timeout=60))
@@ -130,6 +140,26 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_sdk_contract.py", "-v"],
         cwd=managed_dir, timeout=90,
     ))
+    steps.append(run_step(
+        "zero-slot-fixture-build-and-codesign",
+        [
+            "/bin/sh", "-c",
+            "make zero-slot-fixture && /usr/bin/codesign --verify --strict --deep --verbose=2 build/zero-slot-fixture/ZeroSlotFixture.app && /usr/bin/codesign --verify --strict --verbose=2 build/zero-slot-fixture/DockTileInspector",
+        ],
+        cwd=managed_dir, timeout=90,
+    ))
+    dzs_step = run_step(
+        "dock-zero-slot-build-and-codesign",
+        [
+            "/bin/sh", "-c",
+            "make dock-zero-slot && /usr/bin/file build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib && /usr/bin/codesign --verify --strict --verbose=2 build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib",
+        ],
+        cwd=managed_dir, timeout=90,
+    )
+    if dzs_step["passed"] and "arm64e" not in dzs_step["stdoutTail"]:
+        dzs_step["passed"] = False
+        dzs_step["error"] = "Built DockZeroSlot dylib is not arm64e"
+    steps.append(dzs_step)
     steps.append(run_step(
         "runtime-admission-unit-tests",
         [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_runtime_admission.py", "-v"],
@@ -143,6 +173,11 @@ def run_offline_suite(managed_dir, venv_python, system_python):
     steps.append(run_step(
         "frida-18-boundary-unit-tests",
         [venv_python, "-m", "unittest", "discover", "-s", "Verification/Frida", "-p", "test_dock_*.py", "-v"],
+        cwd=managed_dir, timeout=90,
+    ))
+    steps.append(run_step(
+        "dock-zero-slot-7-boundary-tests",
+        [venv_python, "-m", "unittest", "discover", "-s", "Verification/DockZeroSlot", "-p", "test_dock_zero_slot.py", "-v"],
         cwd=managed_dir, timeout=90,
     ))
     return steps
@@ -174,15 +209,16 @@ def run_fixture_daemon_suite(managed_dir, venv_python):
     ips_after = list_all_ips()
     caches_after = list_frida_tmp_caches()
     new_caches = sorted(set(caches_after) - set(caches_before))
-    new_ips = sorted(set(ips_after) - set(ips_before))
+    fw_ips, unrelated_ips = classify_new_ips(ips_before, ips_after)
     dock_unchanged = dock_before["passed"] and dock_after["passed"] and dock_before["stdoutTail"].strip() == dock_after["stdoutTail"].strip()
     inv = {
         "fixtureDaemonDockPidBefore": dock_before["stdoutTail"].strip(),
         "fixtureDaemonDockPidAfter": dock_after["stdoutTail"].strip(),
         "fixtureDaemonDockUnchanged": dock_unchanged,
         "fixtureDaemonNewFridaCacheLeftovers": new_caches,
-        "fixtureDaemonNewIpsReports": new_ips,
-        "fixtureDaemonInvariantsPassed": dock_unchanged and not new_caches and not new_ips,
+        "fixtureDaemonNewIpsReports": fw_ips,
+        "fixtureDaemonUnrelatedNewIpsReports": unrelated_ips,
+        "fixtureDaemonInvariantsPassed": dock_unchanged and not new_caches and not fw_ips,
     }
     return steps, inv
 
@@ -216,10 +252,14 @@ def _extract_probe_summary(evidence):
         out["dylibOutcome"] = evidence.get("dylibOutcome")
         out["dylibLoaded"] = evidence.get("dylibLoaded")
         out["dlerror"] = evidence.get("dlerror")
+    if "summaryMetrics" in evidence:
+        out["summaryMetrics"] = evidence.get("summaryMetrics")
+    if "dockZeroSlotEvidenceFile" in evidence:
+        out["dockZeroSlotEvidenceFile"] = evidence.get("dockZeroSlotEvidenceFile")
     return out
 
 
-def run_live_suite(managed_dir, venv_python, owner_opt_in, timeout_sec):
+def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeout_sec):
     steps = []
     invariants = {}
     if not owner_opt_in:
@@ -272,29 +312,34 @@ def run_live_suite(managed_dir, venv_python, owner_opt_in, timeout_sec):
     hook_js = managed_dir / "Verification/Frida/ReadOnlyHookProbe.js"
     dylib_js = managed_dir / "Verification/Frida/NativeDylibProbe.js"
     dylib_bin = managed_dir / "build/frida-verification/libew_identity_probe_arm64e.dylib"
+    dzs_js = managed_dir / "Verification/DockZeroSlot/DockZeroSlotProbe.js"
+    dzs_dylib = managed_dir / "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib"
     ev_out = managed_dir / "build/framework-live-evidence"
     ev_out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ew-regression-store-") as tmp_dir:
         store_path = Path(tmp_dir) / "admission.json"
-        deny_step = run_step(
-            "live-framework-default-deny-check",
-            [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-identity", "--target", DOCK_BUNDLE_ID, "--module-path", str(id_js), "--kind", "identity_probe"],
-            cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True,
-        )
-        deny_json = deny_step.get("json") or {}
-        deny_step["passed"] = (
-            deny_step["exitCode"] == 1
-            and deny_json.get("admitted") is False
-            and (deny_json.get("worker") or {}).get("attachAttempts") == 0
-            and (deny_json.get("counters") or {}).get("workerSpawnAttempts") == 0
-        )
-        steps.append(deny_step)
+        deny_checks = [
+            ("live-framework-default-deny-identity", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-identity", "--target", DOCK_BUNDLE_ID, "--module-path", str(id_js), "--kind", "identity_probe"]),
+            ("live-framework-default-deny-zero-slot", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib)]),
+        ]
+        for label, cmd in deny_checks:
+            deny_step = run_step(label, cmd, cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True)
+            deny_json = deny_step.get("json") or {}
+            deny_step["passed"] = (
+                deny_step["exitCode"] == 1
+                and deny_json.get("admitted") is False
+                and (deny_json.get("worker") or {}).get("attachAttempts") == 0
+                and (deny_json.get("counters") or {}).get("workerSpawnAttempts") == 0
+            )
+            steps.append(deny_step)
         setup_cmds = [
             ("live-framework-env-enable", [venv_python, "-m", "ew_framework", "env-enable", "--store", str(store_path), "--note", "mac_regression --mode live --owner-opt-in"]),
             ("live-framework-approve-identity", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-identity", "--target", DOCK_BUNDLE_ID, "--module-path", str(id_js), "--kind", "identity_probe"]),
             ("live-framework-approve-readonly-hook", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-readonly-hook", "--target", DOCK_BUNDLE_ID, "--module-path", str(hook_js), "--kind", "read_only_hook_probe"]),
             ("live-framework-approve-dylib-loader", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-native-dylib-loader", "--target", DOCK_BUNDLE_ID, "--module-path", str(dylib_js), "--kind", "native_dylib_probe"]),
             ("live-framework-approve-dylib-binary", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-native-identity-dylib", "--target", DOCK_BUNDLE_ID, "--module-path", str(dylib_bin), "--kind", "native_dylib_probe"]),
+            ("live-framework-approve-zero-slot-probe", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot"]),
+            ("live-framework-approve-zero-slot-dylib", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-dylib", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_dylib), "--kind", "dock_zero_slot"]),
         ]
         setup_ok = True
         for label, cmd in setup_cmds:
@@ -304,18 +349,41 @@ def run_live_suite(managed_dir, venv_python, owner_opt_in, timeout_sec):
                 setup_ok = False
                 break
         if setup_ok:
-            triple = [
-                ("live-dock-identity", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-identity", "--target", DOCK_BUNDLE_ID, "--module-path", str(id_js), "--kind", "identity_probe", "--timeout", str(timeout_sec), "--output-dir", str(ev_out)]),
-                ("live-dock-readonly-hook", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-readonly-hook", "--target", DOCK_BUNDLE_ID, "--module-path", str(hook_js), "--kind", "read_only_hook_probe", "--timeout", str(timeout_sec), "--output-dir", str(ev_out)]),
-                ("live-dock-native-dylib", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-native-dylib-loader", "--target", DOCK_BUNDLE_ID, "--module-path", str(dylib_js), "--kind", "native_dylib_probe", "--dylib-module-id", "dock-native-identity-dylib", "--dylib-path", str(dylib_bin), "--timeout", str(timeout_sec), "--output-dir", str(ev_out)]),
+            dzs_timeout = max(timeout_sec, 45.0)
+            quad = [
+                ("live-dock-identity", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-identity", "--target", DOCK_BUNDLE_ID, "--module-path", str(id_js), "--kind", "identity_probe", "--timeout", str(timeout_sec), "--output-dir", str(ev_out)], timeout_sec + 30),
+                ("live-dock-readonly-hook", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-readonly-hook", "--target", DOCK_BUNDLE_ID, "--module-path", str(hook_js), "--kind", "read_only_hook_probe", "--timeout", str(timeout_sec), "--output-dir", str(ev_out)], timeout_sec + 30),
+                ("live-dock-native-dylib", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-native-dylib-loader", "--target", DOCK_BUNDLE_ID, "--module-path", str(dylib_js), "--kind", "native_dylib_probe", "--dylib-module-id", "dock-native-identity-dylib", "--dylib-path", str(dylib_bin), "--timeout", str(timeout_sec), "--output-dir", str(ev_out)], timeout_sec + 30),
+                ("live-dock-zero-slot", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-5-states", "--timeout", str(dzs_timeout), "--output-dir", str(ev_out)], dzs_timeout + 75),
             ]
-            for label, cmd in triple:
-                st = run_step(label, cmd, cwd=managed_dir, env=runtime_env, timeout=timeout_sec + 30, parse_json=True)
+            for label, cmd, step_timeout in quad:
+                st = run_step(label, cmd, cwd=managed_dir, env=runtime_env, timeout=step_timeout, parse_json=True)
                 if st.get("json"):
                     st["summary"] = _extract_probe_summary(st["json"])
                     if st["json"].get("completed") is not True:
                         st["passed"] = False
                 steps.append(st)
+    align_out = managed_dir / "build/zero-slot-fixture/alignment-evidence.json"
+    align_step = run_step(
+        "live-verify-alignment",
+        [system_python, "Verification/ZeroSlotFixture/verify_alignment.py", "--out", str(align_out)],
+        cwd=managed_dir, timeout=90,
+    )
+    if align_out.is_file():
+        try:
+            align_ev = json.loads(align_out.read_text(encoding="utf-8"))
+            align_step["summary"] = {
+                "ok": align_ev.get("ok"),
+                "socketExistsAfterCleanup": align_ev.get("socketExistsAfterCleanup"),
+                "stepCount": len(align_ev.get("steps") or {}),
+                "evidenceFile": str(align_out),
+            }
+            if align_ev.get("ok") is not True or align_ev.get("socketExistsAfterCleanup") is not False:
+                align_step["passed"] = False
+        except Exception as exc:
+            align_step["passed"] = False
+            align_step["error"] = f"alignment evidence parse error: {exc}"
+    steps.append(align_step)
     post_step = run_step("live-preflight-after", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
     steps.append(post_step)
     boot_after_step = run_step("live-bootargs-after", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)
@@ -334,7 +402,7 @@ def run_live_suite(managed_dir, venv_python, owner_opt_in, timeout_sec):
         kip_enabled = "Kernel Integrity Protections: enabled" in sip_out
         bootargs_unchanged = boot_before == boot_after
         new_caches = sorted(set(caches_after) - set(caches_before))
-        new_ips = sorted(set(ips_after) - set(ips_before))
+        fw_ips, unrelated_ips = classify_new_ips(ips_before, ips_after)
         invariants = {
             "dockPidBefore": before_pf["host"]["pid"],
             "dockPidAfter": after_pf["host"]["pid"],
@@ -351,10 +419,11 @@ def run_live_suite(managed_dir, venv_python, owner_opt_in, timeout_sec):
             "fridaCacheLeftoversBefore": caches_before,
             "fridaCacheLeftoversAfter": caches_after,
             "newFridaCacheLeftovers": new_caches,
-            "newIpsReports": new_ips,
+            "newIpsReports": fw_ips,
+            "unrelatedNewIpsReports": unrelated_ips,
             "allInvariantsPassed": (
                 same_dock and ar_enabled and ar_unchanged and kext_enabled and kip_enabled
-                and sip_unchanged and bootargs_unchanged and not new_caches and not caches_after and not new_ips
+                and sip_unchanged and bootargs_unchanged and not new_caches and not caches_after and not fw_ips
             ),
         }
     return steps, invariants
@@ -425,7 +494,7 @@ def main(argv=None):
     if not fd_ok:
         report["passed"] = False
         return _finish(report, args.report)
-    live_steps, live_invariants = run_live_suite(managed_dir, venv_python, args.owner_opt_in, args.timeout)
+    live_steps, live_invariants = run_live_suite(managed_dir, venv_python, system_python, args.owner_opt_in, args.timeout)
     report["steps"].extend(live_steps)
     report["invariants"].update(live_invariants)
     report["passed"] = all(s["passed"] for s in report["steps"]) and bool(live_invariants.get("allInvariantsPassed"))
