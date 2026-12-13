@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := all
 
 .PHONY: all catalog check-catalog
-all: catalog native
+all: catalog native preflight
 
 catalog: build/mf-catalog
 
@@ -13,3 +13,4 @@ check-catalog: catalog
 	python3 Tests/test_catalog.py ./build/mf-catalog
 
 include Native/build.mk
+include Sources/Preflight/build.mk

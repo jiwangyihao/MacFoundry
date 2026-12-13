@@ -1,0 +1,3 @@
+# Isolated macOS arm64 verification environment, not a system-wide install.
+frida==17.27.5 --hash=sha256:2a5490ed2541c465f805ba650eebc23b442a06c6f9e328f985f0d5ad535006e1
+typing_extensions==4.15.0 --hash=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548
