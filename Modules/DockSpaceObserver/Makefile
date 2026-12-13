@@ -16,7 +16,7 @@ $(BUILD)/policy-test.o: tests/policy.cpp | $(BUILD)
 $(BUILD)/replay.o: tests/replay.mm | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fobjc-arc -c $< -o $@
 $(BUILD)/space-observer: $(BUILD)/Observer.o $(BUILD)/SlotPolicy.o
-	$(CXX) $^ -framework AppKit -framework ApplicationServices -o $@
+	$(CXX) $^ -framework AppKit -framework ApplicationServices -framework CoreGraphics -o $@
 $(BUILD)/policy-test: $(BUILD)/policy-test.o $(BUILD)/SlotPolicy.o
 	$(CXX) $^ -o $@
 $(BUILD)/replay: $(BUILD)/replay.o $(BUILD)/SlotPolicy.o
