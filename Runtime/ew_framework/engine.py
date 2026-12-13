@@ -19,7 +19,8 @@ import tempfile
 import time
 
 from .admission import AdmissionStore, sha256_file
-from .probes import NATIVE_DYLIB_PROBE, ProbeSpec, require, resolve_probe_adapter
+import sys
+from .probes import DOCK_ZERO_SLOT, NATIVE_DYLIB_PROBE, ProbeSpec, require, resolve_probe_adapter
 
 DOCK_BUNDLE_ID = "com.apple.dock"
 DOCK_EXECUTABLE = "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
@@ -77,6 +78,21 @@ def restart_needed(before, after, observed_health, attach_attempts):
     )
 
 
+FRAMEWORK_IPS_TOKENS = ("dock", "frida", "ew-", "zeroslotfixture", "executablememoryhost", "harness_arm64e")
+
+
+def is_framework_ips(path_or_name):
+    name = Path(path_or_name).name.lower()
+    return name.endswith(".ips") and any(token in name for token in FRAMEWORK_IPS_TOKENS)
+
+
+def classify_ips_reports(before_ips, after_ips):
+    new_all = sorted(set(after_ips) - set(before_ips))
+    framework = [p for p in new_all if is_framework_ips(p)]
+    unrelated = [p for p in new_all if not is_framework_ips(p)]
+    return framework, unrelated
+
+
 def list_diagnostic_ips():
     found = set()
     for root in (Path.home() / "Library/Logs/DiagnosticReports", Path("/Library/Logs/DiagnosticReports")):
@@ -87,8 +103,7 @@ def list_diagnostic_ips():
         except OSError:
             continue
         for entry in entries:
-            name = entry.name
-            if name.endswith(".ips") and ("Dock" in name or "frida" in name.lower()):
+            if is_framework_ips(entry.name):
                 found.add(str(entry))
     return sorted(found)
 
@@ -328,6 +343,7 @@ class FrameworkEngine:
         ips_fn=None,
         amfi_fn=None,
         cache_cm_factory=None,
+        zero_slot_fn=None,
     ):
         self.repo_root = Path(repo_root).resolve() if repo_root else default_repo_root()
         self.store = store if store is not None else AdmissionStore()
@@ -341,6 +357,7 @@ class FrameworkEngine:
         self._ips_fn = ips_fn or list_diagnostic_ips
         self._amfi_fn = amfi_fn or collect_amfi_diagnostics
         self._cache_cm_factory = cache_cm_factory
+        self._zero_slot_fn = zero_slot_fn
 
     def _preflight(self, target_bundle_id, directory, label):
         if self._preflight_fn is not None:
@@ -411,8 +428,8 @@ class FrameworkEngine:
         return evidence["worker"], supervision
 
     def execute(self, spec, timeout=25.0, output_dir=None):
-        if not (0 < timeout <= 60):
-            raise ValueError("timeout must be between 0 (exclusive) and 60 seconds")
+        if not (0 < timeout <= 90):
+            raise ValueError("timeout must be between 0 (exclusive) and 90 seconds")
         adapter = resolve_probe_adapter(spec.kind)
         fc = _load_frida_cache_module(self.repo_root) if self._cache_cm_factory is None else None
         challenge = secrets.token_hex(32)
@@ -471,6 +488,29 @@ class FrameworkEngine:
                     evidence["failure"] = {"stage": "admission", "type": "AdmissionDenied", "code": dylib_decision.code, "message": dylib_decision.reason}
                     return self._finalize_evidence(evidence, directory)
             evidence["admitted"] = True
+            if getattr(adapter, "delegates_orchestration", False) and spec.kind == DOCK_ZERO_SLOT:
+                require(spec.target_bundle_id == DOCK_BUNDLE_ID, "dock_zero_slot only targets com.apple.dock")
+                evidence["stage"] = "toctou-rehash"
+                require(sha256_file(spec.module_path) == primary_decision.actual_sha256, "DockZeroSlot probe SHA-256 drifted before execution")
+                require(sha256_file(spec.dylib_path) == dylib_decision.actual_sha256, "DockZeroSlot dylib SHA-256 drifted before execution")
+                if self._zero_slot_fn is None:
+                    canonical_probe = (self.repo_root / "Verification" / "DockZeroSlot" / "DockZeroSlotProbe.js").resolve()
+                    require(Path(spec.module_path).resolve() == canonical_probe, f"dock_zero_slot probe path must match canonical {canonical_probe}")
+                evidence["stage"] = "dock-zero-slot-delegated"
+                counters["workerSpawnAttempts"] += 1
+                dzs_rc, dzs_ev = self._execute_zero_slot(spec, primary_decision.actual_sha256, dylib_decision.actual_sha256, timeout, directory)
+                evidence["dockZeroSlotExitCode"] = dzs_rc
+                if isinstance(dzs_ev, dict):
+                    for field in ("mode", "worker", "states", "summaryMetrics", "sameDockProcessThroughout", "securityPolicyUnchanged", "bootargsUnchanged", "cache", "recovery", "newIpsReports", "before", "after", "healthBefore", "healthAfter", "taskPortQuery", "supervision", "failure"):
+                        if field in dzs_ev:
+                            evidence[field] = dzs_ev[field]
+                    if "evidenceFile" in dzs_ev:
+                        evidence["dockZeroSlotEvidenceFile"] = dzs_ev["evidenceFile"]
+                    evidence["sameHostThroughout"] = dzs_ev.get("sameDockProcessThroughout")
+                    evidence["completed"] = bool(dzs_rc == 0 and dzs_ev.get("completed") is True)
+                else:
+                    evidence["completed"] = False
+                return self._finalize_evidence(evidence, directory)
             ips_before = self._ips_fn()
             evidence["ipsBefore"] = ips_before
             evidence["stage"] = "preflight"
@@ -587,6 +627,35 @@ class FrameworkEngine:
                             except (Exception, KeyboardInterrupt) as rec_exc:
                                 evidence["recovery"]["error"] = {"type": type(rec_exc).__name__, "message": str(rec_exc)}
         return self._finalize_evidence(evidence, directory)
+
+    def _execute_zero_slot(self, spec, probe_sha, dylib_sha, timeout, directory):
+        if self._zero_slot_fn is not None:
+            return self._zero_slot_fn(spec, probe_sha, dylib_sha, timeout, directory)
+        opts = spec.options or {}
+        script = self.repo_root / "Verification" / "DockZeroSlot" / "dock_zero_slot.py"
+        dzs_mode = opts.get("dzs_mode", "verify-5-states")
+        target_app = opts.get("fixture_bundle_id", "com.extensionworkbench.ZeroSlotFixture")
+        observer = opts.get("space_observer") or (self.repo_root / "build" / "dock-space-observer" / "space-observer")
+        fixture_ctl = opts.get("fixture_ctl") or (self.repo_root / "Verification" / "ZeroSlotFixture" / "zero_slot_fixture_ctl.py")
+        tile_inspector = opts.get("tile_inspector") or (self.repo_root / "build" / "zero-slot-fixture" / "DockTileInspector")
+        out_dir = directory if directory is not None else (self.repo_root / "build" / "dock-zero-slot")
+        cmd = [
+            sys.executable, str(script),
+            "--owner-opt-in",
+            "--approve-probe-sha256", probe_sha,
+            "--approve-dylib-sha256", dylib_sha,
+            "--dylib-path", str(Path(spec.dylib_path).resolve()),
+            "--mode", str(dzs_mode),
+            "--target-bundle-id", str(target_app),
+            "--space-observer", str(observer),
+            "--fixture-ctl", str(fixture_ctl),
+            "--tile-inspector", str(tile_inspector),
+            "--timeout", str(timeout),
+            "--output-dir", str(out_dir),
+        ]
+        proc = subprocess.run(cmd, cwd=str(self.repo_root), capture_output=True, text=True, timeout=max(timeout + 60.0, 90.0))
+        payload = json.loads(proc.stdout) if proc.stdout.strip() else {"completed": False, "failure": {"stage": "dock-zero-slot-delegated", "message": proc.stderr.strip()}}
+        return proc.returncode, payload
 
     def _finalize_evidence(self, evidence, directory):
         if directory is not None:

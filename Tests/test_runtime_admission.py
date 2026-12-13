@@ -31,12 +31,15 @@ from ew_framework.engine import (
     DOCK_BUNDLE_ID,
     DOCK_EXECUTABLE,
     FrameworkEngine,
+    FRAMEWORK_IPS_TOKENS,
+    classify_ips_reports,
     environment_debugging_ready,
     restart_needed,
     same_host,
     same_policy,
 )
 from ew_framework.probes import (
+    DOCK_ZERO_SLOT,
     IDENTITY_PROBE,
     NATIVE_DYLIB_PROBE,
     READ_ONLY_HOOK_PROBE,
@@ -453,6 +456,79 @@ class TwoGateAdmissionBoundaries(unittest.TestCase):
         self.store.path.write_text("{corrupt", encoding="utf-8")
         self.assertEqual(cli("status", *store_arg).returncode, 4)
         self.assertEqual(cli("evaluate", *store_arg, "--module-id", "dock-identity", "--target", DOCK_BUNDLE_ID, "--module-path", str(self.probe)).returncode, 4)
+
+    def test_dock_zero_slot_requires_dual_sha256_gates_and_executes_when_admitted(self):
+        dzs_js = self.root / "DockZeroSlotProbe.js"
+        dzs_js.write_text("// dzs probe v1" + chr(10), encoding="utf-8")
+        dzs_dylib = self.root / "libew_dock_zero_slot_arm64e.dylib"
+        dzs_dylib.write_bytes(b"FAKE_DZS_ARM64E_V1")
+        dzs_js_sha = sha256_file(dzs_js)
+        dzs_dylib_sha = sha256_file(dzs_dylib)
+        invocations = []
+        def fake_zero_slot(spec, probe_sha, dylib_sha, timeout, directory):
+            invocations.append((probe_sha, dylib_sha, spec.options.get("dzs_mode")))
+            return 0, {
+                "completed": True,
+                "mode": spec.options.get("dzs_mode", "verify-5-states"),
+                "sameDockProcessThroughout": True,
+                "securityPolicyUnchanged": True,
+                "bootargsUnchanged": True,
+                "cache": {"runtimeCacheRemoved": True},
+                "recovery": {"attempted": False},
+                "newIpsReports": [],
+                "worker": {"attachAttempts": 1, "scriptLoadAttempts": 1, "dylibLoadAttempts": 1, "applyCalls": 4, "uninstallCalls": 1, "scriptUnloadAttempts": 1, "detachAttempts": 1, "postUnloadRPC": {"rejected": True}},
+                "summaryMetrics": {"all5StatesVerified": True, "state1CollapsedDeltaPx": -68.0, "state2RestoredDeltaPx": 68.0, "state4UnloadRestoredDeltaPx": 68.0},
+            }
+        engine = FrameworkEngine(store=self.store, repo_root=REPO_ROOT, zero_slot_fn=fake_zero_slot, ips_fn=lambda: [], cache_cm_factory=fake_short_cache)
+        spec = ProbeSpec("dock-zero-slot-probe", DOCK_ZERO_SLOT, dzs_js, DOCK_BUNDLE_ID, dylib_module_id="dock-zero-slot-dylib", dylib_path=dzs_dylib, options={"dzs_mode": "verify-5-states"})
+        # 1. Default deny -> 0 calls.
+        ev0 = engine.execute(spec)
+        self.assertFalse(ev0["admitted"])
+        self.assertEqual(len(invocations), 0)
+        # 2. Gate 1 + probe approved only (missing dylib approval) -> 0 calls.
+        self.store.env_enable()
+        self.store.approve_module("dock-zero-slot-probe", DOCK_BUNDLE_ID, module_path=dzs_js, module_kind=DOCK_ZERO_SLOT)
+        ev1 = engine.execute(spec)
+        self.assertFalse(ev1["admitted"])
+        self.assertEqual(ev1["failure"]["code"], "module_not_approved")
+        self.assertEqual(len(invocations), 0)
+        # 3. Approve dylib too -> dual-gate pass executes 5-state runner.
+        self.store.approve_module("dock-zero-slot-dylib", DOCK_BUNDLE_ID, module_path=dzs_dylib, module_kind=DOCK_ZERO_SLOT)
+        ev2 = engine.execute(spec, timeout=45.0, output_dir=self.root / "dzs-out")
+        self.assertTrue(ev2["completed"], ev2)
+        self.assertTrue(ev2["admitted"])
+        self.assertTrue(ev2["productionAdmissionAssessed"])
+        self.assertEqual(invocations, [(dzs_js_sha, dzs_dylib_sha, "verify-5-states")])
+        self.assertTrue(ev2["summaryMetrics"]["all5StatesVerified"])
+        self.assertEqual(ev2["worker"]["attachAttempts"], 1)
+        # 4. Dylib SHA drift -> denied with 0 additional calls.
+        dzs_dylib.write_bytes(b"TAMPERED_DZS_ARM64E_V2")
+        ev3 = engine.execute(spec)
+        self.assertFalse(ev3["admitted"])
+        self.assertEqual(ev3["failure"]["code"], "sha256_mismatch")
+        self.assertEqual(len(invocations), 1)
+        # 5. Re-approve then revoke dylib -> denied with 0 additional calls.
+        self.store.approve_module("dock-zero-slot-dylib", DOCK_BUNDLE_ID, module_path=dzs_dylib, module_kind=DOCK_ZERO_SLOT)
+        self.store.revoke_module("dock-zero-slot-dylib", target_bundle_id=DOCK_BUNDLE_ID)
+        ev4 = engine.execute(spec)
+        self.assertFalse(ev4["admitted"])
+        self.assertEqual(ev4["failure"]["code"], "module_revoked")
+        self.assertEqual(len(invocations), 1)
+
+    def test_ips_classification_separates_framework_crashes_from_unrelated_apps(self):
+        before = ["/Users/jwyh/Library/Logs/DiagnosticReports/old-Dock.ips"]
+        after = before + [
+            "/Users/jwyh/Library/Logs/DiagnosticReports/Dock-2026-12-14.ips",
+            "/Users/jwyh/Library/Logs/DiagnosticReports/frida-helper-2026-12-14.ips",
+            "/Users/jwyh/Library/Logs/DiagnosticReports/ZeroSlotFixture-2026-12-14.ips",
+            "/Users/jwyh/Library/Logs/DiagnosticReports/wine64-preloader-2026-12-14.ips",
+            "/Users/jwyh/Library/Logs/DiagnosticReports/bilibili-2026-12-14.ips",
+        ]
+        fw, unrelated = classify_ips_reports(before, after)
+        self.assertEqual(len(fw), 3)
+        self.assertEqual(len(unrelated), 2)
+        self.assertTrue(any("wine64" in p for p in unrelated))
+        self.assertTrue(any("bilibili" in p for p in unrelated))
 
 
 if __name__ == "__main__":

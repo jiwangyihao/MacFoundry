@@ -25,6 +25,8 @@ from .daemon import (
 from .engine import (
     DOCK_BUNDLE_ID,
     DOCK_EXECUTABLE,
+    FRAMEWORK_IPS_TOKENS,
+    classify_ips_reports,
     FrameworkEngine,
     environment_debugging_ready,
     restart_needed,
@@ -32,6 +34,8 @@ from .engine import (
     same_policy,
 )
 from .probes import (
+    DOCK_ZERO_SLOT,
+    DockZeroSlotAdapter,
     IDENTITY_PROBE,
     NATIVE_DYLIB_PROBE,
     READ_ONLY_HOOK_PROBE,

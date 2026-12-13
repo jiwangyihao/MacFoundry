@@ -11,6 +11,7 @@ from pathlib import Path
 IDENTITY_PROBE = "identity_probe"
 READ_ONLY_HOOK_PROBE = "read_only_hook_probe"
 NATIVE_DYLIB_PROBE = "native_dylib_probe"
+DOCK_ZERO_SLOT = "dock_zero_slot"
 
 
 def require(condition, message):
@@ -175,6 +176,7 @@ class ProbeAdapter:
     kind = ""
     uses_duplex_trigger = False
     requires_dylib = False
+    delegates_orchestration = False
 
     def execute_in_worker(self, session, frida_mod, source_text, host, challenge, spec, state, stage_cb, emit_cb, connection, trigger_wait_seconds):
         raise NotImplementedError
@@ -357,10 +359,21 @@ class NativeDylibProbeAdapter(ProbeAdapter):
                     state["cleanupErrors"].append(f"unload: {exc}")
 
 
+class DockZeroSlotAdapter(ProbeAdapter):
+    """Two-gate dual-SHA-256 contract for verified DockZeroSlot 5-state / apply-once runner."""
+    kind = DOCK_ZERO_SLOT
+    requires_dylib = True
+    delegates_orchestration = True
+
+    def execute_in_worker(self, session, frida_mod, source_text, host, challenge, spec, state, stage_cb, emit_cb, connection, trigger_wait_seconds):
+        raise RuntimeError("DockZeroSlotAdapter delegates full orchestration to FrameworkEngine")
+
+
 ADAPTER_REGISTRY = {
     IDENTITY_PROBE: IdentityProbeAdapter(),
     READ_ONLY_HOOK_PROBE: ReadOnlyHookProbeAdapter(),
     NATIVE_DYLIB_PROBE: NativeDylibProbeAdapter(),
+    DOCK_ZERO_SLOT: DockZeroSlotAdapter(),
 }
 
 

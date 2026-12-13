@@ -82,6 +82,11 @@ def build_parser():
     p_run.add_argument("--dylib-path", type=Path, default=None)
     p_run.add_argument("--timeout", type=float, default=25.0)
     p_run.add_argument("--output-dir", type=Path, default=None)
+    p_run.add_argument("--dzs-mode", choices=("verify-5-states", "apply-once"), default="verify-5-states")
+    p_run.add_argument("--dzs-target-app", default="com.extensionworkbench.ZeroSlotFixture")
+    p_run.add_argument("--space-observer", type=Path, default=None)
+    p_run.add_argument("--fixture-ctl", type=Path, default=None)
+    p_run.add_argument("--tile-inspector", type=Path, default=None)
 
     p_rec = sub.add_parser("reconcile-once", help="Run one fail-closed reconciliation cycle and cleanly release any session")
     _add_daemon_common_args(p_rec)
@@ -155,10 +160,19 @@ def main(argv=None):
             return 0 if dec.allowed else 3
         if args.command == "run":
             engine = FrameworkEngine(store=store, repo_root=args.repo_root or default_repo_root())
+            opts = {}
+            if args.kind == "dock_zero_slot":
+                opts = {
+                    "dzs_mode": args.dzs_mode,
+                    "fixture_bundle_id": args.dzs_target_app,
+                    "space_observer": str(args.space_observer) if args.space_observer else None,
+                    "fixture_ctl": str(args.fixture_ctl) if args.fixture_ctl else None,
+                    "tile_inspector": str(args.tile_inspector) if args.tile_inspector else None,
+                }
             spec = ProbeSpec(
                 module_id=args.module_id, kind=args.kind, module_path=args.module_path,
                 target_bundle_id=args.target_bundle_id, dylib_module_id=args.dylib_module_id,
-                dylib_path=args.dylib_path,
+                dylib_path=args.dylib_path, options=opts,
             )
             evidence = engine.execute(spec=spec, timeout=args.timeout, output_dir=args.output_dir)
             _emit(evidence)

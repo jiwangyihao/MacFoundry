@@ -17,7 +17,7 @@ import tempfile
 SCHEMA_VERSION = 1
 DEFAULT_STORE_ENV = "EW_STATE_PATH"
 DEFAULT_STORE_PATH = Path.home() / ".config" / "ExtensionWorkbench" / "admission.json"
-ALLOWED_MODULE_KINDS = ("identity_probe", "read_only_hook_probe", "native_dylib_probe")
+ALLOWED_MODULE_KINDS = ("identity_probe", "read_only_hook_probe", "native_dylib_probe", "dock_zero_slot")
 
 _MODULE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
