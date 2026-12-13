@@ -1,0 +1,594 @@
+// Pure C arm64e DockZeroSlot module (zero ObjC classes -> cleanly unmappable on dlclose).
+// All DockBar tile mutations run synchronously on DockAnimationThread via
+// [dockBar accessingLockedEventQueue:] -> [queue addBlock:] + [animationThread wakeup].
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
+#include <inttypes.h>
+#include <mach-o/dyld.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+extern id objc_retain(id obj);
+extern void objc_release(id obj);
+extern void *objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void *pool);
+
+#define DOCK_PATH "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
+// Verified on Apple Dock 2571.1.32.402 (arm64e); always runtime-validated by class name "DockBar".
+#define DOCK_BAR_GLOBAL_OFFSET ((uintptr_t)0x329ba8)
+#define MAX_STASHED_TILES 64
+
+typedef struct {
+    bool in_use;
+    id tile;                    // retained Tile*
+    char bundle_id[256];
+    long saved_index;
+    id saved_layer;             // retained CALayer* (_layer)
+    id saved_layer_super;       // retained superlayer
+    id saved_indicator;         // retained CALayer* (_indicatorLayer)
+    id saved_indicator_super;   // retained superlayer
+    id saved_progress;          // retained CALayer* (_progressLayer)
+    id saved_progress_super;    // retained superlayer
+} StashedTile;
+
+static StashedTile g_stash[MAX_STASHED_TILES];
+static int g_hide_ops = 0;
+static int g_restore_ops = 0;
+static int g_drop_ops = 0;
+
+static inline id msg_id_0(id obj, const char *sel) {
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static inline BOOL msg_bool_0(id obj, const char *sel) {
+    return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static inline unsigned long msg_ulong_0(id obj, const char *sel) {
+    return ((unsigned long (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static inline float msg_float_0(id obj, const char *sel) {
+    return ((float (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static inline void msg_void_0(id obj, const char *sel) {
+    ((void (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static inline void msg_void_bool(id obj, const char *sel, BOOL v) {
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(obj, sel_registerName(sel), v);
+}
+
+static inline void msg_void_id(id obj, const char *sel, id a) {
+    ((void (*)(id, SEL, id))objc_msgSend)(obj, sel_registerName(sel), a);
+}
+
+static inline id msg_id_ulong(id obj, const char *sel, unsigned long idx) {
+    return ((id (*)(id, SEL, unsigned long))objc_msgSend)(obj, sel_registerName(sel), idx);
+}
+
+static inline unsigned long msg_ulong_id(id obj, const char *sel, id a) {
+    return ((unsigned long (*)(id, SEL, id))objc_msgSend)(obj, sel_registerName(sel), a);
+}
+
+static inline void msg_void_id_id(id obj, const char *sel, id a, id b) {
+    ((void (*)(id, SEL, id, id))objc_msgSend)(obj, sel_registerName(sel), a, b);
+}
+
+static inline void msg_void_id_long_id(id obj, const char *sel, id a, long idx, id b) {
+    ((void (*)(id, SEL, id, long, id))objc_msgSend)(obj, sel_registerName(sel), a, idx, b);
+}
+
+static id make_nsstring(const char *utf8) {
+    Class cls = objc_getClass("NSString");
+    if (!cls || !utf8) return nil;
+    return ((id (*)(id, SEL, const char *))objc_msgSend)((id)cls, sel_registerName("stringWithUTF8String:"), utf8);
+}
+
+static const char *nsstring_utf8(id str) {
+    if (!str) return NULL;
+    return ((const char *(*)(id, SEL))objc_msgSend)(str, sel_registerName("UTF8String"));
+}
+
+static ptrdiff_t get_tile_ivar_offset(const char *ivar_name) {
+    Class tile_cls = objc_getClass("Tile");
+    if (!tile_cls) return -1;
+    Ivar iv = class_getInstanceVariable(tile_cls, ivar_name);
+    if (!iv) return -1;
+    return ivar_getOffset(iv);
+}
+
+static id read_ivar_id(id obj, ptrdiff_t offset) {
+    if (!obj || offset < 0) return nil;
+    return *(id *)((const char *)obj + offset);
+}
+
+static uintptr_t find_dock_image_base(void) {
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; ++i) {
+        const char *name = _dyld_get_image_name(i);
+        if (name && strcmp(name, DOCK_PATH) == 0) {
+            return (uintptr_t)_dyld_get_image_header(i);
+        }
+    }
+    return 0;
+}
+
+static id find_live_dock_bar(uintptr_t *out_base) {
+    uintptr_t base = find_dock_image_base();
+    if (out_base) *out_base = base;
+    if (!base) return nil;
+    id candidate = *(id *)(base + DOCK_BAR_GLOBAL_OFFSET);
+    if (!candidate) return nil;
+    const char *cname = object_getClassName(candidate);
+    if (!cname || strcmp(cname, "DockBar") != 0) return nil;
+    return candidate;
+}
+
+// Returns true only for unpinned running app tiles (DOCKProcessTile, or recent DOCKFileTile acting as process).
+static bool is_unpinned_running_tile(id tile, bool *out_is_pinned) {
+    if (out_is_pinned) *out_is_pinned = false;
+    if (!tile) return false;
+    const char *cname = object_getClassName(tile);
+    if (!cname) return false;
+    if (strcmp(cname, "DOCKProcessTile") == 0) {
+        return true;
+    }
+    if (strcmp(cname, "DOCKFileTile") == 0) {
+        BOOL is_recent = msg_bool_0(tile, "isRecent");
+        BOOL acting = msg_bool_0(tile, "actingAsProcess");
+        if (!is_recent) {
+            if (out_is_pinned) *out_is_pinned = true;
+            return false;
+        }
+        return acting ? true : false;
+    }
+    if (strcmp(cname, "DOCKDesktopTile") == 0 || strcmp(cname, "DOCKFolderTile") == 0 ||
+        strcmp(cname, "DOCKTrashTile") == 0 || strcmp(cname, "DOCKSeparatorTile") == 0 ||
+        strcmp(cname, "DOCKContinuityTile") == 0) {
+        if (out_is_pinned) *out_is_pinned = true;
+    }
+    return false;
+}
+
+extern void *_Block_copy(const void *block);
+extern void _Block_release(const void *block);
+
+static int run_on_dock_animation_thread(id dock_bar, void (^work)(void)) {
+    if (!dock_bar || !work) return -1;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    if (!sem) return -1;
+    void (^queued_stack)(void) = ^{
+        void *pool = objc_autoreleasePoolPush();
+        work();
+        objc_autoreleasePoolPop(pool);
+        dispatch_semaphore_signal(sem);
+    };
+    void *queued_heap = _Block_copy((const void *)queued_stack);
+    if (!queued_heap) {
+        dispatch_release(sem);
+        return -1;
+    }
+    void (^enqueue_block)(id) = ^(id queue) {
+        if (queue) {
+            msg_void_id(queue, "addBlock:", (id)queued_heap);
+        }
+    };
+    msg_void_id(dock_bar, "accessingLockedEventQueue:", (id)enqueue_block);
+    _Block_release(queued_heap);
+    id anim_thread = msg_id_0(dock_bar, "animationThread");
+    if (anim_thread) {
+        msg_void_0(anim_thread, "wakeup");
+    }
+    long waited = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
+    dispatch_release(sem);
+    return waited == 0 ? 0 : -4;
+}
+
+static void release_stash_entry(StashedTile *entry) {
+    if (!entry || !entry->in_use) return;
+    if (entry->saved_layer) { objc_release(entry->saved_layer); entry->saved_layer = nil; }
+    if (entry->saved_layer_super) { objc_release(entry->saved_layer_super); entry->saved_layer_super = nil; }
+    if (entry->saved_indicator) { objc_release(entry->saved_indicator); entry->saved_indicator = nil; }
+    if (entry->saved_indicator_super) { objc_release(entry->saved_indicator_super); entry->saved_indicator_super = nil; }
+    if (entry->saved_progress) { objc_release(entry->saved_progress); entry->saved_progress = nil; }
+    if (entry->saved_progress_super) { objc_release(entry->saved_progress_super); entry->saved_progress_super = nil; }
+    if (entry->tile) { objc_release(entry->tile); entry->tile = nil; }
+    entry->bundle_id[0] = '\0';
+    entry->saved_index = 0;
+    entry->in_use = false;
+}
+
+static void detach_tile_layer(id tile, ptrdiff_t offset, id *out_layer, id *out_super) {
+    *out_layer = nil;
+    *out_super = nil;
+    id layer = read_ivar_id(tile, offset);
+    if (!layer) return;
+    id sup = msg_id_0(layer, "superlayer");
+    if (!sup) return;
+    *out_layer = objc_retain(layer);
+    *out_super = objc_retain(sup);
+    msg_void_0(layer, "removeFromSuperlayer");
+}
+
+static void reattach_tile_layer(id dock_bar, id layer, id saved_super) {
+    if (!layer) return;
+    if (msg_id_0(layer, "superlayer") != nil) return;
+    id target_super = saved_super;
+    if (!target_super) {
+        id win = msg_id_0(dock_bar, "window");
+        if (win) target_super = msg_id_0(win, "layer");
+    }
+    if (target_super) {
+        msg_void_id(target_super, "addSublayer:", layer);
+    }
+}
+
+static long compute_safe_restore_index(id dock_bar, long preferred_index) {
+    id tiles = msg_id_0(dock_bar, "tiles");
+    unsigned long count = tiles ? msg_ulong_0(tiles, "count") : 0;
+    unsigned long upper = count;
+    id cont = msg_id_0(dock_bar, "continuityTile");
+    if (cont && tiles) {
+        unsigned long idx = msg_ulong_id(tiles, "indexOfObjectIdenticalTo:", cont);
+        if (idx < upper) upper = idx;
+    }
+    id sep = msg_id_0(dock_bar, "separatorTile");
+    if (sep && tiles) {
+        unsigned long idx = msg_ulong_id(tiles, "indexOfObjectIdenticalTo:", sep);
+        if (idx < upper) upper = idx;
+    }
+    long idx = preferred_index;
+    if (idx < 0) idx = 0;
+    if ((unsigned long)idx > upper) idx = (long)upper;
+    return idx;
+}
+
+static bool restore_stashed_entry_locked(id dock_bar, StashedTile *entry) {
+    if (!entry || !entry->in_use || !entry->tile) return false;
+    id tiles = msg_id_0(dock_bar, "tiles");
+    unsigned long existing = tiles ? msg_ulong_id(tiles, "indexOfObjectIdenticalTo:", entry->tile) : (unsigned long)-1;
+    if (existing == (unsigned long)0x7fffffffffffffffULL || existing >= (tiles ? msg_ulong_0(tiles, "count") : 0)) {
+        long insert_idx = compute_safe_restore_index(dock_bar, entry->saved_index);
+        id reason = make_nsstring("DockZeroSlot.restore");
+        msg_void_id_long_id(dock_bar, "insertTile:atIndex:forReason:", entry->tile, insert_idx, reason);
+    }
+    reattach_tile_layer(dock_bar, entry->saved_layer, entry->saved_layer_super);
+    reattach_tile_layer(dock_bar, entry->saved_indicator, entry->saved_indicator_super);
+    reattach_tile_layer(dock_bar, entry->saved_progress, entry->saved_progress_super);
+    msg_void_0(entry->tile, "update");
+    msg_void_bool(dock_bar, "setNeedUpdate:", YES);
+    release_stash_entry(entry);
+    g_restore_ops += 1;
+    return true;
+}
+
+static int append_raw(char **cursor, size_t *remaining, const char *text) {
+    size_t len = strlen(text);
+    if (len >= *remaining) return -2;
+    memcpy(*cursor, text, len);
+    *cursor += len;
+    *remaining -= len;
+    **cursor = '\0';
+    return 0;
+}
+
+static int append_json_string(char **cursor, size_t *remaining, const char *text) {
+    if (append_raw(cursor, remaining, "\"") != 0) return -2;
+    const unsigned char *p = (const unsigned char *)(text ? text : "");
+    while (*p) {
+        unsigned char c = *p++;
+        char esc[7];
+        if (c == '"') { if (append_raw(cursor, remaining, "\\\"") != 0) return -2; }
+        else if (c == '\\') { if (append_raw(cursor, remaining, "\\\\") != 0) return -2; }
+        else if (c == '\b') { if (append_raw(cursor, remaining, "\\b") != 0) return -2; }
+        else if (c == '\f') { if (append_raw(cursor, remaining, "\\f") != 0) return -2; }
+        else if (c == '\n') { if (append_raw(cursor, remaining, "\\n") != 0) return -2; }
+        else if (c == '\r') { if (append_raw(cursor, remaining, "\\r") != 0) return -2; }
+        else if (c == '\t') { if (append_raw(cursor, remaining, "\\t") != 0) return -2; }
+        else if (c < 0x20) {
+            snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
+            if (append_raw(cursor, remaining, esc) != 0) return -2;
+        } else {
+            if (*remaining <= 1) return -2;
+            **cursor = (char)c;
+            *cursor += 1;
+            *remaining -= 1;
+            **cursor = '\0';
+        }
+    }
+    return append_raw(cursor, remaining, "\"");
+}
+
+static int count_stashed(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_STASHED_TILES; ++i) {
+        if (g_stash[i].in_use) n += 1;
+    }
+    return n;
+}
+
+__attribute__((visibility("default")))
+int ew_dzs_probe_v1(const char *challenge, char *out_buf, size_t out_cap) {
+    if (!challenge || !out_buf || out_cap == 0) return -1;
+    void *pool = objc_autoreleasePoolPush();
+    Dl_info info;
+    memset(&info, 0, sizeof(info));
+    if (dladdr((const void *)&ew_dzs_probe_v1, &info) == 0) {
+        objc_autoreleasePoolPop(pool);
+        return -3;
+    }
+    uintptr_t dock_base = 0;
+    id dock_bar = find_live_dock_bar(&dock_base);
+    unsigned long tile_count = 0;
+    float bar_width = 0.0f;
+    float dest_width = 0.0f;
+    if (dock_bar) {
+        id tiles = msg_id_0(dock_bar, "tiles");
+        tile_count = tiles ? msg_ulong_0(tiles, "count") : 0;
+        bar_width = msg_float_0(dock_bar, "barWidth");
+        dest_width = msg_float_0(dock_bar, "destinationBarWidth");
+    }
+    char hdr[384];
+    int n = snprintf(
+        hdr, sizeof(hdr),
+        "{\"protocolVersion\":1,\"modulePid\":%d,\"moduleUid\":%u,\"architecture\":\"arm64e\","
+        "\"dockBarFound\":%s,\"dockImageBase\":\"0x%" PRIxPTR "\",\"dockBarPtr\":\"0x%" PRIxPTR "\","
+        "\"tileCount\":%lu,\"barWidth\":%.2f,\"destinationBarWidth\":%.2f,\"stashedCount\":%d,"
+        "\"dliFbase\":\"0x%" PRIxPTR "\",\"challenge\":",
+        (int)getpid(), (unsigned)getuid(), dock_bar ? "true" : "false",
+        dock_base, (uintptr_t)dock_bar, tile_count, bar_width, dest_width, count_stashed(),
+        (uintptr_t)info.dli_fbase);
+    if (n < 0 || (size_t)n >= sizeof(hdr)) { objc_autoreleasePoolPop(pool); return -2; }
+    char *cur = out_buf;
+    size_t rem = out_cap;
+    out_buf[0] = '\0';
+    int rc = 0;
+    if (append_raw(&cur, &rem, hdr) != 0 ||
+        append_json_string(&cur, &rem, challenge) != 0 ||
+        append_raw(&cur, &rem, ",\"dliFname\":") != 0 ||
+        append_json_string(&cur, &rem, info.dli_fname ? info.dli_fname : "") != 0 ||
+        append_raw(&cur, &rem, "}") != 0) {
+        rc = -2;
+    }
+    objc_autoreleasePoolPop(pool);
+    return rc;
+}
+
+__attribute__((visibility("default")))
+int ew_dzs_status_v1(char *out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) return -1;
+    void *pool = objc_autoreleasePoolPush();
+    uintptr_t dock_base = 0;
+    id dock_bar = find_live_dock_bar(&dock_base);
+    if (!dock_bar) { objc_autoreleasePoolPop(pool); return -5; }
+    __block unsigned long tile_count = 0;
+    __block float bar_width = 0.0f;
+    __block float dest_width = 0.0f;
+    __block int stashed_n = 0;
+    int wait_rc = run_on_dock_animation_thread(dock_bar, ^{
+        id tiles = msg_id_0(dock_bar, "tiles");
+        tile_count = tiles ? msg_ulong_0(tiles, "count") : 0;
+        bar_width = msg_float_0(dock_bar, "barWidth");
+        dest_width = msg_float_0(dock_bar, "destinationBarWidth");
+        stashed_n = count_stashed();
+    });
+    if (wait_rc != 0) { objc_autoreleasePoolPop(pool); return wait_rc; }
+    char *cur = out_buf;
+    size_t rem = out_cap;
+    out_buf[0] = '\0';
+    char hdr[256];
+    snprintf(hdr, sizeof(hdr),
+             "{\"protocolVersion\":1,\"tileCount\":%lu,\"barWidth\":%.2f,\"destinationBarWidth\":%.2f,"
+             "\"stashedCount\":%d,\"hideOps\":%d,\"restoreOps\":%d,\"dropOps\":%d,\"stashedBundles\":[",
+             tile_count, bar_width, dest_width, stashed_n, g_hide_ops, g_restore_ops, g_drop_ops);
+    int rc = append_raw(&cur, &rem, hdr);
+    bool first = true;
+    for (int i = 0; i < MAX_STASHED_TILES && rc == 0; ++i) {
+        if (!g_stash[i].in_use) continue;
+        if (!first) rc = append_raw(&cur, &rem, ",");
+        first = false;
+        if (rc == 0) rc = append_json_string(&cur, &rem, g_stash[i].bundle_id);
+    }
+    if (rc == 0) rc = append_raw(&cur, &rem, "]}");
+    objc_autoreleasePoolPop(pool);
+    return rc;
+}
+
+__attribute__((visibility("default")))
+int ew_dzs_apply_decision_v1(const char *bundle_id, const char *decision, const char *target_filter,
+                             char *out_buf, size_t out_cap) {
+    if (!bundle_id || !decision || !out_buf || out_cap == 0) return -1;
+    void *pool = objc_autoreleasePoolPush();
+    id dock_bar = find_live_dock_bar(NULL);
+    if (!dock_bar) { objc_autoreleasePoolPop(pool); return -5; }
+
+    if (target_filter && target_filter[0] != '\0' && strcmp(bundle_id, target_filter) != 0) {
+        snprintf(out_buf, out_cap, "{\"protocolVersion\":1,\"action\":\"skipped_out_of_scope\",\"changed\":false}");
+        objc_autoreleasePoolPop(pool);
+        return 0;
+    }
+
+    const bool want_hide = (strcmp(decision, "hide") == 0);
+    const ptrdiff_t layer_off = get_tile_ivar_offset("_layer");
+    const ptrdiff_t ind_off = get_tile_ivar_offset("_indicatorLayer");
+    const ptrdiff_t prog_off = get_tile_ivar_offset("_progressLayer");
+
+    __block const char *action = "noop";
+    __block bool changed = false;
+    __block int affected = 0;
+    __block bool skipped_pinned = false;
+    __block unsigned long tiles_before = 0;
+    __block unsigned long tiles_after = 0;
+    __block float width_before = 0.0f;
+    __block float width_after = 0.0f;
+
+    int wait_rc = run_on_dock_animation_thread(dock_bar, ^{
+        id tiles = msg_id_0(dock_bar, "tiles");
+        tiles_before = tiles ? msg_ulong_0(tiles, "count") : 0;
+        width_before = msg_float_0(dock_bar, "barWidth");
+
+        if (want_hide) {
+            // Hide all eligible unpinned running tiles matching bundle_id.
+            for (unsigned long i = tiles_before; i > 0; --i) {
+                id tile = msg_id_ulong(tiles, "objectAtIndex:", i - 1);
+                const char *tbid = nsstring_utf8(msg_id_0(tile, "bundleIdentifier"));
+                if (!tbid || strcmp(tbid, bundle_id) != 0) continue;
+                bool is_pinned = false;
+                if (!is_unpinned_running_tile(tile, &is_pinned)) {
+                    if (is_pinned) skipped_pinned = true;
+                    continue;
+                }
+                // Find free stash slot.
+                int slot = -1;
+                for (int s = 0; s < MAX_STASHED_TILES; ++s) {
+                    if (!g_stash[s].in_use) { slot = s; break; }
+                }
+                if (slot < 0) { action = "stash_full"; break; }
+                StashedTile *st = &g_stash[slot];
+                memset(st, 0, sizeof(*st));
+                st->in_use = true;
+                st->tile = objc_retain(tile);
+                snprintf(st->bundle_id, sizeof(st->bundle_id), "%s", bundle_id);
+                st->saved_index = (long)(i - 1);
+                detach_tile_layer(tile, layer_off, &st->saved_layer, &st->saved_layer_super);
+                detach_tile_layer(tile, ind_off, &st->saved_indicator, &st->saved_indicator_super);
+                detach_tile_layer(tile, prog_off, &st->saved_progress, &st->saved_progress_super);
+                id reason = make_nsstring("DockZeroSlot.hide");
+                msg_void_id_id(dock_bar, "removeTilesIdenticalTo:forReason:", tile, reason);
+                msg_void_bool(dock_bar, "setNeedUpdate:", YES);
+                g_hide_ops += 1;
+                affected += 1;
+                changed = true;
+                action = "hidden";
+            }
+            if (!changed) {
+                if (skipped_pinned) {
+                    action = "skipped_pinned";
+                } else {
+                    for (int s = 0; s < MAX_STASHED_TILES; ++s) {
+                        if (g_stash[s].in_use && strcmp(g_stash[s].bundle_id, bundle_id) == 0) {
+                            action = "already_hidden";
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            // show or unknown -> fail-safe restore any stashed tiles for bundle_id.
+            for (int s = 0; s < MAX_STASHED_TILES; ++s) {
+                if (g_stash[s].in_use && strcmp(g_stash[s].bundle_id, bundle_id) == 0) {
+                    if (restore_stashed_entry_locked(dock_bar, &g_stash[s])) {
+                        affected += 1;
+                        changed = true;
+                        action = "restored";
+                    }
+                }
+            }
+            if (!changed) {
+                action = (strcmp(decision, "show") == 0) ? "already_visible" : "fail_safe_no_hide";
+            }
+        }
+
+        id post_tiles = msg_id_0(dock_bar, "tiles");
+        tiles_after = post_tiles ? msg_ulong_0(post_tiles, "count") : 0;
+        width_after = msg_float_0(dock_bar, "barWidth");
+    });
+    if (wait_rc != 0) { objc_autoreleasePoolPop(pool); return wait_rc; }
+
+    // Trigger one follow-up wakeup so layout frame settles promptly.
+    id anim = msg_id_0(dock_bar, "animationThread");
+    if (anim) msg_void_0(anim, "wakeup");
+
+    char *cur = out_buf;
+    size_t rem = out_cap;
+    out_buf[0] = '\0';
+    char buf[384];
+    snprintf(buf, sizeof(buf),
+             "{\"protocolVersion\":1,\"action\":\"%s\",\"changed\":%s,\"affected\":%d,"
+             "\"skippedPinned\":%s,\"tilesBefore\":%lu,\"tilesAfter\":%lu,"
+             "\"barWidthBefore\":%.2f,\"barWidthAfter\":%.2f,\"stashedCount\":%d,\"bundleId\":",
+             action, changed ? "true" : "false", affected, skipped_pinned ? "true" : "false",
+             tiles_before, tiles_after, width_before, width_after, count_stashed());
+    int rc = 0;
+    if (append_raw(&cur, &rem, buf) != 0 ||
+        append_json_string(&cur, &rem, bundle_id) != 0 ||
+        append_raw(&cur, &rem, ",\"decision\":") != 0 ||
+        append_json_string(&cur, &rem, decision) != 0 ||
+        append_raw(&cur, &rem, "}") != 0) {
+        rc = -2;
+    }
+    objc_autoreleasePoolPop(pool);
+    return rc;
+}
+
+__attribute__((visibility("default")))
+int ew_dzs_drop_dead_v1(const char *bundle_id, char *out_buf, size_t out_cap) {
+    if (!bundle_id || !out_buf || out_cap == 0) return -1;
+    void *pool = objc_autoreleasePoolPush();
+    id dock_bar = find_live_dock_bar(NULL);
+    if (!dock_bar) { objc_autoreleasePoolPop(pool); return -5; }
+    __block int dropped = 0;
+    int wait_rc = run_on_dock_animation_thread(dock_bar, ^{
+        for (int s = 0; s < MAX_STASHED_TILES; ++s) {
+            if (g_stash[s].in_use && strcmp(g_stash[s].bundle_id, bundle_id) == 0) {
+                release_stash_entry(&g_stash[s]);
+                g_drop_ops += 1;
+                dropped += 1;
+            }
+        }
+    });
+    if (wait_rc != 0) { objc_autoreleasePoolPop(pool); return wait_rc; }
+    snprintf(out_buf, out_cap,
+             "{\"protocolVersion\":1,\"dropped\":%d,\"stashedCount\":%d}",
+             dropped, count_stashed());
+    objc_autoreleasePoolPop(pool);
+    return 0;
+}
+
+__attribute__((visibility("default")))
+int ew_dzs_uninstall_v1(char *out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) return -1;
+    void *pool = objc_autoreleasePoolPush();
+    id dock_bar = find_live_dock_bar(NULL);
+    if (!dock_bar) { objc_autoreleasePoolPop(pool); return -5; }
+    __block int restored = 0;
+    __block unsigned long tiles_after = 0;
+    int wait_rc = run_on_dock_animation_thread(dock_bar, ^{
+        for (int s = 0; s < MAX_STASHED_TILES; ++s) {
+            if (g_stash[s].in_use) {
+                if (restore_stashed_entry_locked(dock_bar, &g_stash[s])) {
+                    restored += 1;
+                }
+            }
+        }
+        if (restored > 0) {
+            msg_void_bool(dock_bar, "setNeedUpdate:", YES);
+        }
+        id tiles = msg_id_0(dock_bar, "tiles");
+        tiles_after = tiles ? msg_ulong_0(tiles, "count") : 0;
+    });
+    if (wait_rc != 0) { objc_autoreleasePoolPop(pool); return wait_rc; }
+    // Run one barrier pass after wakeup so no queued block remains referencing this dylib before dlclose.
+    int barrier_rc = run_on_dock_animation_thread(dock_bar, ^{
+        if (restored > 0) {
+            msg_void_0(dock_bar, "forceFloorLayout");
+        }
+    });
+    // Allow DockAnimationThread to exit the barrier block and release DOCKBlockEvent before dlclose.
+    usleep(50000);
+    snprintf(out_buf, out_cap,
+             "{\"protocolVersion\":1,\"restoredCount\":%d,\"stashedRemaining\":%d,"
+             "\"tileCountAfter\":%lu,\"barrierOk\":%s,\"hideOps\":%d,\"restoreOps\":%d,\"dropOps\":%d}",
+             restored, count_stashed(), tiles_after, barrier_rc == 0 ? "true" : "false",
+             g_hide_ops, g_restore_ops, g_drop_ops);
+    objc_autoreleasePoolPop(pool);
+    return barrier_rc;
+}
