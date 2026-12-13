@@ -166,7 +166,7 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         "dock-zero-slot-build-and-codesign",
         [
             "/bin/sh", "-c",
-            "make dock-zero-slot && /usr/bin/file build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib && /usr/bin/codesign --verify --strict --verbose=2 build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib && /usr/bin/codesign --verify --strict --verbose=2 build/dock-zero-slot/mc-controls",
+            "make dock-zero-slot && /usr/bin/file build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib && /usr/bin/codesign --verify --strict --verbose=2 build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib && /usr/bin/codesign --verify --strict --verbose=2 build/dock-zero-slot/mc-controls && ! /usr/bin/otool -l build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib | /usr/bin/grep -qE '__objc_(classlist|catlist|protolist|nlclslist)'",
         ],
         cwd=managed_dir, timeout=90,
     )
@@ -210,7 +210,7 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         cwd=managed_dir, timeout=90,
     ))
     steps.append(run_step(
-        "dock-zero-slot-10-boundary-tests",
+        "dock-zero-slot-14-boundary-tests",
         [venv_python, "-m", "unittest", "discover", "-s", "Verification/DockZeroSlot", "-p", "test_dock_zero_slot.py", "-v"],
         cwd=managed_dir, timeout=90,
     ))
@@ -466,6 +466,35 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
                 if complex_step["json"].get("completed") is not True:
                     complex_step["passed"] = False
             steps.append(complex_step)
+            edge_out = managed_dir / "build/zero-slot-fixture/edge-alignment-evidence.json"
+            edge_step = run_step(
+                "live-verify-edge-alignment",
+                [system_python, "Verification/ZeroSlotFixture/verify_edge_alignment.py", "--out", str(edge_out)],
+                cwd=managed_dir, timeout=120,
+            )
+            if edge_out.is_file():
+                try:
+                    eev = json.loads(edge_out.read_text(encoding="utf-8"))
+                    socks = eev.get("socketsAfterCleanup") or {}
+                    clean_socks = not any(socks.values())
+                    edge_step["summary"] = {"ok": eev.get("ok"), "socketsClean": clean_socks, "scenarios": sorted((eev.get("scenarios") or {}).keys()), "evidenceFile": str(edge_out)}
+                    if eev.get("ok") is not True or not clean_socks:
+                        edge_step["passed"] = False
+                except Exception as exc:
+                    edge_step["passed"] = False
+                    edge_step["error"] = f"edge alignment parse error: {exc}"
+            steps.append(edge_step)
+            edges_timeout = max(timeout_sec, 120.0)
+            everyday_step = run_step(
+                "live-dock-everyday-edges",
+                [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-everyday-edges", "--policy-mode", "all-non-pinned", "--hide-debounce-ms", "250", "--timeout", str(edges_timeout), "--output-dir", str(ev_out)],
+                cwd=managed_dir, env=runtime_env, timeout=edges_timeout + 90, parse_json=True,
+            )
+            if everyday_step.get("json"):
+                everyday_step["summary"] = _extract_probe_summary(everyday_step["json"])
+                if everyday_step["json"].get("completed") is not True:
+                    everyday_step["passed"] = False
+            steps.append(everyday_step)
     post_step = run_step("live-preflight-after", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
     steps.append(post_step)
     boot_after_step = run_step("live-bootargs-after", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)
@@ -840,9 +869,223 @@ def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_op
     return steps, invariants
 
 
+EWCTL_VERIFY_LABEL = "com.extensionworkbench.dock-watch-ewctl-verify"
+
+
+def run_live_soak_suite(managed_dir, venv_python, system_python, owner_opt_in, soak_seconds=60.0):
+    steps = []
+    invariants = {}
+    if not owner_opt_in:
+        steps.append({"name": "live-soak-owner-opt-in-guard", "passed": False, "exitCode": 2, "error": "--mode live-soak requires explicit --owner-opt-in"})
+        return steps, invariants
+    build_steps = _ensure_live_binaries(managed_dir)
+    steps.extend(build_steps)
+    if not all(s["passed"] for s in build_steps):
+        return steps, invariants
+    ips_before = list_all_ips()
+    caches_before = list_frida_tmp_caches()
+    pre_step = run_step("soak-preflight-before", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
+    steps.append(pre_step)
+    boot_before_step = run_step("soak-bootargs-before", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)
+    steps.append(boot_before_step)
+    if not pre_step["passed"] or not boot_before_step["passed"]:
+        return steps, invariants
+    before_pf = pre_step["json"]
+    dock_pid_before = before_pf["host"]["pid"]
+    boot_before = boot_before_step["stdoutTail"].strip()
+    runtime_env = {**os.environ, "PYTHONPATH": str(managed_dir / "Runtime"), "EW_VENV_PYTHON": str(venv_python)}
+    dzs_js = managed_dir / "Verification/DockZeroSlot/DockZeroSlotProbe.js"
+    dzs_dylib = managed_dir / "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib"
+    ev_out = managed_dir / "build/framework-live-evidence"
+    ev_out.mkdir(parents=True, exist_ok=True)
+    soak_metrics = {}
+    ewctl_metrics = {}
+
+    with tempfile.TemporaryDirectory(prefix="ew-soak-store-") as tmp_dir:
+        store_path = Path(tmp_dir) / "admission.json"
+        deny_step = run_step(
+            "soak-default-deny",
+            [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-soak", "--soak-seconds", str(soak_seconds)],
+            cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True,
+        )
+        dj = deny_step.get("json") or {}
+        deny_step["passed"] = deny_step["exitCode"] == 1 and dj.get("admitted") is False and (dj.get("worker") or {}).get("attachAttempts") == 0
+        steps.append(deny_step)
+        setup_ok = True
+        for label, cmd in (
+            ("soak-env-enable", [venv_python, "-m", "ew_framework", "env-enable", "--store", str(store_path), "--note", "mac_regression --mode live-soak --owner-opt-in"]),
+            ("soak-approve-probe", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot"]),
+            ("soak-approve-dylib", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-dylib", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_dylib), "--kind", "dock_zero_slot"]),
+        ):
+            st = run_step(label, cmd, cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True)
+            steps.append(st)
+            if not st["passed"]:
+                setup_ok = False
+                break
+        if setup_ok:
+            soak_timeout = max(float(soak_seconds) + 60.0, 120.0)
+            soak_step = run_step(
+                "soak-verify-60s",
+                [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-soak", "--policy-mode", "all-non-pinned", "--hide-debounce-ms", "250", "--soak-seconds", str(soak_seconds), "--timeout", str(soak_timeout), "--output-dir", str(ev_out)],
+                cwd=managed_dir, env=runtime_env, timeout=soak_timeout + 90, parse_json=True,
+            )
+            if soak_step.get("json"):
+                soak_step["summary"] = _extract_probe_summary(soak_step["json"])
+                soak_metrics = soak_step["json"].get("summaryMetrics") or {}
+                if soak_step["json"].get("completed") is not True:
+                    soak_step["passed"] = False
+            steps.append(soak_step)
+
+    plist_path = Path.home() / "Library/LaunchAgents" / f"{EWCTL_VERIFY_LABEL}.plist"
+    ewctl_sh = managed_dir / "Scripts/ewctl"
+    with tempfile.TemporaryDirectory(prefix="ew-ewctl-verify-") as ew_tmp:
+        ew_root = Path(ew_tmp)
+        state_dir = ew_root / "state"
+        log_dir = ew_root / "logs"
+        store_path = state_dir / "admission.json"
+        policy_path = state_dir / "zero_slot_policy.json"
+        ewctl_base = [
+            "bash", str(ewctl_sh),
+            "--label", EWCTL_VERIFY_LABEL,
+            "--python", str(venv_python),
+            "--state-dir", str(state_dir),
+            "--log-dir", str(log_dir),
+            "--store", str(store_path),
+            "--policy-file", str(policy_path),
+        ]
+        try:
+            subprocess.run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}/{EWCTL_VERIFY_LABEL}"], capture_output=True, text=True, timeout=10)
+            if plist_path.exists():
+                plist_path.unlink()
+
+            doc_pre = run_step("ewctl-doctor-pre", [*ewctl_base, "doctor", "--json"], cwd=managed_dir, env=runtime_env, timeout=30, parse_json=True)
+            dpj = doc_pre.get("json") or {}
+            doc_pre["passed"] = bool(dpj.get("environmentReady") is True and dpj.get("missing") == ["admission"] and doc_pre["exitCode"] == 1)
+            doc_pre["summary"] = {"environmentReady": dpj.get("environmentReady"), "ready": dpj.get("ready"), "missing": dpj.get("missing")}
+            steps.append(doc_pre)
+
+            inst = run_step("ewctl-install", [*ewctl_base, "install", "--skip-build", "--json"], cwd=managed_dir, env=runtime_env, timeout=30, parse_json=True)
+            ij = inst.get("json") or {}
+            inst["passed"] = bool(
+                inst["exitCode"] == 0 and ij.get("installed") is True and ij.get("injected") is False
+                and ij.get("gate1Enabled") is False and (ij.get("policy") or {}).get("hide_debounce_ms") == 250
+                and ij.get("protectedDefaultsCount") == 11 and plist_path.is_file()
+            )
+            inst["summary"] = {"installed": ij.get("installed"), "injected": ij.get("injected"), "hideDebounceMs": (ij.get("policy") or {}).get("hide_debounce_ms"), "plutilExit": (ij.get("launchAgent") or {}).get("plutilLintExitCode")}
+            steps.append(inst)
+
+            en = run_step("ewctl-enable", [*ewctl_base, "enable", "--note", "mac_regression live-soak ewctl drill", "--wait-ready", "10", "--json"], cwd=managed_dir, env=runtime_env, timeout=45, parse_json=True)
+            ej = en.get("json") or {}
+            en["passed"] = bool(en["exitCode"] == 0 and ej.get("enabled") is True and (ej.get("gate1") or {}).get("env_opt_in") is True and len(str(ej.get("probeSha256") or "")) == 64 and len(str(ej.get("dylibSha256") or "")) == 64)
+            en["summary"] = {"enabled": ej.get("enabled"), "probeSha256": (ej.get("probeSha256") or "")[:16], "dylibSha256": (ej.get("dylibSha256") or "")[:16], "serviceStarted": (ej.get("service") or {}).get("started")}
+            steps.append(en)
+
+            st_json = None
+            st_step = None
+            deadline = time.monotonic() + 12.0
+            while time.monotonic() < deadline:
+                st_step = run_step("ewctl-status", [*ewctl_base, "status", "--json"], cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True)
+                st_json = st_step.get("json") or {}
+                dm = st_json.get("daemon") or {}
+                lc = st_json.get("launchctl") or {}
+                if lc.get("loaded") is True and dm.get("loaded") is True and dm.get("watchedDockPid") == dock_pid_before:
+                    break
+                time.sleep(0.3)
+            dm = (st_json or {}).get("daemon") or {}
+            lc = (st_json or {}).get("launchctl") or {}
+            adm = (st_json or {}).get("admission") or {}
+            st_step["passed"] = bool(
+                st_step["exitCode"] == 0 and lc.get("loaded") is True and dm.get("loaded") is True
+                and dm.get("watchedDockPid") == dock_pid_before and dm.get("hideDebounceMs") == 250
+                and isinstance(dm.get("daemonRssKb"), int) and dm["daemonRssKb"] > 0
+                and adm.get("env_opt_in") is True and adm.get("probeAllowed") is True and adm.get("dylibAllowed") is True
+            )
+            st_step["summary"] = {"loaded": lc.get("loaded"), "daemonPid": lc.get("pid"), "watchedDockPid": dm.get("watchedDockPid"), "daemonLoaded": dm.get("loaded"), "hideDebounceMs": dm.get("hideDebounceMs"), "observerRestartCount": dm.get("observerRestartCount"), "daemonRssKb": dm.get("daemonRssKb")}
+            steps.append(st_step)
+
+            doc_post = run_step("ewctl-doctor-post-enable", [*ewctl_base, "doctor", "--json"], cwd=managed_dir, env=runtime_env, timeout=30, parse_json=True)
+            d2j = doc_post.get("json") or {}
+            doc_post["passed"] = bool(doc_post["exitCode"] == 0 and d2j.get("ready") is True and d2j.get("environmentReady") is True)
+            doc_post["summary"] = {"ready": d2j.get("ready"), "environmentReady": d2j.get("environmentReady"), "missing": d2j.get("missing")}
+            steps.append(doc_post)
+
+            p_show = run_step("ewctl-policy-show", [*ewctl_base, "policy", "--json"], cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True)
+            p_set = run_step("ewctl-policy-set", [*ewctl_base, "policy", "set", "--add-exclude", "com.example.KeepVisible", "--hide-debounce-ms", "300", "--json"], cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True)
+            p_rst = run_step("ewctl-policy-restore", [*ewctl_base, "policy", "set", "--remove-exclude", "com.example.KeepVisible", "--hide-debounce-ms", "250", "--json"], cwd=managed_dir, env=runtime_env, timeout=15, parse_json=True)
+            psj, ptj, prj = p_show.get("json") or {}, p_set.get("json") or {}, p_rst.get("json") or {}
+            p_show["passed"] = bool(p_show["exitCode"] == 0 and psj.get("hide_debounce_ms") == 250)
+            p_set["passed"] = bool(p_set["exitCode"] == 0 and ptj.get("hide_debounce_ms") == 300 and "com.example.KeepVisible" in (ptj.get("exclude_bundles") or []))
+            p_rst["passed"] = bool(p_rst["exitCode"] == 0 and prj.get("hide_debounce_ms") == 250 and "com.example.KeepVisible" not in (prj.get("exclude_bundles") or []))
+            p_show["summary"] = {"mode": psj.get("mode"), "hideDebounceMs": psj.get("hide_debounce_ms")}
+            p_set["summary"] = {"hideDebounceMs": ptj.get("hide_debounce_ms"), "excludes": ptj.get("exclude_bundles")}
+            p_rst["summary"] = {"hideDebounceMs": prj.get("hide_debounce_ms"), "excludes": prj.get("exclude_bundles")}
+            steps.extend([p_show, p_set, p_rst])
+
+            dis = run_step("ewctl-disable", [*ewctl_base, "disable", "--wait-stop", "10", "--json"], cwd=managed_dir, env=runtime_env, timeout=30, parse_json=True)
+            dj_dis = dis.get("json") or {}
+            dis["passed"] = bool(dis["exitCode"] == 0 and dj_dis.get("disabled") is True and dj_dis.get("envOptInAfter") is False and dj_dis.get("plistPreserved") is True and not (dj_dis.get("stop") or {}).get("fridaCacheLeftovers"))
+            dis["summary"] = {"disabled": dj_dis.get("disabled"), "plistPreserved": dj_dis.get("plistPreserved"), "fridaCacheLeftovers": (dj_dis.get("stop") or {}).get("fridaCacheLeftovers")}
+            steps.append(dis)
+
+            rb = run_step("ewctl-rollback", [*ewctl_base, "rollback", "--wait-stop", "10", "--json"], cwd=managed_dir, env=runtime_env, timeout=30, parse_json=True)
+            rbj = rb.get("json") or {}
+            rb["passed"] = bool(
+                rb["exitCode"] == 0 and rbj.get("rolledBack") is True and rbj.get("plistRemoved") is True
+                and rbj.get("dockPid") == dock_pid_before and (rbj.get("dockHealth") or {}).get("responsive") is True
+                and not rbj.get("fridaCacheLeftovers") and not plist_path.exists()
+            )
+            rb["summary"] = {"rolledBack": rbj.get("rolledBack"), "plistRemoved": rbj.get("plistRemoved"), "dockPid": rbj.get("dockPid"), "dockResponsive": (rbj.get("dockHealth") or {}).get("responsive")}
+            steps.append(rb)
+
+            un = run_step("ewctl-uninstall-purge", [*ewctl_base, "uninstall", "--purge-state", "--wait-stop", "10", "--json"], cwd=managed_dir, env=runtime_env, timeout=30, parse_json=True)
+            unj = un.get("json") or {}
+            lc_after = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/{EWCTL_VERIFY_LABEL}"], capture_output=True, text=True, timeout=10)
+            un["passed"] = bool(
+                un["exitCode"] == 0 and unj.get("uninstalled") is True and unj.get("plistRemoved") is True
+                and not plist_path.exists() and lc_after.returncode != 0 and len(unj.get("purgedRuntimeFiles") or []) >= 1
+            )
+            un["summary"] = {"uninstalled": unj.get("uninstalled"), "plistRemoved": unj.get("plistRemoved"), "purgedCount": len(unj.get("purgedRuntimeFiles") or []), "launchctlUnloaded": lc_after.returncode != 0}
+            steps.append(un)
+
+            ewctl_metrics = {
+                "label": EWCTL_VERIFY_LABEL,
+                "doctorPreReady": dpj.get("ready"),
+                "doctorPreEnvReady": dpj.get("environmentReady"),
+                "doctorPostEnableReady": d2j.get("ready"),
+                "statusWatchedDockPid": dm.get("watchedDockPid"),
+                "statusDaemonRssKb": dm.get("daemonRssKb"),
+                "statusHideDebounceMs": dm.get("hideDebounceMs"),
+                "statusObserverRestartCount": dm.get("observerRestartCount"),
+                "policyUpdatedDebounceMs": ptj.get("hide_debounce_ms"),
+                "rollbackDockResponsive": (rbj.get("dockHealth") or {}).get("responsive"),
+                "uninstallPurgedCount": len(unj.get("purgedRuntimeFiles") or []),
+                "plistLeftover": plist_path.exists(),
+                "launchctlUnloaded": lc_after.returncode != 0,
+            }
+        finally:
+            subprocess.run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}/{EWCTL_VERIFY_LABEL}"], capture_output=True, text=True, timeout=10)
+            if plist_path.exists():
+                try:
+                    plist_path.unlink()
+                except OSError:
+                    pass
+
+    post_step = run_step("soak-preflight-after", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
+    steps.append(post_step)
+    boot_after_step = run_step("soak-bootargs-after", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)
+    steps.append(boot_after_step)
+    ips_after = list_all_ips()
+    caches_after = list_frida_tmp_caches()
+    if post_step["passed"] and boot_after_step["passed"]:
+        invariants = _build_post_invariants(before_pf, post_step["json"], boot_before, boot_after_step["stdoutTail"].strip(), caches_before, caches_after, ips_before, ips_after, expect_same_dock=True)
+        invariants["soakMetrics"] = soak_metrics
+        invariants["ewctlDrillMetrics"] = ewctl_metrics
+    return steps, invariants
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("sync", "offline", "fixture-daemon", "live", "live-desktop-spaces", "live-launchagent"), default="offline")
+    parser.add_argument("--mode", choices=("sync", "offline", "fixture-daemon", "live", "live-desktop-spaces", "live-launchagent", "live-soak"), default="offline")
     parser.add_argument("--sync-source", default=DEFAULT_SYNC_SOURCE)
     parser.add_argument("--managed-dir", type=Path, default=DEFAULT_MANAGED_DIR)
     parser.add_argument("--skip-sync", action="store_true")
@@ -850,6 +1093,7 @@ def main(argv=None):
     parser.add_argument("--venv", type=Path, default=DEFAULT_VENV)
     parser.add_argument("--owner-opt-in", action="store_true", help="Explicitly enable live Dock probes in live modes")
     parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--soak-seconds", type=float, default=60.0)
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
     managed_dir = args.managed_dir.resolve()
@@ -896,6 +1140,12 @@ def main(argv=None):
         report["steps"].extend(la_steps)
         report["invariants"].update(la_inv)
         report["passed"] = all(s["passed"] for s in report["steps"]) and bool(la_inv.get("allInvariantsPassed"))
+        return _finish(report, args.report)
+    if args.mode == "live-soak":
+        sk_steps, sk_inv = run_live_soak_suite(managed_dir, venv_python, system_python, args.owner_opt_in, soak_seconds=args.soak_seconds)
+        report["steps"].extend(sk_steps)
+        report["invariants"].update(sk_inv)
+        report["passed"] = all(s["passed"] for s in report["steps"]) and bool(sk_inv.get("allInvariantsPassed"))
         return _finish(report, args.report)
     caches_before_offline = list_frida_tmp_caches()
     offline_steps = run_offline_suite(managed_dir, venv_python, system_python)

@@ -428,8 +428,8 @@ class FrameworkEngine:
         return evidence["worker"], supervision
 
     def execute(self, spec, timeout=25.0, output_dir=None):
-        if not (0 < timeout <= 180):
-            raise ValueError("timeout must be between 0 (exclusive) and 180 seconds")
+        if not (0 < timeout <= 720):
+            raise ValueError("timeout must be between 0 (exclusive) and 720 seconds")
         adapter = resolve_probe_adapter(spec.kind)
         fc = _load_frida_cache_module(self.repo_root) if self._cache_cm_factory is None else None
         challenge = secrets.token_hex(32)
@@ -501,7 +501,7 @@ class FrameworkEngine:
                 dzs_rc, dzs_ev = self._execute_zero_slot(spec, primary_decision.actual_sha256, dylib_decision.actual_sha256, timeout, directory)
                 evidence["dockZeroSlotExitCode"] = dzs_rc
                 if isinstance(dzs_ev, dict):
-                    for field in ("mode", "policy", "worker", "states", "summaryMetrics", "finalSpaceTopology", "sameDockProcessThroughout", "securityPolicyUnchanged", "bootargsUnchanged", "cache", "recovery", "newIpsReports", "before", "after", "healthBefore", "healthAfter", "taskPortQuery", "supervision", "failure"):
+                    for field in ("mode", "policy", "worker", "states", "summaryMetrics", "controllerStats", "soak", "texteditQuit", "finalSpaceTopology", "sameDockProcessThroughout", "securityPolicyUnchanged", "bootargsUnchanged", "cache", "recovery", "newIpsReports", "before", "after", "healthBefore", "healthAfter", "taskPortQuery", "supervision", "failure"):
                         if field in dzs_ev:
                             evidence[field] = dzs_ev[field]
                     if "evidenceFile" in dzs_ev:
@@ -640,8 +640,14 @@ class FrameworkEngine:
         tile_inspector = opts.get("tile_inspector") or (self.repo_root / "build" / "zero-slot-fixture" / "DockTileInspector")
         mc_controls = opts.get("mc_controls") or (self.repo_root / "build" / "dock-zero-slot" / "mc-controls")
         raw_pmode = opts.get("policy_mode")
-        pmode = "all-non-pinned" if raw_pmode in ("all_non_pinned", "all-non-pinned") else ("scoped" if raw_pmode == "scoped" else ("all-non-pinned" if dzs_mode in ("verify-complex-nondisruptive", "verify-spaces-fullscreen") else None))
+        all_non_pinned_modes = ("verify-complex-nondisruptive", "verify-spaces-fullscreen", "verify-everyday-edges", "verify-soak")
+        pmode = "all-non-pinned" if raw_pmode in ("all_non_pinned", "all-non-pinned") else ("scoped" if raw_pmode == "scoped" else ("all-non-pinned" if dzs_mode in all_non_pinned_modes else None))
         out_dir = directory if directory is not None else (self.repo_root / "build" / "dock-zero-slot")
+        soak_seconds = opts.get("soak_seconds")
+        eff_timeout = float(timeout)
+        if dzs_mode == "verify-soak":
+            soak_val = float(soak_seconds) if soak_seconds is not None else 60.0
+            eff_timeout = max(eff_timeout, soak_val + 45.0)
         cmd = [
             sys.executable, str(script),
             "--owner-opt-in",
@@ -654,12 +660,16 @@ class FrameworkEngine:
             "--fixture-ctl", str(fixture_ctl),
             "--tile-inspector", str(tile_inspector),
             "--mc-controls", str(mc_controls),
-            "--timeout", str(timeout),
+            "--timeout", str(eff_timeout),
             "--output-dir", str(out_dir),
         ]
         if pmode is not None:
             cmd.extend(["--policy-mode", pmode])
-        proc = subprocess.run(cmd, cwd=str(self.repo_root), capture_output=True, text=True, timeout=max(timeout + 60.0, 120.0))
+        if opts.get("hide_debounce_ms") is not None:
+            cmd.extend(["--hide-debounce-ms", str(opts["hide_debounce_ms"])])
+        if soak_seconds is not None:
+            cmd.extend(["--soak-seconds", str(soak_seconds)])
+        proc = subprocess.run(cmd, cwd=str(self.repo_root), capture_output=True, text=True, timeout=max(eff_timeout + 60.0, 120.0))
         payload = json.loads(proc.stdout) if proc.stdout.strip() else {"completed": False, "failure": {"stage": "dock-zero-slot-delegated", "message": proc.stderr.strip()}}
         return proc.returncode, payload
 

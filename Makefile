@@ -5,7 +5,7 @@ FRIDA_PYTHON ?= $(FRIDA_VENV)/bin/python
 SYNC_SOURCE ?= $(EW_SYNC_SOURCE)
 MANAGED_DIR ?= $(or $(EW_MANAGED_DIR),$(HOME)/Developer/ExtensionWorkbench-managed)
 
-.PHONY: all catalog check-catalog dock-observer check-dock-observer sdk-example check-sdk zero-slot-fixture dock-zero-slot check-dock-zero-slot check-zero-slot-alignment check-multi-window-alignment check-runtime check-daemon check-policy-and-service check-ewctl check-oss-hygiene check-daemon-fixture-live check-frida-offline check-offline ewctl-doctor ewctl-install ewctl-enable ewctl-disable ewctl-status ewctl-rollback ewctl-uninstall mac-sync mac-regression-offline mac-regression-fixture-daemon mac-regression-live mac-regression-live-spaces mac-regression-live-launchagent
+.PHONY: all catalog check-catalog dock-observer check-dock-observer sdk-example check-sdk zero-slot-fixture dock-zero-slot check-dock-zero-slot check-zero-slot-alignment check-multi-window-alignment check-edge-alignment check-runtime check-daemon check-policy-and-service check-ewctl check-oss-hygiene check-daemon-fixture-live check-frida-offline check-offline ewctl-doctor ewctl-install ewctl-enable ewctl-disable ewctl-status ewctl-rollback ewctl-uninstall mac-sync mac-regression-offline mac-regression-fixture-daemon mac-regression-live mac-regression-live-spaces mac-regression-live-launchagent mac-regression-live-soak
 all: catalog native preflight dock-observer sdk-example zero-slot-fixture dock-zero-slot
 
 catalog: build/mf-catalog
@@ -59,6 +59,9 @@ check-ewctl:
 check-oss-hygiene:
 	python3 -m unittest discover -s Tests -p test_oss_hygiene.py -v
 
+check-edge-alignment:
+	python3 Verification/ZeroSlotFixture/verify_edge_alignment.py
+
 ewctl-doctor:
 	./Scripts/ewctl doctor
 
@@ -107,6 +110,9 @@ mac-regression-live-spaces:
 
 mac-regression-live-launchagent:
 	python3 Scripts/mac_regression.py --mode live-launchagent --owner-opt-in --sync-source $(SYNC_SOURCE) --managed-dir $(MANAGED_DIR) --venv $(FRIDA_VENV)
+
+mac-regression-live-soak:
+	python3 Scripts/mac_regression.py --mode live-soak --owner-opt-in --sync-source $(SYNC_SOURCE) --managed-dir $(MANAGED_DIR) --venv $(FRIDA_VENV)
 
 include Native/build.mk
 include Sources/Preflight/build.mk

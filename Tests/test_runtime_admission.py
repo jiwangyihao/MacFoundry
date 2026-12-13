@@ -551,6 +551,31 @@ class TwoGateAdmissionBoundaries(unittest.TestCase):
             self.assertEqual(ev["finalSpaceTopology"], [1])
         self.assertEqual(seen, [("verify-complex-nondisruptive", "all_non_pinned", 120.0), ("verify-spaces-fullscreen", "all_non_pinned", 120.0)])
 
+    def test_dock_zero_slot_passes_through_everyday_edges_and_soak_options(self):
+        dzs_js = self.root / "DockZeroSlotProbe.js"
+        dzs_js.write_text("// dzs probe" + chr(10), encoding="utf-8")
+        dzs_dylib = self.root / "libew_dock_zero_slot_arm64e.dylib"
+        dzs_dylib.write_bytes(b"FAKE_DZS_ARM64E")
+        seen = []
+        def fake_zero_slot(spec, probe_sha, dylib_sha, timeout, directory):
+            seen.append((spec.options.get("dzs_mode"), spec.options.get("hide_debounce_ms"), spec.options.get("soak_seconds"), timeout))
+            return 0, {"completed": True, "mode": spec.options.get("dzs_mode"), "summaryMetrics": {"ok": True}, "sameDockProcessThroughout": True, "securityPolicyUnchanged": True, "bootargsUnchanged": True, "cache": {"runtimeCacheRemoved": True}, "recovery": {"attempted": False}, "newIpsReports": [], "worker": {"attachAttempts": 1}}
+        engine = FrameworkEngine(store=self.store, repo_root=REPO_ROOT, zero_slot_fn=fake_zero_slot, ips_fn=lambda: [], cache_cm_factory=fake_short_cache)
+        spec_denied = ProbeSpec("dock-zero-slot-probe", DOCK_ZERO_SLOT, dzs_js, DOCK_BUNDLE_ID, dylib_module_id="dock-zero-slot-dylib", dylib_path=dzs_dylib, options={"dzs_mode": "verify-soak", "hide_debounce_ms": 250.0, "soak_seconds": 60.0})
+        ev_denied = engine.execute(spec_denied, timeout=120.0)
+        self.assertFalse(ev_denied["admitted"])
+        self.assertEqual(seen, [])
+        self.store.env_enable()
+        self.store.approve_module("dock-zero-slot-probe", DOCK_BUNDLE_ID, module_path=dzs_js, module_kind=DOCK_ZERO_SLOT)
+        self.store.approve_module("dock-zero-slot-dylib", DOCK_BUNDLE_ID, module_path=dzs_dylib, module_kind=DOCK_ZERO_SLOT)
+        for mode_name, soak_s in (("verify-everyday-edges", None), ("verify-soak", 60.0)):
+            spec = ProbeSpec("dock-zero-slot-probe", DOCK_ZERO_SLOT, dzs_js, DOCK_BUNDLE_ID, dylib_module_id="dock-zero-slot-dylib", dylib_path=dzs_dylib, options={"dzs_mode": mode_name, "policy_mode": "all_non_pinned", "hide_debounce_ms": 250.0, "soak_seconds": soak_s})
+            ev = engine.execute(spec, timeout=120.0)
+            self.assertTrue(ev["completed"], ev)
+            self.assertEqual(ev["mode"], mode_name)
+            self.assertEqual(ev["summaryMetrics"], {"ok": True})
+        self.assertEqual(seen, [("verify-everyday-edges", 250.0, None, 120.0), ("verify-soak", 250.0, 60.0, 120.0)])
+
 
 if __name__ == "__main__":
     unittest.main()

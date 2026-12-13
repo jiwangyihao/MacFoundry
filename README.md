@@ -110,6 +110,7 @@ make -C SDK/examples/minimal_observer verify
 ## Verified Scope & Current Limitations
 
 - **Single-display Spaces:** `DockSpaceObserver` currently validates single-display ordinary Spaces (`type=0`) and native fullscreen Spaces (`type=4`), failing closed to `unknown` on unsupported display/Space topologies rather than guessing.
+- **Everyday edge cases & soak:** verified on live Apple Dock for `Cmd+H` (`unknown` -> 0ms cancel/restore, zero false hides), rapid `8×60ms` window open/close oscillation (zero flicker under 250ms asymmetric hide debounce), hidden-state quit/relaunch race protection (stashed tiles bind both PID and `CPSProcessSerNum` so dead entries drop cleanly), real Apple `TextEdit` hide/restore, and 60s continuous soak with `space-observer` SIGKILL auto-recovery.
 - **Apple Dock binary version sensitivity:** `DockZeroSlotModule.c` validates the `DockBar` Objective-C class at runtime before touching any tile state, but relies on a version-specific `DockBar` global offset verified against Apple Dock `2571.1.32.402` (`arm64e`). Future macOS updates may require re-verifying the offset before re-enabling.
 - **Offline verification:** Run `make check-runtime check-daemon check-policy-and-service check-ewctl check-oss-hygiene` (or `Scripts/mac_regression.py --mode offline --skip-sync --managed-dir "$PWD"` on macOS) without touching the running Dock.
 

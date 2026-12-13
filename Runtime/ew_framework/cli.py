@@ -132,8 +132,10 @@ def build_parser():
     p_run.add_argument("--dylib-path", type=Path, default=None)
     p_run.add_argument("--timeout", type=float, default=25.0)
     p_run.add_argument("--output-dir", type=Path, default=None)
-    p_run.add_argument("--dzs-mode", choices=("verify-5-states", "verify-complex-nondisruptive", "verify-spaces-fullscreen", "apply-once"), default="verify-5-states")
+    p_run.add_argument("--dzs-mode", choices=("verify-5-states", "verify-complex-nondisruptive", "verify-spaces-fullscreen", "verify-everyday-edges", "verify-soak", "apply-once"), default="verify-5-states")
     p_run.add_argument("--policy-mode", choices=("scoped", "all-non-pinned", "all_non_pinned"), default=None)
+    p_run.add_argument("--hide-debounce-ms", type=float, default=None, help="Asymmetric hide debounce in ms (0..5000) for dock_zero_slot")
+    p_run.add_argument("--soak-seconds", type=float, default=None, help="Soak duration in seconds (5..600) for --dzs-mode verify-soak")
     p_run.add_argument("--mc-controls", type=Path, default=None)
     p_run.add_argument("--dzs-target-app", default="com.extensionworkbench.ZeroSlotFixture")
     p_run.add_argument("--space-observer", type=Path, default=None)
@@ -277,6 +279,8 @@ def main(argv=None):
                     "tile_inspector": str(args.tile_inspector) if args.tile_inspector else None,
                     "mc_controls": str(args.mc_controls) if args.mc_controls else None,
                     "policy_mode": args.policy_mode,
+                    "hide_debounce_ms": args.hide_debounce_ms,
+                    "soak_seconds": args.soak_seconds,
                 }
             spec = ProbeSpec(
                 module_id=args.module_id, kind=args.kind, module_path=args.module_path,

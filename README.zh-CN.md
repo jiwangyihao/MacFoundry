@@ -112,6 +112,7 @@ make -C SDK/examples/minimal_observer verify
 ## 已验证范围与已知边界
 
 - **单显示器桌面拓扑**：`DockSpaceObserver` 当前覆盖单显示器下的普通桌面（`type=0`）和原生全屏 Space（`type=4`）；遇到不支持的多屏或未知 Space 类型时保守输出 `unknown`，不猜测隐藏。
+- **日常边缘场景与稳定性保障**：已在原版 Apple Dock 上覆盖 `Cmd+H` 隐藏应用（`unknown` 0ms 取消/恢复、零误隐藏）、`8×60ms` 高频开关窗防抖（250ms 非对称防抖零闪动）、隐藏态退出/重开竞态防护（模块绑定 PID 与 `CPSProcessSerNum` 自动清理失效槽位）、真实系统 `TextEdit` 折叠/还原，以及 60 秒混合浸泡与 `space-observer` 异常退出自动拉起。
 - **原版 Dock 版本依赖**：`DockZeroSlotModule.c` 在执行任何槽位改动前都会在运行时校验 `DockBar` 类名，但全局 `DockBar` 指针偏移针对已验证的 Apple Dock `2571.1.32.402`（`arm64e`）。未来 macOS 大版本更新后需先复核偏移再重新启用。
 - **离线测试**：运行 `make check-runtime check-daemon check-policy-and-service check-ewctl check-oss-hygiene`（或在 macOS 上运行 `Scripts/mac_regression.py --mode offline --skip-sync --managed-dir "$PWD"`），全过程不附加、不触碰正在运行的 Dock。
 
