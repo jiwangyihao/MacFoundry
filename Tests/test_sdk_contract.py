@@ -45,6 +45,9 @@ HARNESS_C_LINES = [
     "    const ew_module_manifest_v1_t *d = get_desc();",
     "    if (!d || d->abi_version != EW_MODULE_SDK_ABI_VERSION || d->struct_size != sizeof(ew_module_manifest_v1_t)) return 12;",
     "    if (!d->module_id || strcmp(d->license_spdx, \"MPL-2.0\") != 0 || (d->capabilities & EW_CAP_OBSERVE) == 0) return 13;",
+    "    char desc_buf[512];",
+    "    int dn = snprintf(desc_buf, sizeof(desc_buf), \"{\\\"abiVersion\\\":%u,\\\"moduleId\\\":\\\"%s\\\",\\\"moduleVersion\\\":\\\"%s\\\",\\\"license\\\":\\\"%s\\\",\\\"target\\\":\\\"%s\\\",\\\"capabilities\\\":%llu}\", d->abi_version, d->module_id, d->module_version, d->license_spdx, d->target_bundle_id, (unsigned long long)d->capabilities);",
+    "    if (dn <= 0 || (size_t)dn >= sizeof(desc_buf)) return 13;",
     "    if (mod_init(NULL) != EW_ERR_INVALID_ARG) return 14;",
     "    ew_host_context_v1_t bad_abi = {99u, sizeof(ew_host_context_v1_t), (int32_t)getpid(), (uint32_t)getuid(), \"com.apple.dock\", \"/tmp/host\", EW_CAP_OBSERVE};",
     "    if (mod_init(&bad_abi) != EW_ERR_ABI_MISMATCH) return 15;",
@@ -67,12 +70,12 @@ HARNESS_C_LINES = [
     "    if (mod_probe(challenge, post_buf, sizeof(post_buf)) != EW_OK) return 26;",
     "    if (mod_init(&good) != EW_OK) return 27;",
     "    if (mod_shutdown() != EW_OK) return 28;",
+    "    d = NULL;",
     "    int dlclose_rc = dlclose(h);",
-    "    printf(\"{\\\"descriptor\\\":{\\\"abiVersion\\\":%u,\\\"moduleId\\\":\\\"%s\\\",\\\"moduleVersion\\\":\\\"%s\\\",\\\"license\\\":\\\"%s\\\",\\\"target\\\":\\\"%s\\\",\\\"capabilities\\\":%llu},\\\"harnessPid\\\":%d,\\\"harnessUid\\\":%u,\\\"activeProbe\\\":%s,\\\"postShutdownProbe\\\":%s,\\\"dlcloseReturn\\\":%d}\", d->abi_version, d->module_id, d->module_version, d->license_spdx, d->target_bundle_id, (unsigned long long)d->capabilities, (int)getpid(), (unsigned)getuid(), active_buf, post_buf, dlclose_rc);",
+    "    printf(\"{\\\"descriptor\\\":%s,\\\"harnessPid\\\":%d,\\\"harnessUid\\\":%u,\\\"activeProbe\\\":%s,\\\"postShutdownProbe\\\":%s,\\\"dlcloseReturn\\\":%d}\", desc_buf, (int)getpid(), (unsigned)getuid(), active_buf, post_buf, dlclose_rc);",
     "    return dlclose_rc == 0 ? 0 : 29;",
     "}"
 ]
-
 
 class SDKContractTests(unittest.TestCase):
     def test_sdk_header_and_example_have_mpl2_and_zero_internal_coupling(self):
