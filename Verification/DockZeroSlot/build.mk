@@ -1,7 +1,7 @@
 DZS_OUT := build/dock-zero-slot
 DZS_SRC := Verification/DockZeroSlot
 DZS_CC := xcrun --sdk macosx clang -arch arm64e -fblocks -mmacosx-version-min=14.0 -Wall -Wextra -O2
-MC_CONTROLS_SRC := /Users/jwyh/Developer/ExtensionWorkbench-managed/Modules/DockSpaceObserver/tests/live/controls.m
+MC_CONTROLS_SRC := Modules/DockSpaceObserver/tests/live/controls.m
 
 .PHONY: all clean
 all: $(DZS_OUT)/libew_dock_zero_slot_arm64e.dylib $(DZS_OUT)/mc-controls
