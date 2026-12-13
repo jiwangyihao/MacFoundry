@@ -41,6 +41,7 @@ class FakeBackend(SessionBackend):
         self.loaded = []
         self.unloaded = []
         self.alive_map = {}
+        self.closed_count = 0
 
     def load(self, host, spec, expected_sha256, expected_dylib_sha256=None):
         if self.fail_times > 0:
@@ -66,6 +67,10 @@ class FakeBackend(SessionBackend):
         self.alive_map[token] = False
         self.unloaded.append((active.host.key, reason))
         return {"reason": reason, "sessionDetached": True, "runtimeCacheRemoved": True, "errors": []}
+
+    def close(self):
+        self.closed_count += 1
+        return {"closed": True, "runtimeCacheRemoved": True}
 
 
 def make_host(pid, start_time, cdhash="cdhash-v1", target="org.extensionworkbench.TestHost", exe="/tmp/TestHost", preflight_report=None):
@@ -255,6 +260,7 @@ class ReconcileDaemonStateMachineTests(unittest.TestCase):
         res = self.daemon.watch(interval=0.01, max_cycles=3, install_signals=False)
         self.assertIsNone(self.daemon.active)
         self.assertEqual(res["reason"], "max_cycles_reached")
+        self.assertEqual(self.backend.closed_count, 1)
         self.assertEqual(self.daemon.counters["loadSuccesses"], 1)
         self.assertEqual(self.daemon.counters["unloadSuccesses"], 1)
         status = json.loads(self.status_file.read_text(encoding="utf-8"))

@@ -234,13 +234,34 @@ class SessionBackend:
     def unload(self, active, reason):
         raise NotImplementedError
 
+    def close(self):
+        return {"closed": True}
+
 
 class FridaPersistentBackend(SessionBackend):
-    """Real Frida 17.27.5 resident session backend with private short cache isolation."""
+    """Real Frida 17.27.5 resident session backend with daemon-scoped short cache.
+
+    GLib caches g_get_user_cache_dir() once per process on first import frida.
+    Keep one private 0700 short cache alive across host restarts for the daemon
+    process lifetime, and remove it cleanly in close() on daemon shutdown.
+    """
 
     def __init__(self, repo_root):
         self.repo_root = Path(repo_root).resolve()
         self._fc = _load_frida_cache_module(self.repo_root)
+        self._cache_cm = None
+        self._cache_info = None
+        self._frida = None
+
+    def _ensure_frida_ready(self):
+        if self._cache_cm is None:
+            self._cache_cm = self._fc.short_frida_cache()
+            self._cache_info = self._cache_cm.__enter__()
+        if self._frida is None:
+            import frida
+            require(frida.__version__ == PINNED_FRIDA_VERSION, f"Expected pinned Frida {PINNED_FRIDA_VERSION}")
+            self._frida = frida
+        return self._frida, self._cache_info
 
     def load(self, host, spec, expected_sha256, expected_dylib_sha256=None):
         # TOCTOU re-hash right before attach.
@@ -249,16 +270,13 @@ class FridaPersistentBackend(SessionBackend):
         if spec.kind == NATIVE_DYLIB_PROBE:
             require(spec.dylib_path is not None and expected_dylib_sha256, "Missing approved dylib for native_dylib_probe")
             require(sha256_file(spec.dylib_path) == expected_dylib_sha256, "Native dylib SHA-256 drifted right before attach")
-        cache_cm = self._fc.short_frida_cache()
-        cache_info = cache_cm.__enter__()
+        frida_mod, cache_info = self._ensure_frida_ready()
         session = None
         script = None
         try:
-            import frida
-            require(frida.__version__ == PINNED_FRIDA_VERSION, f"Expected pinned Frida {PINNED_FRIDA_VERSION}")
             detached_event = threading.Event()
             detach_reason = []
-            session = frida.get_local_device().attach(host.pid)
+            session = frida_mod.get_local_device().attach(host.pid)
             def _on_detached(reason, crash):
                 detach_reason.append(str(reason))
                 detached_event.set()
@@ -293,9 +311,7 @@ class FridaPersistentBackend(SessionBackend):
                 handle={
                     "session": session,
                     "script": script,
-                    "frida": frida,
-                    "cache_cm": cache_cm,
-                    "cache_info": cache_info,
+                    "frida": frida_mod,
                     "detached_event": detached_event,
                     "detach_reason": detach_reason,
                     "messages": messages,
@@ -312,7 +328,6 @@ class FridaPersistentBackend(SessionBackend):
                     session.detach()
                 except Exception:
                     pass
-            cache_cm.__exit__(None, None, None)
             raise
 
     def is_alive(self, active):
@@ -330,47 +345,55 @@ class FridaPersistentBackend(SessionBackend):
         frida_mod = h["frida"]
         script = h["script"]
         session = h["session"]
-        cache_cm = h["cache_cm"]
-        cache_info = h["cache_info"]
         was_detached = h["detached_event"].is_set() or session.is_detached
         errors = []
         uninstalled_hooks = None
         post_unload_rejected = None
-        try:
-            if not was_detached:
-                try:
-                    if hasattr(script.exports_sync, "uninstall_hooks"):
-                        uninstalled_hooks = script.exports_sync.uninstall_hooks()
-                except Exception as exc:
-                    errors.append(f"uninstall_hooks: {exc}")
-                try:
-                    script.unload()
-                except Exception as exc:
-                    errors.append(f"script.unload: {exc}")
-                try:
-                    fn = getattr(script.exports_sync, "identity", None) or getattr(script.exports_sync, "probe_identity", None)
-                    if fn is not None:
-                        fn("post-unload-check")
-                        post_unload_rejected = False
-                except frida_mod.InvalidOperationError:
-                    post_unload_rejected = True
-                except Exception:
-                    post_unload_rejected = True
-            if not session.is_detached:
-                try:
-                    session.detach()
-                except Exception as exc:
-                    errors.append(f"session.detach: {exc}")
-        finally:
-            cache_cm.__exit__(None, None, None)
+        if not was_detached:
+            try:
+                if hasattr(script.exports_sync, "uninstall_hooks"):
+                    uninstalled_hooks = script.exports_sync.uninstall_hooks()
+            except Exception as exc:
+                errors.append(f"uninstall_hooks: {exc}")
+            try:
+                script.unload()
+            except Exception as exc:
+                errors.append(f"script.unload: {exc}")
+            try:
+                fn = getattr(script.exports_sync, "identity", None) or getattr(script.exports_sync, "probe_identity", None)
+                if fn is not None:
+                    fn("post-unload-check")
+                    post_unload_rejected = False
+            except frida_mod.InvalidOperationError:
+                post_unload_rejected = True
+            except Exception:
+                post_unload_rejected = True
+        if not session.is_detached:
+            try:
+                session.detach()
+            except Exception as exc:
+                errors.append(f"session.detach: {exc}")
         return {
             "reason": reason,
             "wasAlreadyDetached": was_detached,
             "sessionDetached": bool(session.is_detached),
             "uninstalledHooks": uninstalled_hooks,
             "postUnloadRPCRejected": post_unload_rejected,
-            "runtimeCacheRemoved": bool(cache_info.get("runtimeCacheRemoved")),
             "errors": errors,
+        }
+
+    def close(self):
+        if self._cache_cm is None:
+            return {"closed": True, "runtimeCacheRemoved": True}
+        cm = self._cache_cm
+        info = self._cache_info or {}
+        self._cache_cm = None
+        self._cache_info = None
+        cm.__exit__(None, None, None)
+        return {
+            "closed": True,
+            "shortRuntimeCache": info.get("shortRuntimeCache"),
+            "runtimeCacheRemoved": bool(info.get("runtimeCacheRemoved")),
         }
 
 
@@ -410,6 +433,7 @@ class ReconcileDaemon:
         self.last_host = None
         self.last_decision = None
         self.last_action = "initialized"
+        self.last_error = None
         self.consecutive_failures = 0
         self.next_retry_at = 0.0
         self.circuit_open = False
@@ -504,6 +528,7 @@ class ReconcileDaemon:
             "moduleKind": self.spec.kind,
             "target": self.spec.target_bundle_id,
             "lastAction": self.last_action,
+            "lastError": self.last_error,
             "admitted": bool(self.last_decision and self.last_decision.get("allowed")),
             "lastDecision": self.last_decision,
             "host": self.last_host.to_dict() if self.last_host is not None else None,
@@ -625,6 +650,7 @@ class ReconcileDaemon:
         try:
             session = self.backend.load(current_host, self.spec, actual_sha, dylib_sha or None)
         except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
             self.counters["loadFailures"] += 1
             self.consecutive_failures += 1
             self.circuit_host_key = current_host.key
@@ -644,6 +670,7 @@ class ReconcileDaemon:
             return {"action": self.last_action, "admitted": True, "decision": dec_dict, "error": str(exc), "status": self.snapshot_status()}
 
         self.active = session
+        self.last_error = None
         self.counters["loadSuccesses"] += 1
         self._reset_failure_state()
         self.last_action = "reloaded" if host_restarted else "loaded"
@@ -653,10 +680,15 @@ class ReconcileDaemon:
 
     def shutdown(self, reason="shutdown"):
         unloaded = self._unload_active(reason=reason, decision_code=None)
+        backend_close = None
+        try:
+            backend_close = self.backend.close()
+        except Exception as exc:
+            backend_close = {"closed": False, "error": f"{type(exc).__name__}: {exc}"}
         self.last_action = "stopped"
-        self._record_event("daemon_stopped", host=self.last_host, decision_code=None, details={"reason": reason, "unloaded": unloaded})
+        self._record_event("daemon_stopped", host=self.last_host, decision_code=None, details={"reason": reason, "unloaded": unloaded, "backendClose": backend_close})
         self._write_status()
-        return {"reason": reason, "unloaded": unloaded, "status": self.snapshot_status()}
+        return {"reason": reason, "unloaded": unloaded, "backendClose": backend_close, "status": self.snapshot_status()}
 
     def watch(self, interval=0.25, max_cycles=None, stop_event=None, install_signals=True):
         if interval <= 0:
