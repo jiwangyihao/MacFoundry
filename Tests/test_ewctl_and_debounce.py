@@ -321,7 +321,7 @@ class AsymmetricDebounceAndObserverRestartTests(unittest.TestCase):
 class EwctlOfflineCommandTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.repo = self.root / "repo"
         self.la_dir = self.root / "LaunchAgents"
         self.log_dir = self.root / "Logs"
@@ -399,7 +399,7 @@ class EwctlOfflineCommandTests(unittest.TestCase):
                 return 0, "/usr/bin/clang\n", ""
             if a0 == str(self.fake_py):
                 return (0, PINNED_FRIDA_VERSION + "\n", "") if frida_ok else (1, "", "No module named frida")
-            if a0 == str(self.repo / "build" / "ew-preflight"):
+            if a0 == str(cfg.repo_root / "build" / "ew-preflight"):
                 return 0, json.dumps({
                     "host": {"pid": 719, "bundleVersion": "2571.1.32.402", "cdhash": "a" * 40, "originalSystemDockVerified": True, "identityStableDuringObservation": True, "appleAnchorSatisfied": True},
                     "observations": {"accessibilityTrusted": True, "sip": {"exitStatus": 0, "state": "custom", "output": "Debugging Restrictions: disabled\n"}},
