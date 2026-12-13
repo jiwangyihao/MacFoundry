@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Server-managed -> Mac M5 automated regression runner for ExtensionWorkbench.
+"""Automated macOS regression runner for ExtensionWorkbench.
 
 Regression modes:
-- --mode sync: pull clean server tree to /Users/jwyh/Developer/ExtensionWorkbench-managed
-- --mode offline: build + strict codesign + offline unit/replay/SDK/policy/LaunchAgent/Frida/DockZeroSlot suite (zero Dock attach, zero Space switch)
+- --mode sync: pull clean source tree to $EW_MANAGED_DIR (default ~/Developer/ExtensionWorkbench-managed)
+- --mode offline: build + strict codesign + offline unit/replay/SDK/policy/LaunchAgent/ewctl/hygiene/Frida/DockZeroSlot suite (zero Dock attach, zero Space switch)
 - --mode fixture-daemon: offline suite + real ExecutableMemoryHost restart/reload/revoke daemon test (zero Dock attach)
 - --mode live --owner-opt-in: non-disruptive live suite (offline + fixture-daemon + live fixture + default-deny + Dock quad + verify_multi_window_alignment + verify-complex-nondisruptive; zero Space switch, zero killall Dock)
 - --mode live-desktop-spaces --owner-opt-in: off-peak Spaces + native fullscreen live suite via ew_framework (verify-spaces-fullscreen)
 - --mode live-launchagent --owner-opt-in: isolated user LaunchAgent + controlled Dock restart P1->P2 auto-readmission + one-click rollback verification
 
-NEVER writes to /Users/jwyh/Developer/ExtensionWorkbench (W1 single-writer tree).
+Honors EW_FORBIDDEN_WRITE_DIR to guard any separate read-only working tree.
 """
 import argparse
 from datetime import datetime, timezone
@@ -22,10 +22,11 @@ import sys
 import tempfile
 import time
 
-DEFAULT_SYNC_SOURCE = "wawa-dev:/root/dev/projects/ExtensionWorkbench"
-DEFAULT_MANAGED_DIR = Path("/Users/jwyh/Developer/ExtensionWorkbench-managed")
-DEFAULT_VENV = Path("/Users/jwyh/Developer/ExtensionWorkbench/build/frida-verify-venv")
-FORBIDDEN_W1_DIR = Path("/Users/jwyh/Developer/ExtensionWorkbench")
+DEFAULT_SYNC_SOURCE = os.environ.get("EW_SYNC_SOURCE", "")
+DEFAULT_MANAGED_DIR = Path(os.environ.get("EW_MANAGED_DIR") or (Path.home() / "Developer" / "ExtensionWorkbench-managed"))
+DEFAULT_VENV = Path(os.environ.get("EW_VENV") or (Path(__file__).resolve().parents[1] / "build" / "frida-verify-venv"))
+_FORBIDDEN_ENV = os.environ.get("EW_FORBIDDEN_WRITE_DIR", "").strip()
+FORBIDDEN_WRITE_DIR = Path(_FORBIDDEN_ENV) if _FORBIDDEN_ENV else None
 DOCK_BUNDLE_ID = "com.apple.dock"
 FIXTURE_A_BUNDLE = "com.extensionworkbench.ZeroSlotFixture"
 FIXTURE_B_BUNDLE = "com.extensionworkbench.ZeroSlotFixtureB"
@@ -136,6 +137,8 @@ def run_offline_suite(managed_dir, venv_python, system_python):
             str(managed_dir / "Tests" / "test_runtime_daemon.py"),
             str(managed_dir / "Tests" / "test_sdk_contract.py"),
             str(managed_dir / "Tests" / "test_launchagent_and_policy.py"),
+            str(managed_dir / "Tests" / "test_ewctl_and_debounce.py"),
+            str(managed_dir / "Tests" / "test_oss_hygiene.py"),
         ]
         + [str(p) for p in (managed_dir / "Verification" / "Frida").glob("*.py")]
         + [str(p) for p in (managed_dir / "Verification" / "ZeroSlotFixture").glob("*.py")]
@@ -187,8 +190,18 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         cwd=managed_dir, env=runtime_env, timeout=60,
     ))
     steps.append(run_step(
-        "ew-dock-service-wrapper-check",
-        ["/bin/sh", "-c", "bash -n Scripts/ew-dock-service.sh && bash Scripts/ew-dock-service.sh --help >/dev/null"],
+        "ewctl-and-debounce-tests",
+        [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_ewctl_and_debounce.py", "-v"],
+        cwd=managed_dir, env=runtime_env, timeout=60,
+    ))
+    steps.append(run_step(
+        "oss-hygiene-guard-tests",
+        [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_oss_hygiene.py", "-v"],
+        cwd=managed_dir, timeout=30,
+    ))
+    steps.append(run_step(
+        "ewctl-and-service-wrapper-check",
+        ["/bin/sh", "-c", "bash -n Scripts/ewctl && bash Scripts/ewctl --help >/dev/null && bash -n Scripts/ew-dock-service.sh && bash Scripts/ew-dock-service.sh --help >/dev/null"],
         cwd=managed_dir, timeout=15,
     ))
     steps.append(run_step(
@@ -840,8 +853,8 @@ def main(argv=None):
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
     managed_dir = args.managed_dir.resolve()
-    if managed_dir == FORBIDDEN_W1_DIR.resolve():
-        sys.stderr.write(f"Refusing to write into W1 single-writer tree: {managed_dir}" + chr(10))
+    if FORBIDDEN_WRITE_DIR is not None and managed_dir == FORBIDDEN_WRITE_DIR.resolve():
+        sys.stderr.write(f"Refusing to write into protected tree (EW_FORBIDDEN_WRITE_DIR): {managed_dir}" + chr(10))
         return 2
     report = {
         "schemaVersion": 1,
@@ -855,6 +868,9 @@ def main(argv=None):
         "passed": False,
     }
     if args.mode == "sync" or not args.skip_sync:
+        if not args.sync_source:
+            sys.stderr.write("--sync-source (or EW_SYNC_SOURCE) is required unless --skip-sync is set" + chr(10))
+            return 2
         sync_step = sync_from_server(args.sync_source, managed_dir)
         report["steps"].append(sync_step)
         if not sync_step["passed"]:

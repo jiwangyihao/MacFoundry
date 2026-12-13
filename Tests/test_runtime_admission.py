@@ -516,13 +516,13 @@ class TwoGateAdmissionBoundaries(unittest.TestCase):
         self.assertEqual(len(invocations), 1)
 
     def test_ips_classification_separates_framework_crashes_from_unrelated_apps(self):
-        before = ["/Users/jwyh/Library/Logs/DiagnosticReports/old-Dock.ips"]
+        before = ["/Users/example/Library/Logs/DiagnosticReports/old-Dock.ips"]
         after = before + [
-            "/Users/jwyh/Library/Logs/DiagnosticReports/Dock-2026-12-14.ips",
-            "/Users/jwyh/Library/Logs/DiagnosticReports/frida-helper-2026-12-14.ips",
-            "/Users/jwyh/Library/Logs/DiagnosticReports/ZeroSlotFixture-2026-12-14.ips",
-            "/Users/jwyh/Library/Logs/DiagnosticReports/wine64-preloader-2026-12-14.ips",
-            "/Users/jwyh/Library/Logs/DiagnosticReports/bilibili-2026-12-14.ips",
+            "/Users/example/Library/Logs/DiagnosticReports/Dock-2026-12-14.ips",
+            "/Users/example/Library/Logs/DiagnosticReports/frida-helper-2026-12-14.ips",
+            "/Users/example/Library/Logs/DiagnosticReports/ZeroSlotFixture-2026-12-14.ips",
+            "/Users/example/Library/Logs/DiagnosticReports/wine64-preloader-2026-12-14.ips",
+            "/Users/example/Library/Logs/DiagnosticReports/bilibili-2026-12-14.ips",
         ]
         fw, unrelated = classify_ips_reports(before, after)
         self.assertEqual(len(fw), 3)
