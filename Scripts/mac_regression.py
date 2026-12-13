@@ -125,6 +125,7 @@ def run_offline_suite(managed_dir, venv_python, system_python):
             str(managed_dir / "Tests" / "test_runtime_admission.py"),
             str(managed_dir / "Tests" / "test_runtime_daemon.py"),
             str(managed_dir / "Tests" / "test_sdk_contract.py"),
+            str(managed_dir / "Tests" / "test_launchagent_and_policy.py"),
         ]
         + [str(p) for p in (managed_dir / "Verification" / "Frida").glob("*.py")]
         + [str(p) for p in (managed_dir / "Verification" / "ZeroSlotFixture").glob("*.py")]
@@ -169,6 +170,16 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         "runtime-daemon-offline-tests",
         [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_runtime_daemon.py", "-v"],
         cwd=managed_dir, env=runtime_env, timeout=60,
+    ))
+    steps.append(run_step(
+        "launchagent-and-policy-tests",
+        [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_launchagent_and_policy.py", "-v"],
+        cwd=managed_dir, env=runtime_env, timeout=60,
+    ))
+    steps.append(run_step(
+        "ew-dock-service-wrapper-check",
+        ["/bin/sh", "-c", "bash -n Scripts/ew-dock-service.sh && bash Scripts/ew-dock-service.sh --help >/dev/null"],
+        cwd=managed_dir, timeout=15,
     ))
     steps.append(run_step(
         "frida-18-boundary-unit-tests",
