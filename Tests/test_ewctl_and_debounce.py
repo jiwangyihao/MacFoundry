@@ -548,5 +548,75 @@ class EwctlOfflineCommandTests(unittest.TestCase):
             self.assertIn(cmd, r_help.stdout)
 
 
+class DockDriftCalibrationTests(unittest.TestCase):
+    def test_handoff_drift_calibrated_while_target_failures_remain_strict(self):
+        zsf_dir = str(REPO_ROOT / "Verification" / "ZeroSlotFixture")
+        if zsf_dir not in sys.path:
+            sys.path.insert(0, zsf_dir)
+        from dock_calibration import calibrate_dock_width, dock_matches_calibrated
+
+        baseline = {
+            "dockPid": 29441,
+            "totalTileCount": 17,
+            "matchedTileCount": 0,
+            "minimizedWindowTileCount": 0,
+            "slotPresent": False,
+            "matchedTiles": [],
+            "axListFrame": {"x": 168, "y": 862, "width": 1134, "height": 84},
+        }
+
+        # 1. Target present (+68) AND Continuity AXHandoffDockItem arrives (+68) -> passes calibrated check.
+        snap_plus_handoff = {
+            "dockPid": 29441,
+            "totalTileCount": 19,
+            "matchedTileCount": 1,
+            "minimizedWindowTileCount": 0,
+            "slotPresent": True,
+            "matchedTiles": [{"bundleId": "com.extensionworkbench.ZeroSlotFixture", "frame": {"width": 68.0, "height": 84.0}}],
+            "axListFrame": {"x": 100, "y": 862, "width": 1270, "height": 84},
+        }
+        cal1 = calibrate_dock_width(baseline, snap_plus_handoff, 1)
+        self.assertEqual(cal1["deltaOther"], 1)
+        self.assertEqual(cal1["expectedWidth"], 1270.0)
+        self.assertTrue(cal1["withinTolerance"])
+        self.assertTrue(dock_matches_calibrated(baseline, snap_plus_handoff, 1))
+
+        # 2. Post-quit: target gone (0), Handoff still present (deltaOther=+1, width=1202) -> passes!
+        snap_quit_with_handoff = {
+            "dockPid": 29441,
+            "totalTileCount": 18,
+            "matchedTileCount": 0,
+            "minimizedWindowTileCount": 0,
+            "slotPresent": False,
+            "matchedTiles": [],
+            "axListFrame": {"x": 134, "y": 862, "width": 1202, "height": 84},
+        }
+        self.assertTrue(dock_matches_calibrated(baseline, snap_quit_with_handoff, 0))
+
+        # 3. Post-quit: Handoff disappeared relative to baseline (deltaOther=-1, width=1066) -> passes!
+        snap_quit_minus_handoff = {
+            "dockPid": 29441,
+            "totalTileCount": 16,
+            "matchedTileCount": 0,
+            "minimizedWindowTileCount": 0,
+            "slotPresent": False,
+            "matchedTiles": [],
+            "axListFrame": {"x": 202, "y": 862, "width": 1066, "height": 84},
+        }
+        self.assertTrue(dock_matches_calibrated(baseline, snap_quit_minus_handoff, 0))
+
+        # 4. Strict failure: target tile width < 32 (mid-animation or fake zero-width hole) MUST fail.
+        snap_thin_tile = dict(snap_plus_handoff, matchedTiles=[{"frame": {"width": 12.0, "height": 84.0}}])
+        self.assertFalse(dock_matches_calibrated(baseline, snap_thin_tile, 1))
+
+        # 5. Strict failure: uncollapsed gap (width off by +68 > +/-24px tolerance) MUST fail.
+        snap_uncollapsed = dict(snap_quit_with_handoff, axListFrame={"x": 100, "y": 862, "width": 1270, "height": 84})
+        self.assertFalse(dock_matches_calibrated(baseline, snap_uncollapsed, 0))
+
+        # 6. Strict failure: target slotPresent wrong MUST fail even if width matches.
+        snap_wrong_present = dict(snap_quit_with_handoff, slotPresent=True)
+        self.assertFalse(dock_matches_calibrated(baseline, snap_wrong_present, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

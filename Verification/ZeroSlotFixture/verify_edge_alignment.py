@@ -27,6 +27,10 @@ import sys
 import threading
 import time
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+from dock_calibration import calibrate_dock_width, dock_matches_calibrated
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_FIXTURE = "com.extensionworkbench.ZeroSlotFixture"
 BUNDLE_TEXTEDIT = "com.apple.TextEdit"
@@ -294,13 +298,11 @@ def run_fixture_cmd_h_and_rapid_cycle(args):
     run_json(ctl + ["quit"], check=False)
     baseline = poll_dock(
         args.inspector, BUNDLE_FIXTURE,
-        lambda d: d.get("slotPresent") is False,
+        lambda d: d.get("slotPresent") is False and int(d.get("matchedTileCount", 0)) == 0,
         "fixture baseline absent",
         timeout=5.0,
     )
     base_dock_pid = baseline["dockPid"]
-    base_total = baseline["totalTileCount"]
-    base_app = baseline["applicationTileCount"]
     base_width = baseline["axListFrame"]["width"]
 
     obs = ObserverStream(args.observer, BUNDLE_FIXTURE)
@@ -327,10 +329,12 @@ def run_fixture_cmd_h_and_rapid_cycle(args):
         )
         dock_open = poll_dock(
             args.inspector, BUNDLE_FIXTURE,
-            lambda d: d.get("slotPresent") is True and d.get("applicationTileCount") == base_app + 1,
-            "fixture open slotPresent=true",
+            lambda d: dock_matches_calibrated(baseline, d, 1),
+            "fixture open slotPresent=true (calibrated)",
         )
-        out["steps"]["2_open_w1"] = {"fixture": st_open, "observer": obs_open, "dock": dock_open}
+        cal_open = calibrate_dock_width(baseline, dock_open, 1)
+        assert dock_open["dockPid"] == base_dock_pid and cal_open["withinTolerance"], (dock_open, cal_open)
+        out["steps"]["2_open_w1"] = {"fixture": st_open, "observer": obs_open, "dock": dock_open, "calibration": cal_open}
 
         # 3. hide-app (Cmd+H) -> appHidden=true, observer=unknown, NEVER hide for 2.5s
         st_hide, _ = run_json(ctl + ["hide-app"])
@@ -348,7 +352,7 @@ def run_fixture_cmd_h_and_rapid_cycle(args):
             "fixture hidden must NEVER emit hide",
         )
         dock_hidden = inspect_dock(args.inspector, BUNDLE_FIXTURE)
-        assert dock_hidden["dockPid"] == base_dock_pid and dock_hidden["slotPresent"] is True, dock_hidden
+        assert dock_hidden["dockPid"] == base_dock_pid and dock_hidden["slotPresent"] is True and int(dock_hidden.get("matchedTileCount", 0)) == 1, dock_hidden
         out["steps"]["3_hide_app_cmd_h"] = {
             "fixture": st_hide,
             "status": st_hide_status,
@@ -398,10 +402,12 @@ def run_fixture_cmd_h_and_rapid_cycle(args):
         )
         dock_close = poll_dock(
             args.inspector, BUNDLE_FIXTURE,
-            lambda d: d.get("slotPresent") is True and d.get("applicationTileCount") == base_app + 1,
-            "fixture close-windows unhooked Dock slotPresent=true",
+            lambda d: dock_matches_calibrated(baseline, d, 1),
+            "fixture close-windows unhooked Dock slotPresent=true (calibrated)",
         )
-        out["steps"]["6_close_windows"] = {"fixture": st_close, "observer": obs_close, "dock": dock_close}
+        cal_close = calibrate_dock_width(baseline, dock_close, 1)
+        assert dock_close["dockPid"] == base_dock_pid and cal_close["withinTolerance"], (dock_close, cal_close)
+        out["steps"]["6_close_windows"] = {"fixture": st_close, "observer": obs_close, "dock": dock_close, "calibration": cal_close}
 
         # 7. quit -> clean exit, Dock restored
         st_quit, _ = run_json(ctl + ["quit"])
@@ -412,11 +418,12 @@ def run_fixture_cmd_h_and_rapid_cycle(args):
         )
         dock_quit = poll_dock(
             args.inspector, BUNDLE_FIXTURE,
-            lambda d: d.get("slotPresent") is False and d.get("totalTileCount") == base_total and d.get("applicationTileCount") == base_app,
-            "fixture quit Dock restored",
+            lambda d: dock_matches_calibrated(baseline, d, 0),
+            "fixture quit Dock restored (calibrated)",
         )
-        assert dock_quit["dockPid"] == base_dock_pid and dock_quit["axListFrame"]["width"] == base_width, dock_quit
-        out["steps"]["7_quit"] = {"fixture": st_quit, "observer": obs_quit, "dock": dock_quit}
+        cal_quit = calibrate_dock_width(baseline, dock_quit, 0)
+        assert dock_quit["dockPid"] == base_dock_pid and cal_quit["withinTolerance"], (dock_quit, cal_quit)
+        out["steps"]["7_quit"] = {"fixture": st_quit, "observer": obs_quit, "dock": dock_quit, "calibration": cal_quit}
         out["ok"] = True
     finally:
         obs.stop()
@@ -440,10 +447,9 @@ def run_textedit_cmd_h(args):
         timeout=5.0,
     )
     base_dock_pid = baseline["dockPid"]
-    base_total = baseline["totalTileCount"]
-    base_app = baseline["applicationTileCount"]
     base_width = baseline["axListFrame"]["width"]
     base_slot = baseline["slotPresent"]
+    base_target = int(baseline.get("matchedTileCount", 0))
 
     tmp_doc = Path(f"/tmp/ew-textedit-edge-probe-{os.getpid()}.txt")
     tmp_doc.write_text("ExtensionWorkbench Milestone 5A-2 TextEdit Cmd+H zero-false-hide probe\n", encoding="utf-8")
@@ -476,15 +482,18 @@ def run_textedit_cmd_h(args):
         assert st_open.get("pid") == te_pid and st_open.get("axWindowCount", 0) >= 1 and st_open.get("isHidden") is False, st_open
         dock_open = poll_dock(
             args.inspector, BUNDLE_TEXTEDIT,
-            lambda d: d.get("slotPresent") is True,
-            "TextEdit Dock slotPresent=true",
+            lambda d: dock_matches_calibrated(baseline, d, 1),
+            "TextEdit Dock slotPresent=true (calibrated)",
         )
+        cal_open = calibrate_dock_width(baseline, dock_open, 1)
+        assert dock_open["dockPid"] == base_dock_pid and cal_open["withinTolerance"], (dock_open, cal_open)
         out["steps"]["1_launch_open_doc_show"] = {
             "launchStatus": st_launch,
             "unhideInitial": st_unhide0,
             "status": st_open,
             "observer": obs_show,
             "dock": dock_open,
+            "calibration": cal_open,
         }
 
         # 2. Hide TextEdit via NSRunningApplication.hide (Cmd+H) -> observer=unknown, NEVER hide for 2.5s
@@ -541,14 +550,11 @@ def run_textedit_cmd_h(args):
         )
         dock_restored = poll_dock(
             args.inspector, BUNDLE_TEXTEDIT,
-            lambda d: (
-                d.get("slotPresent") is base_slot
-                and d.get("totalTileCount") == base_total
-                and d.get("applicationTileCount") == base_app
-            ),
-            "TextEdit Dock restored to baseline",
+            lambda d: dock_matches_calibrated(baseline, d, base_target, expect_slot_present=base_slot),
+            "TextEdit Dock restored (calibrated)",
         )
-        assert dock_restored["dockPid"] == base_dock_pid and dock_restored["axListFrame"]["width"] == base_width, dock_restored
+        cal_restored = calibrate_dock_width(baseline, dock_restored, base_target)
+        assert dock_restored["dockPid"] == base_dock_pid and cal_restored["withinTolerance"], (dock_restored, cal_restored)
         st_after = app_helper("status", BUNDLE_TEXTEDIT)
         assert st_after.get("running") is False, st_after
         out["steps"]["5_quit_clean"] = {
@@ -556,6 +562,7 @@ def run_textedit_cmd_h(args):
             "postStatus": st_after,
             "observer": obs_quit,
             "dock": dock_restored,
+            "calibration": cal_restored,
         }
         out["ok"] = True
     finally:

@@ -13,6 +13,10 @@ import subprocess
 import sys
 import threading
 import time
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+from dock_calibration import calibrate_dock_width, dock_matches_calibrated
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_ID = "com.extensionworkbench.ZeroSlotFixture"
@@ -36,13 +40,27 @@ def inspect_dock(inspector, bundle_id):
     return data
 
 
-def poll_dock(inspector, bundle_id, predicate, label, timeout=8.0):
+def poll_dock(inspector, bundle_id, predicate, label, timeout=8.0, settle_reads=2):
     deadline = time.monotonic() + timeout
     last = None
+    prev_width = None
+    stable = 0
     while time.monotonic() < deadline:
         last = inspect_dock(inspector, bundle_id)
         if predicate(last):
-            return last
+            width = (last.get("axListFrame") or {}).get("width")
+            if settle_reads <= 1:
+                return last
+            if prev_width == width:
+                stable += 1
+                if stable >= settle_reads:
+                    return last
+            else:
+                prev_width = width
+                stable = 1
+        else:
+            prev_width = None
+            stable = 0
         time.sleep(0.15)
     raise RuntimeError(f"DockTileInspector did not satisfy {label}: last={json.dumps(last)}")
 
@@ -148,13 +166,12 @@ def main():
         baseline_dock = poll_dock(
             args.inspector,
             args.bundle_id,
-            lambda d: d.get("slotPresent") is False,
+            lambda d: d.get("slotPresent") is False and int(d.get("matchedTileCount", 0)) == 0,
             "baseline slotPresent=false",
             timeout=5.0,
+            settle_reads=2,
         )
         base_dock_pid = baseline_dock["dockPid"]
-        base_total = baseline_dock["totalTileCount"]
-        base_app = baseline_dock["applicationTileCount"]
         base_width = baseline_dock["axListFrame"]["width"]
         evidence["baseline"] = baseline_dock
 
@@ -169,10 +186,12 @@ def main():
         dock1 = poll_dock(
             args.inspector,
             args.bundle_id,
-            lambda d: d.get("slotPresent") is True and d.get("applicationTileCount") == base_app + 1,
-            "step1 slotPresent=true and applicationTileCount+1",
+            lambda d: dock_matches_calibrated(baseline_dock, d, 1),
+            "step1 slotPresent=true and calibrated Dock width",
+            settle_reads=2,
         )
-        assert dock1["dockPid"] == base_dock_pid
+        cal1 = calibrate_dock_width(baseline_dock, dock1, 1)
+        assert dock1["dockPid"] == base_dock_pid and cal1["withinTolerance"], (dock1, cal1)
         obs1 = observer.wait_for(
             lambda e: e.get("bundle") == args.bundle_id and e.get("decision") == "hide" and e.get("reason") == "no_current_windows",
             "step1 observer hide (no_current_windows)",
@@ -181,6 +200,7 @@ def main():
             "fixture": st1,
             "status": st1_status,
             "dock": dock1,
+            "calibration": cal1,
             "observer": obs1,
             "widthDeltaFromBaseline": round(dock1["axListFrame"]["width"] - base_width, 2),
         }
@@ -217,13 +237,16 @@ def main():
         dock4 = poll_dock(
             args.inspector,
             args.bundle_id,
-            lambda d: d.get("slotPresent") is True and d.get("applicationTileCount") == base_app + 1 and d.get("totalTileCount") == base_total + 1,
-            "step4 unhooked Dock retains slotPresent=true",
+            lambda d: dock_matches_calibrated(baseline_dock, d, 1),
+            "step4 unhooked Dock retains calibrated slotPresent=true",
+            settle_reads=2,
         )
-        assert dock4["dockPid"] == base_dock_pid
+        cal4 = calibrate_dock_width(baseline_dock, dock4, 1)
+        assert dock4["dockPid"] == base_dock_pid and cal4["withinTolerance"], (dock4, cal4)
         evidence["steps"]["4_close_windows"] = {
             "fixture": st4,
             "dock": dock4,
+            "calibration": cal4,
             "observer": obs4,
             "widthDeltaFromBaseline": round(dock4["axListFrame"]["width"] - base_width, 2),
         }
@@ -238,17 +261,16 @@ def main():
         dock5 = poll_dock(
             args.inspector,
             args.bundle_id,
-            lambda d: (
-                d.get("slotPresent") is False
-                and d.get("totalTileCount") == base_total
-                and d.get("applicationTileCount") == base_app
-            ),
-            "step5 Dock restored to baseline",
+            lambda d: dock_matches_calibrated(baseline_dock, d, 0),
+            "step5 Dock restored (calibrated)",
+            settle_reads=2,
         )
-        assert dock5["dockPid"] == base_dock_pid
+        cal5 = calibrate_dock_width(baseline_dock, dock5, 0)
+        assert dock5["dockPid"] == base_dock_pid and cal5["withinTolerance"], (dock5, cal5)
         evidence["steps"]["5_quit"] = {
             "fixture": st5,
             "dock": dock5,
+            "calibration": cal5,
             "observer": obs5,
             "widthDeltaFromBaseline": round(dock5["axListFrame"]["width"] - base_width, 2),
         }

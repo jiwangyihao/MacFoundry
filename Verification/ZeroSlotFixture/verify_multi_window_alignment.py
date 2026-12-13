@@ -26,6 +26,10 @@ import sys
 import threading
 import time
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+from dock_calibration import calibrate_dock_width, dock_matches_calibrated
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_A = "com.extensionworkbench.ZeroSlotFixture"
 BUNDLE_B = "com.extensionworkbench.ZeroSlotFixtureB"
@@ -177,11 +181,13 @@ def run_multi_window_scenario(args, baseline):
         )
         dock_start = poll_dock(
             args.inspector, [BUNDLE_A],
-            lambda d: d.get("slotPresent") is True and d.get("applicationTileCount") == base_app + 1,
-            "multi-window start slotPresent=true",
+            lambda d: dock_matches_calibrated(baseline, d, 1),
+            "multi-window start slotPresent=true (calibrated)",
             settle_reads=2,
         )
-        result["steps"]["1_start"] = {"fixture": st_start, "observer": obs_start, "dock": dock_start}
+        cal_start = calibrate_dock_width(baseline, dock_start, 1)
+        assert dock_start["dockPid"] == base_dock_pid and cal_start["withinTolerance"], (dock_start, cal_start)
+        result["steps"]["1_start"] = {"fixture": st_start, "observer": obs_start, "dock": dock_start, "calibration": cal_start}
 
         # 2. open w1 + open w2 -> show
         st_w1, _ = run_json(ctl_a + ["open-window", "--id", "w1"])
@@ -276,11 +282,13 @@ def run_multi_window_scenario(args, baseline):
         )
         dock_close2 = poll_dock(
             args.inspector, [BUNDLE_A],
-            lambda d: d.get("slotPresent") is True and d.get("applicationTileCount") == base_app + 1 and d.get("totalTileCount") == base_total + 1,
-            "close w2 unhooked Dock retains slot",
+            lambda d: dock_matches_calibrated(baseline, d, 1),
+            "close w2 unhooked Dock retains calibrated slot",
             settle_reads=2,
         )
-        result["steps"]["6_close_w2_zero_windows"] = {"fixture": st_close2, "observer": obs_close2, "dock": dock_close2}
+        cal_close2 = calibrate_dock_width(baseline, dock_close2, 1)
+        assert dock_close2["dockPid"] == base_dock_pid and cal_close2["withinTolerance"], (dock_close2, cal_close2)
+        result["steps"]["6_close_w2_zero_windows"] = {"fixture": st_close2, "observer": obs_close2, "dock": dock_close2, "calibration": cal_close2}
 
         # 7. quit -> hide (no_running_instance), Dock restored
         st_quit, _ = run_json(ctl_a + ["quit"])
@@ -291,12 +299,13 @@ def run_multi_window_scenario(args, baseline):
         )
         dock_quit = poll_dock(
             args.inspector, [BUNDLE_A],
-            lambda d: d.get("slotPresent") is False and d.get("totalTileCount") == base_total and d.get("applicationTileCount") == base_app,
-            "multi-window quit restores Dock",
+            lambda d: dock_matches_calibrated(baseline, d, 0),
+            "multi-window quit restores Dock (calibrated)",
             settle_reads=2,
         )
-        assert dock_quit["dockPid"] == base_dock_pid and dock_quit["axListFrame"]["width"] == base_width, dock_quit
-        result["steps"]["7_quit"] = {"fixture": st_quit, "observer": obs_quit, "dock": dock_quit}
+        cal_quit = calibrate_dock_width(baseline, dock_quit, 0)
+        assert dock_quit["dockPid"] == base_dock_pid and cal_quit["withinTolerance"], (dock_quit, cal_quit)
+        result["steps"]["7_quit"] = {"fixture": st_quit, "observer": obs_quit, "dock": dock_quit, "calibration": cal_quit}
         result["ok"] = True
     finally:
         obs.stop()
@@ -344,16 +353,12 @@ def run_dual_app_scenario(args, baseline):
 
         dock_both = poll_dock(
             args.inspector, [BUNDLE_A, BUNDLE_B],
-            lambda d: (
-                d.get("allSlotsPresent") is True
-                and d.get("matchedTileCount") == 2
-                and d.get("applicationTileCount") == base_app + 2
-                and d.get("totalTileCount") == base_total + 2
-            ),
-            "dual-app both slots present in DockTileInspector",
+            lambda d: dock_matches_calibrated(baseline, d, 2, require_all_slots_present=True),
+            "dual-app both slots present in DockTileInspector (calibrated)",
             settle_reads=2,
         )
-        assert dock_both["dockPid"] == base_dock_pid, dock_both
+        cal_both = calibrate_dock_width(baseline, dock_both, 2)
+        assert dock_both["dockPid"] == base_dock_pid and cal_both["withinTolerance"], (dock_both, cal_both)
         assert dock_both["bundleSlots"][BUNDLE_A]["slotPresent"] is True, dock_both
         assert dock_both["bundleSlots"][BUNDLE_B]["slotPresent"] is True, dock_both
         idx_a = dock_both["bundleSlots"][BUNDLE_A]["matchedTiles"][0]["index"]
@@ -365,6 +370,7 @@ def run_dual_app_scenario(args, baseline):
             "observerA": ev_a,
             "observerB": ev_b,
             "dock": dock_both,
+            "calibration": cal_both,
             "widthDeltaFromBaseline": round(dock_both["axListFrame"]["width"] - base_width, 2),
         }
 
@@ -383,23 +389,19 @@ def run_dual_app_scenario(args, baseline):
         )
         dock_restored = poll_dock(
             args.inspector, [BUNDLE_A, BUNDLE_B],
-            lambda d: (
-                d.get("slotPresent") is False
-                and d.get("allSlotsPresent") is False
-                and d.get("matchedTileCount") == 0
-                and d.get("totalTileCount") == base_total
-                and d.get("applicationTileCount") == base_app
-            ),
-            "dual-app Dock restored to baseline",
+            lambda d: dock_matches_calibrated(baseline, d, 0, expect_slot_present=False, require_all_slots_present=False),
+            "dual-app Dock restored (calibrated)",
             settle_reads=2,
         )
-        assert dock_restored["dockPid"] == base_dock_pid and dock_restored["axListFrame"]["width"] == base_width, dock_restored
+        cal_restored = calibrate_dock_width(baseline, dock_restored, 0)
+        assert dock_restored["dockPid"] == base_dock_pid and cal_restored["withinTolerance"], (dock_restored, cal_restored)
         result["steps"]["2_quit_both_restored"] = {
             "quitA": q_a,
             "quitB": q_b,
             "observerA": ev_a_quit,
             "observerB": ev_b_quit,
             "dock": dock_restored,
+            "calibration": cal_restored,
             "widthDeltaFromBaseline": round(dock_restored["axListFrame"]["width"] - base_width, 2),
         }
         result["ok"] = True
