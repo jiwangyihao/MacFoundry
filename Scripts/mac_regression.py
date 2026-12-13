@@ -3,8 +3,9 @@
 
 Supports:
 - --mode sync: pull clean server tree to /Users/jwyh/Developer/ExtensionWorkbench-managed
-- --mode offline: build + offline unit/replay/boundary suite (zero Dock attach, zero Space switching)
-- --mode live: offline suite + live fixture + two-gate ew_framework Dock identity/readonly-hook/native-dylib
+- --mode offline: build + offline unit/replay/SDK/daemon/Frida boundary suite (zero Dock attach, zero Space switch)
+- --mode fixture-daemon: offline suite + real Mac M5 ExecutableMemoryHost restart/reload/revoke daemon test (zero Dock attach)
+- --mode live: offline + fixture-daemon + live fixture + two-gate ew_framework Dock identity/readonly-hook/native-dylib
   triple verification with post-run Dock PID, security policy, boot-args, cache, and .ips invariant checks.
 
 NEVER writes to /Users/jwyh/Developer/ExtensionWorkbench (W1 single-writer tree).
@@ -111,16 +112,32 @@ def run_offline_suite(managed_dir, venv_python, system_python):
     runtime_env = {**os.environ, "PYTHONPATH": str(managed_dir / "Runtime")}
     py_files = sorted(
         [str(p) for p in (managed_dir / "Runtime" / "ew_framework").glob("*.py")]
-        + [str(managed_dir / "Scripts" / "mac_regression.py"), str(managed_dir / "Tests" / "test_runtime_admission.py")]
+        + [
+            str(managed_dir / "Scripts" / "mac_regression.py"),
+            str(managed_dir / "Tests" / "test_runtime_admission.py"),
+            str(managed_dir / "Tests" / "test_runtime_daemon.py"),
+            str(managed_dir / "Tests" / "test_sdk_contract.py"),
+        ]
         + [str(p) for p in (managed_dir / "Verification" / "Frida").glob("*.py")]
     )
     steps.append(run_step("py-compile", [system_python, "-m", "py_compile", *py_files], cwd=managed_dir, timeout=30))
     steps.append(run_step("catalog-build-and-test", ["make", "catalog", "check-catalog"], cwd=managed_dir, timeout=60))
     steps.append(run_step("preflight-build-and-test", ["make", "preflight", "check-preflight"], cwd=managed_dir, timeout=60))
     steps.append(run_step("dock-observer-offline-42-policy-36-replay", ["make", "dock-observer", "check-dock-observer"], cwd=managed_dir, timeout=90))
+    steps.append(run_step("sdk-example-build", ["make", "sdk-example"], cwd=managed_dir, timeout=60))
+    steps.append(run_step(
+        "sdk-contract-tests",
+        [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_sdk_contract.py", "-v"],
+        cwd=managed_dir, timeout=90,
+    ))
     steps.append(run_step(
         "runtime-admission-unit-tests",
         [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_runtime_admission.py", "-v"],
+        cwd=managed_dir, env=runtime_env, timeout=60,
+    ))
+    steps.append(run_step(
+        "runtime-daemon-offline-tests",
+        [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_runtime_daemon.py", "-v"],
         cwd=managed_dir, env=runtime_env, timeout=60,
     ))
     steps.append(run_step(
@@ -129,6 +146,45 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         cwd=managed_dir, timeout=90,
     ))
     return steps
+
+
+def run_fixture_daemon_suite(managed_dir, venv_python):
+    steps = []
+    ips_before = list_all_ips()
+    caches_before = list_frida_tmp_caches()
+    dock_before = run_step("fixture-daemon-dock-pid-before", ["/usr/bin/pgrep", "-x", "Dock"], cwd=managed_dir, timeout=10)
+    steps.append(dock_before)
+    build_step = run_step(
+        "fixture-daemon-build-host",
+        ["make", "-f", "Verification/Frida/build.mk", "build/frida-verification/ExecutableMemoryHost"],
+        cwd=managed_dir, timeout=60,
+    )
+    steps.append(build_step)
+    if not build_step["passed"]:
+        return steps, {"fixtureDaemonInvariantsPassed": False}
+    live_env = {**os.environ, "PYTHONPATH": str(managed_dir / "Runtime"), "EW_RUN_FIXTURE_DAEMON_LIVE": "1"}
+    daemon_step = run_step(
+        "fixture-daemon-restart-reload-revoke-live",
+        [venv_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_runtime_daemon.py", "-v"],
+        cwd=managed_dir, env=live_env, timeout=120,
+    )
+    steps.append(daemon_step)
+    dock_after = run_step("fixture-daemon-dock-pid-after", ["/usr/bin/pgrep", "-x", "Dock"], cwd=managed_dir, timeout=10)
+    steps.append(dock_after)
+    ips_after = list_all_ips()
+    caches_after = list_frida_tmp_caches()
+    new_caches = sorted(set(caches_after) - set(caches_before))
+    new_ips = sorted(set(ips_after) - set(ips_before))
+    dock_unchanged = dock_before["passed"] and dock_after["passed"] and dock_before["stdoutTail"].strip() == dock_after["stdoutTail"].strip()
+    inv = {
+        "fixtureDaemonDockPidBefore": dock_before["stdoutTail"].strip(),
+        "fixtureDaemonDockPidAfter": dock_after["stdoutTail"].strip(),
+        "fixtureDaemonDockUnchanged": dock_unchanged,
+        "fixtureDaemonNewFridaCacheLeftovers": new_caches,
+        "fixtureDaemonNewIpsReports": new_ips,
+        "fixtureDaemonInvariantsPassed": dock_unchanged and not new_caches and not new_ips,
+    }
+    return steps, inv
 
 
 def _extract_probe_summary(evidence):
@@ -220,7 +276,6 @@ def run_live_suite(managed_dir, venv_python, owner_opt_in, timeout_sec):
     ev_out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ew-regression-store-") as tmp_dir:
         store_path = Path(tmp_dir) / "admission.json"
-        # 1. Verify two-gate default deny via real CLI before enabling anything.
         deny_step = run_step(
             "live-framework-default-deny-check",
             [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-identity", "--target", DOCK_BUNDLE_ID, "--module-path", str(id_js), "--kind", "identity_probe"],
@@ -234,7 +289,6 @@ def run_live_suite(managed_dir, venv_python, owner_opt_in, timeout_sec):
             and (deny_json.get("counters") or {}).get("workerSpawnAttempts") == 0
         )
         steps.append(deny_step)
-        # 2. Explicitly opt-in environment and approve all 4 artifacts for com.apple.dock.
         setup_cmds = [
             ("live-framework-env-enable", [venv_python, "-m", "ew_framework", "env-enable", "--store", str(store_path), "--note", "mac_regression --mode live --owner-opt-in"]),
             ("live-framework-approve-identity", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-identity", "--target", DOCK_BUNDLE_ID, "--module-path", str(id_js), "--kind", "identity_probe"]),
@@ -308,7 +362,7 @@ def run_live_suite(managed_dir, venv_python, owner_opt_in, timeout_sec):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("sync", "offline", "live"), default="offline")
+    parser.add_argument("--mode", choices=("sync", "offline", "fixture-daemon", "live"), default="offline")
     parser.add_argument("--sync-source", default=DEFAULT_SYNC_SOURCE)
     parser.add_argument("--managed-dir", type=Path, default=DEFAULT_MANAGED_DIR)
     parser.add_argument("--skip-sync", action="store_true")
@@ -361,6 +415,16 @@ def main(argv=None):
     if not offline_ok:
         report["passed"] = False
         return _finish(report, args.report)
+    fd_steps, fd_inv = run_fixture_daemon_suite(managed_dir, venv_python)
+    report["steps"].extend(fd_steps)
+    report["invariants"].update(fd_inv)
+    fd_ok = all(s["passed"] for s in fd_steps) and bool(fd_inv.get("fixtureDaemonInvariantsPassed"))
+    if args.mode == "fixture-daemon":
+        report["passed"] = fd_ok
+        return _finish(report, args.report)
+    if not fd_ok:
+        report["passed"] = False
+        return _finish(report, args.report)
     live_steps, live_invariants = run_live_suite(managed_dir, venv_python, args.owner_opt_in, args.timeout)
     report["steps"].extend(live_steps)
     report["invariants"].update(live_invariants)
@@ -370,7 +434,6 @@ def main(argv=None):
 
 def _finish(report, report_path):
     report["finishedAtUTC"] = utc_now()
-    # Keep summary concise by trimming bulky raw JSON blobs inside individual steps except compact summaries.
     for step in report["steps"]:
         if "json" in step and "summary" in step:
             del step["json"]

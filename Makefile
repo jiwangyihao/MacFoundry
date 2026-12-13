@@ -5,8 +5,8 @@ FRIDA_PYTHON ?= $(FRIDA_VENV)/bin/python
 SYNC_SOURCE ?= wawa-dev:/root/dev/projects/ExtensionWorkbench
 MANAGED_DIR ?= /Users/jwyh/Developer/ExtensionWorkbench-managed
 
-.PHONY: all catalog check-catalog dock-observer check-dock-observer check-runtime check-frida-offline check-offline mac-sync mac-regression-offline mac-regression-live
-all: catalog native preflight dock-observer
+.PHONY: all catalog check-catalog dock-observer check-dock-observer sdk-example check-sdk check-runtime check-daemon check-daemon-fixture-live check-frida-offline check-offline mac-sync mac-regression-offline mac-regression-fixture-daemon mac-regression-live
+all: catalog native preflight dock-observer sdk-example
 
 catalog: build/mf-catalog
 
@@ -23,8 +23,21 @@ dock-observer:
 check-dock-observer:
 	$(MAKE) -C Modules/DockSpaceObserver BUILD=$(CURDIR)/build/dock-space-observer test
 
+sdk-example:
+	$(MAKE) -C SDK/examples/minimal_observer OUT_DIR=$(CURDIR)/build/sdk-examples all
+
+check-sdk:
+	python3 -m unittest discover -s Tests -p test_sdk_contract.py -v
+
 check-runtime:
 	PYTHONPATH=$(CURDIR)/Runtime python3 -m unittest discover -s Tests -p test_runtime_admission.py -v
+
+check-daemon:
+	PYTHONPATH=$(CURDIR)/Runtime python3 -m unittest discover -s Tests -p test_runtime_daemon.py -v
+
+check-daemon-fixture-live:
+	$(MAKE) -f Verification/Frida/build.mk build/frida-verification/ExecutableMemoryHost
+	EW_RUN_FIXTURE_DAEMON_LIVE=1 PYTHONPATH=$(CURDIR)/Runtime $(FRIDA_PYTHON) -m unittest discover -s Tests -p test_runtime_daemon.py -v
 
 check-frida-offline:
 	$(FRIDA_PYTHON) -m unittest discover -s Verification/Frida -p "test_dock_*.py" -v
@@ -37,6 +50,9 @@ mac-sync:
 
 mac-regression-offline:
 	python3 Scripts/mac_regression.py --mode offline --sync-source $(SYNC_SOURCE) --managed-dir $(MANAGED_DIR) --venv $(FRIDA_VENV)
+
+mac-regression-fixture-daemon:
+	python3 Scripts/mac_regression.py --mode fixture-daemon --sync-source $(SYNC_SOURCE) --managed-dir $(MANAGED_DIR) --venv $(FRIDA_VENV)
 
 mac-regression-live:
 	python3 Scripts/mac_regression.py --mode live --owner-opt-in --sync-source $(SYNC_SOURCE) --managed-dir $(MANAGED_DIR) --venv $(FRIDA_VENV)
