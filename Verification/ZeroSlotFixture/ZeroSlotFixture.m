@@ -1,5 +1,6 @@
 // Minimal, harmless, non-activating Cocoa test host for Dock zero-slot verification.
-// Starts with 0 windows, uses NSApplicationActivationPolicyRegular, never steals focus,
+// Starts with 0 windows, uses NSApplicationActivationPolicyRegular, never steals focus
+// on window creation, supports named multi-window operations and native fullscreen transitions,
 // and serves deterministic newline-delimited commands over a local UNIX domain socket.
 #import <AppKit/AppKit.h>
 #include <errno.h>
@@ -50,6 +51,18 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
     return @"unknown";
 }
 
+static BOOL windowIsFullscreen(NSWindow *w) {
+    return (w.styleMask & NSWindowStyleMaskFullScreen) != 0;
+}
+
+@interface EWManagedWindow : NSObject
+@property(copy) NSString *windowId;
+@property(strong) NSWindow *window;
+@end
+
+@implementation EWManagedWindow
+@end
+
 @interface ZeroSlotFixtureDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 - (instancetype)initWithSocketPath:(NSString *)socketPath defaultTitle:(NSString *)defaultTitle;
 @end
@@ -57,10 +70,12 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
 @implementation ZeroSlotFixtureDelegate {
     NSString *_socketPath;
     NSString *_defaultTitle;
-    NSMutableArray<NSWindow *> *_windows;
+    NSMutableArray<EWManagedWindow *> *_entries;
+    NSMutableDictionary<NSValue *, void (^)(NSString *)> *_fullscreenFailHandlers;
     NSUInteger _windowSeq;
     int _listenFd;
     BOOL _ownsSocket;
+    BOOL _shuttingDown;
     dispatch_source_t _acceptSource;
     dispatch_source_t _termSource;
     dispatch_source_t _intSource;
@@ -70,7 +85,8 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
     if ((self = [super init])) {
         _socketPath = [socketPath copy];
         _defaultTitle = [defaultTitle copy];
-        _windows = [NSMutableArray new];
+        _entries = [NSMutableArray new];
+        _fullscreenFailHandlers = [NSMutableDictionary new];
         _listenFd = -1;
     }
     return self;
@@ -80,24 +96,74 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
     return NO;
 }
 
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
+    NSValue *key = [NSValue valueWithNonretainedObject:window];
+    void (^handler)(NSString *) = _fullscreenFailHandlers[key];
+    if (handler) handler(@"enter_fullscreen_failed");
+}
+
+- (void)windowDidFailToExitFullScreen:(NSWindow *)window {
+    NSValue *key = [NSValue valueWithNonretainedObject:window];
+    void (^handler)(NSString *) = _fullscreenFailHandlers[key];
+    if (handler) handler(@"exit_fullscreen_failed");
+}
+
+- (EWManagedWindow *)entryForId:(NSString *)windowId {
+    if (windowId.length == 0) return nil;
+    for (EWManagedWindow *entry in _entries) {
+        if ([entry.windowId isEqualToString:windowId]) {
+            return entry;
+        }
+    }
+    return nil;
+}
+
+- (NSString *)nextDefaultWindowId {
+    for (NSUInteger n = 1; n < 100000; ++n) {
+        NSString *candidate = [NSString stringWithFormat:@"w%lu", (unsigned long)n];
+        if (![self entryForId:candidate]) {
+            return candidate;
+        }
+    }
+    return [NSString stringWithFormat:@"w%lu", (unsigned long)(++_windowSeq)];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
     NSWindow *w = notification.object;
-    if ([w isKindOfClass:NSWindow.class]) {
-        [_windows removeObjectIdenticalTo:w];
+    if (![w isKindOfClass:NSWindow.class]) return;
+    for (NSUInteger i = 0; i < _entries.count; ++i) {
+        if (_entries[i].window == w) {
+            [_entries removeObjectAtIndex:i];
+            break;
+        }
     }
 }
 
 - (NSMutableDictionary *)baseStatusForCommand:(NSString *)cmd ok:(BOOL)ok {
     NSUInteger minimized = 0;
+    NSUInteger fullscreen = 0;
     NSUInteger visible = 0;
-    NSMutableArray<NSNumber *> *ids = [NSMutableArray arrayWithCapacity:_windows.count];
-    for (NSWindow *w in _windows) {
+    NSMutableArray<NSNumber *> *ids = [NSMutableArray arrayWithCapacity:_entries.count];
+    NSMutableArray<NSDictionary *> *windows = [NSMutableArray arrayWithCapacity:_entries.count];
+    for (EWManagedWindow *entry in _entries) {
+        NSWindow *w = entry.window;
+        BOOL isMin = w.isMiniaturized;
+        BOOL isFS = windowIsFullscreen(w);
+        BOOL isVis = w.isVisible && !isMin;
+        BOOL onActive = w.isOnActiveSpace;
+        if (isMin) minimized++;
+        if (isFS) fullscreen++;
+        if (isVis) visible++;
         [ids addObject:@(w.windowNumber)];
-        if (w.isMiniaturized) {
-            minimized++;
-        } else if (w.isVisible) {
-            visible++;
-        }
+        [windows addObject:@{
+            @"id": entry.windowId,
+            @"windowNumber": @(w.windowNumber),
+            @"title": w.title ?: @"",
+            @"minimized": isMin ? @YES : @NO,
+            @"isFullscreen": isFS ? @YES : @NO,
+            @"onActiveSpace": onActive ? @YES : @NO,
+            @"visible": isVis ? @YES : @NO,
+        }];
     }
     return [@{
         @"ok": ok ? @YES : @NO,
@@ -106,10 +172,12 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
         @"pid": @(getpid()),
         @"bundleId": NSBundle.mainBundle.bundleIdentifier ?: @"",
         @"activationPolicy": policyName(NSApp.activationPolicy),
-        @"windowCount": @(_windows.count),
+        @"windowCount": @(_entries.count),
         @"minimizedCount": @(minimized),
+        @"fullscreenCount": @(fullscreen),
         @"visibleCount": @(visible),
         @"windowIds": ids,
+        @"windows": windows,
         @"socket": _socketPath ?: @"",
     } mutableCopy];
 }
@@ -130,12 +198,98 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
 }
 
 - (void)closeAllWindowsInternal {
-    NSArray<NSWindow *> *snapshot = [_windows copy];
-    for (NSWindow *w in snapshot) {
-        w.delegate = nil;
-        [w close];
+    NSArray<EWManagedWindow *> *snapshot = [_entries copy];
+    for (EWManagedWindow *entry in snapshot) {
+        entry.window.delegate = nil;
+        [entry.window close];
     }
-    [_windows removeAllObjects];
+    [_entries removeAllObjects];
+}
+
+- (void)transitionWindow:(NSWindow *)target
+            toFullscreen:(BOOL)wantFullscreen
+              completion:(void (^)(BOOL ok, NSString * _Nullable errCode))completion {
+    if (windowIsFullscreen(target) == wantFullscreen) {
+        completion(YES, nil);
+        return;
+    }
+    __block BOOL done = NO;
+    __block id okObserver = nil;
+    __block dispatch_source_t pollTimer = nil;
+    NSValue *winKey = [NSValue valueWithNonretainedObject:target];
+    double deadline = NSProcessInfo.processInfo.systemUptime + 6.0;
+
+    void (^finish)(BOOL, NSString *) = ^(BOOL ok, NSString *errCode) {
+        if (done) return;
+        done = YES;
+        [self->_fullscreenFailHandlers removeObjectForKey:winKey];
+        if (pollTimer) {
+            dispatch_source_cancel(pollTimer);
+            pollTimer = nil;
+        }
+        if (okObserver) {
+            [NSNotificationCenter.defaultCenter removeObserver:okObserver];
+            okObserver = nil;
+        }
+        completion(ok, errCode);
+    };
+
+    NSNotificationName okName = wantFullscreen ? NSWindowDidEnterFullScreenNotification : NSWindowDidExitFullScreenNotification;
+    _fullscreenFailHandlers[winKey] = ^(NSString *errCode) {
+        finish(NO, errCode);
+    };
+    okObserver = [NSNotificationCenter.defaultCenter addObserverForName:okName
+                                                                 object:target
+                                                                  queue:NSOperationQueue.mainQueue
+                                                             usingBlock:^(__unused NSNotification *note) {
+        finish(YES, nil);
+    }];
+    pollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(pollTimer, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), 50 * NSEC_PER_MSEC, 15 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(pollTimer, ^{
+        if (windowIsFullscreen(target) == wantFullscreen) {
+            finish(YES, nil);
+        } else if (NSProcessInfo.processInfo.systemUptime >= deadline) {
+            finish(NO, wantFullscreen ? @"enter_fullscreen_timeout" : @"exit_fullscreen_timeout");
+        }
+    });
+    dispatch_resume(pollTimer);
+    [target toggleFullScreen:nil];
+    if (windowIsFullscreen(target) == wantFullscreen) {
+        finish(YES, nil);
+    }
+}
+
+- (void)exitFullscreenQueue:(NSArray<NSWindow *> *)queue
+                      index:(NSUInteger)index
+                     exited:(NSUInteger)exited
+                 completion:(void (^)(NSUInteger exitedCount))completion {
+    if (index >= queue.count) {
+        completion(exited);
+        return;
+    }
+    NSWindow *w = queue[index];
+    if (!windowIsFullscreen(w)) {
+        [self exitFullscreenQueue:queue index:index + 1 exited:exited completion:completion];
+        return;
+    }
+    [self transitionWindow:w toFullscreen:NO completion:^(BOOL ok, __unused NSString *errCode) {
+        [self exitFullscreenQueue:queue index:index + 1 exited:(exited + (ok ? 1 : 0)) completion:completion];
+    }];
+}
+
+- (void)exitAllFullscreenThen:(void (^)(NSUInteger exitedCount))completion {
+    NSMutableArray<NSWindow *> *fsWindows = [NSMutableArray new];
+    for (EWManagedWindow *entry in _entries) {
+        if (windowIsFullscreen(entry.window)) {
+            [fsWindows addObject:entry.window];
+        }
+    }
+    if (fsWindows.count == 0) {
+        completion(0);
+        return;
+    }
+    [self exitFullscreenQueue:fsWindows index:0 exited:0 completion:completion];
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
@@ -239,9 +393,13 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
     dispatch_block_t shutdownBlock = ^{
         __strong typeof(self) strongSelf = weakSelf;
         if (!strongSelf) exit(0);
-        [strongSelf closeAllWindowsInternal];
-        [strongSelf cleanupSocket];
-        [NSApp terminate:nil];
+        if (strongSelf->_shuttingDown) return;
+        strongSelf->_shuttingDown = YES;
+        [strongSelf exitAllFullscreenThen:^(__unused NSUInteger exitedCount) {
+            [strongSelf closeAllWindowsInternal];
+            [strongSelf cleanupSocket];
+            [NSApp terminate:nil];
+        }];
     };
     _termSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(_termSource, shutdownBlock);
@@ -264,6 +422,7 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
 
 - (void)handleCommandLine:(NSString *)line clientFd:(int)clientFd {
     NSString *cmd = line;
+    NSString *requestedId = nil;
     NSString *requestedTitle = nil;
     if ([line hasPrefix:@"{"]) {
         NSData *raw = [line dataUsingEncoding:NSUTF8StringEncoding];
@@ -271,6 +430,8 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
         if ([parsed isKindOfClass:NSDictionary.class]) {
             id c = parsed[@"cmd"];
             if ([c isKindOfClass:NSString.class]) cmd = c;
+            id wid = parsed[@"id"];
+            if ([wid isKindOfClass:NSString.class] && [wid length] > 0) requestedId = wid;
             id t = parsed[@"title"];
             if ([t isKindOfClass:NSString.class] && [t length] > 0) requestedTitle = t;
         }
@@ -282,6 +443,19 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
     }
 
     if ([cmd isEqualToString:@"open-window"]) {
+        NSString *winId = nil;
+        if (requestedId.length > 0) {
+            if ([self entryForId:requestedId]) {
+                NSMutableDictionary *resp = [self baseStatusForCommand:@"open-window" ok:NO];
+                resp[@"id"] = requestedId;
+                resp[@"error"] = @"window_id_already_exists";
+                sendJSONAndClose(clientFd, resp);
+                return;
+            }
+            winId = requestedId;
+        } else {
+            winId = [self nextDefaultWindowId];
+        }
         NSUInteger seq = ++_windowSeq;
         NSRect frame = NSMakeRect(120 + (CGFloat)((seq - 1) % 6) * 28.0,
                                   140 + (CGFloat)((seq - 1) % 6) * 24.0,
@@ -296,41 +470,110 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
                                                       defer:NO];
         w.releasedWhenClosed = NO;
         w.delegate = self;
-        w.collectionBehavior = NSWindowCollectionBehaviorDefault;
-        w.title = requestedTitle ?: (_defaultTitle.length > 0
-            ? [NSString stringWithFormat:@"%@ %lu", _defaultTitle, (unsigned long)seq]
-            : [NSString stringWithFormat:@"ZeroSlotFixture Window %lu", (unsigned long)seq]);
-        NSTextField *label = [NSTextField labelWithString:@"ZeroSlotFixture (non-activating test host)"];
+        w.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        NSString *prefix = _defaultTitle.length > 0 ? _defaultTitle : @"ZeroSlotFixture Window";
+        w.title = requestedTitle ?: [NSString stringWithFormat:@"%@ (%@)", prefix, winId];
+        NSString *labelText = [NSString stringWithFormat:@"%@ [%@] (non-activating)", prefix, winId];
+        NSTextField *label = [NSTextField labelWithString:labelText];
         label.frame = NSMakeRect(16, 56, 288, 24);
         [w.contentView addSubview:label];
-        [_windows addObject:w];
+
+        EWManagedWindow *entry = [EWManagedWindow new];
+        entry.windowId = winId;
+        entry.window = w;
+        [_entries addObject:entry];
         // Strictly non-activating: order behind other windows without stealing foreground focus.
         [w orderBack:nil];
+
         NSMutableDictionary *resp = [self baseStatusForCommand:@"open-window" ok:YES];
+        resp[@"id"] = winId;
         resp[@"windowId"] = @(w.windowNumber);
+        resp[@"windowNumber"] = @(w.windowNumber);
         resp[@"windowTitle"] = w.title ?: @"";
         sendJSONAndClose(clientFd, resp);
         return;
     }
 
+    if ([cmd isEqualToString:@"close-window"]) {
+        if (requestedId.length == 0) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"close-window" ok:NO];
+            resp[@"error"] = @"missing_window_id";
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        EWManagedWindow *entry = [self entryForId:requestedId];
+        if (!entry) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"close-window" ok:NO];
+            resp[@"id"] = requestedId;
+            resp[@"error"] = @"window_not_found";
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        NSWindow *target = entry.window;
+        NSInteger winNum = target.windowNumber;
+        [self transitionWindow:target toFullscreen:NO completion:^(__unused BOOL ok, __unused NSString *errCode) {
+            target.delegate = nil;
+            [target close];
+            [self->_entries removeObjectIdenticalTo:entry];
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"close-window" ok:YES];
+            resp[@"id"] = requestedId;
+            resp[@"windowId"] = @(winNum);
+            resp[@"windowNumber"] = @(winNum);
+            resp[@"closedCount"] = @1;
+            sendJSONAndClose(clientFd, resp);
+        }];
+        return;
+    }
+
     if ([cmd isEqualToString:@"minimize-window"]) {
-        if (_windows.count == 0) {
+        if (_entries.count == 0) {
             NSMutableDictionary *resp = [self baseStatusForCommand:@"minimize-window" ok:NO];
             resp[@"error"] = @"no_window_to_minimize";
             sendJSONAndClose(clientFd, resp);
             return;
         }
-        NSWindow *target = nil;
-        for (NSWindow *w in [_windows reverseObjectEnumerator]) {
-            if (!w.isMiniaturized) {
-                target = w;
-                break;
+        EWManagedWindow *entry = nil;
+        if (requestedId.length > 0) {
+            entry = [self entryForId:requestedId];
+            if (!entry) {
+                NSMutableDictionary *resp = [self baseStatusForCommand:@"minimize-window" ok:NO];
+                resp[@"id"] = requestedId;
+                resp[@"error"] = @"window_not_found";
+                sendJSONAndClose(clientFd, resp);
+                return;
+            }
+        } else {
+            for (EWManagedWindow *candidate in [_entries reverseObjectEnumerator]) {
+                if (!candidate.window.isMiniaturized) {
+                    entry = candidate;
+                    break;
+                }
+            }
+            if (!entry) {
+                EWManagedWindow *last = _entries.lastObject;
+                NSMutableDictionary *resp = [self baseStatusForCommand:@"minimize-window" ok:YES];
+                resp[@"alreadyMinimized"] = @YES;
+                resp[@"id"] = last.windowId;
+                resp[@"windowId"] = @(last.window.windowNumber);
+                resp[@"windowNumber"] = @(last.window.windowNumber);
+                sendJSONAndClose(clientFd, resp);
+                return;
             }
         }
-        if (!target) {
+        NSWindow *target = entry.window;
+        if (target.isMiniaturized) {
             NSMutableDictionary *resp = [self baseStatusForCommand:@"minimize-window" ok:YES];
             resp[@"alreadyMinimized"] = @YES;
-            resp[@"windowId"] = @(_windows.lastObject.windowNumber);
+            resp[@"id"] = entry.windowId;
+            resp[@"windowId"] = @(target.windowNumber);
+            resp[@"windowNumber"] = @(target.windowNumber);
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        if (windowIsFullscreen(target)) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"minimize-window" ok:NO];
+            resp[@"id"] = entry.windowId;
+            resp[@"error"] = @"window_is_fullscreen";
             sendJSONAndClose(clientFd, resp);
             return;
         }
@@ -353,7 +596,9 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
             }
             BOOL ok = target.isMiniaturized;
             NSMutableDictionary *resp = [self baseStatusForCommand:@"minimize-window" ok:ok];
+            resp[@"id"] = entry.windowId;
             resp[@"windowId"] = @(target.windowNumber);
+            resp[@"windowNumber"] = @(target.windowNumber);
             if (!ok) resp[@"error"] = @"minimize_timeout";
             sendJSONAndClose(clientFd, resp);
         };
@@ -379,24 +624,176 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
         return;
     }
 
+    if ([cmd isEqualToString:@"unminimize-window"]) {
+        if (_entries.count == 0) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"unminimize-window" ok:NO];
+            resp[@"error"] = @"no_window_to_unminimize";
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        EWManagedWindow *entry = nil;
+        if (requestedId.length > 0) {
+            entry = [self entryForId:requestedId];
+            if (!entry) {
+                NSMutableDictionary *resp = [self baseStatusForCommand:@"unminimize-window" ok:NO];
+                resp[@"id"] = requestedId;
+                resp[@"error"] = @"window_not_found";
+                sendJSONAndClose(clientFd, resp);
+                return;
+            }
+        } else {
+            for (EWManagedWindow *candidate in [_entries reverseObjectEnumerator]) {
+                if (candidate.window.isMiniaturized) {
+                    entry = candidate;
+                    break;
+                }
+            }
+            if (!entry) {
+                EWManagedWindow *last = _entries.lastObject;
+                NSMutableDictionary *resp = [self baseStatusForCommand:@"unminimize-window" ok:YES];
+                resp[@"alreadyVisible"] = @YES;
+                resp[@"id"] = last.windowId;
+                resp[@"windowId"] = @(last.window.windowNumber);
+                resp[@"windowNumber"] = @(last.window.windowNumber);
+                sendJSONAndClose(clientFd, resp);
+                return;
+            }
+        }
+        NSWindow *target = entry.window;
+        if (!target.isMiniaturized) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"unminimize-window" ok:YES];
+            resp[@"alreadyVisible"] = @YES;
+            resp[@"id"] = entry.windowId;
+            resp[@"windowId"] = @(target.windowNumber);
+            resp[@"windowNumber"] = @(target.windowNumber);
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+
+        __block BOOL replied = NO;
+        __block id observer = nil;
+        __block dispatch_source_t pollTimer = nil;
+        double deadline = NSProcessInfo.processInfo.systemUptime + 3.5;
+
+        void (^finish)(void) = ^{
+            if (replied) return;
+            replied = YES;
+            if (pollTimer) {
+                dispatch_source_cancel(pollTimer);
+                pollTimer = nil;
+            }
+            if (observer) {
+                [NSNotificationCenter.defaultCenter removeObserver:observer];
+                observer = nil;
+            }
+            if (!target.isMiniaturized) {
+                [target orderBack:nil];
+            }
+            BOOL ok = !target.isMiniaturized;
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"unminimize-window" ok:ok];
+            resp[@"id"] = entry.windowId;
+            resp[@"windowId"] = @(target.windowNumber);
+            resp[@"windowNumber"] = @(target.windowNumber);
+            if (!ok) resp[@"error"] = @"unminimize_timeout";
+            sendJSONAndClose(clientFd, resp);
+        };
+
+        observer = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidDeminiaturizeNotification
+                                                                   object:target
+                                                                    queue:NSOperationQueue.mainQueue
+                                                               usingBlock:^(__unused NSNotification *note) {
+            finish();
+        }];
+        pollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(pollTimer, dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), 40 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(pollTimer, ^{
+            if (!target.isMiniaturized || NSProcessInfo.processInfo.systemUptime >= deadline) {
+                finish();
+            }
+        });
+        dispatch_resume(pollTimer);
+        [target deminiaturize:nil];
+        if (!target.isMiniaturized) {
+            finish();
+        }
+        return;
+    }
+
+    if ([cmd isEqualToString:@"enter-fullscreen"] || [cmd isEqualToString:@"exit-fullscreen"]) {
+        BOOL wantFullscreen = [cmd isEqualToString:@"enter-fullscreen"];
+        if (requestedId.length == 0) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:cmd ok:NO];
+            resp[@"error"] = @"missing_window_id";
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        EWManagedWindow *entry = [self entryForId:requestedId];
+        if (!entry) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:cmd ok:NO];
+            resp[@"id"] = requestedId;
+            resp[@"error"] = @"window_not_found";
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        NSWindow *target = entry.window;
+        if (wantFullscreen && target.isMiniaturized) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:cmd ok:NO];
+            resp[@"id"] = entry.windowId;
+            resp[@"error"] = @"window_is_minimized";
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        if (windowIsFullscreen(target) == wantFullscreen) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:cmd ok:YES];
+            resp[wantFullscreen ? @"alreadyFullscreen" : @"alreadyWindowed"] = @YES;
+            resp[@"id"] = entry.windowId;
+            resp[@"windowId"] = @(target.windowNumber);
+            resp[@"windowNumber"] = @(target.windowNumber);
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        [self transitionWindow:target toFullscreen:wantFullscreen completion:^(BOOL ok, NSString *errCode) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:cmd ok:ok];
+            resp[@"id"] = entry.windowId;
+            resp[@"windowId"] = @(target.windowNumber);
+            resp[@"windowNumber"] = @(target.windowNumber);
+            if (!ok && errCode) resp[@"error"] = errCode;
+            sendJSONAndClose(clientFd, resp);
+        }];
+        return;
+    }
+
     if ([cmd isEqualToString:@"close-windows"]) {
-        NSUInteger closedCount = _windows.count;
-        [self closeAllWindowsInternal];
-        NSMutableDictionary *resp = [self baseStatusForCommand:@"close-windows" ok:YES];
-        resp[@"closedCount"] = @(closedCount);
-        sendJSONAndClose(clientFd, resp);
+        [self exitAllFullscreenThen:^(NSUInteger exitedCount) {
+            NSUInteger closedCount = self->_entries.count;
+            [self closeAllWindowsInternal];
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"close-windows" ok:YES];
+            resp[@"closedCount"] = @(closedCount);
+            resp[@"exitedFullscreenCount"] = @(exitedCount);
+            sendJSONAndClose(clientFd, resp);
+        }];
         return;
     }
 
     if ([cmd isEqualToString:@"quit"]) {
-        [self closeAllWindowsInternal];
-        NSMutableDictionary *resp = [self baseStatusForCommand:@"quit" ok:YES];
-        resp[@"quitting"] = @YES;
-        sendJSONAndClose(clientFd, resp);
-        [self cleanupSocket];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [NSApp terminate:nil];
-        });
+        if (_shuttingDown) {
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"quit" ok:YES];
+            resp[@"quitting"] = @YES;
+            sendJSONAndClose(clientFd, resp);
+            return;
+        }
+        _shuttingDown = YES;
+        [self exitAllFullscreenThen:^(NSUInteger exitedCount) {
+            [self closeAllWindowsInternal];
+            NSMutableDictionary *resp = [self baseStatusForCommand:@"quit" ok:YES];
+            resp[@"quitting"] = @YES;
+            resp[@"exitedFullscreenCount"] = @(exitedCount);
+            sendJSONAndClose(clientFd, resp);
+            [self cleanupSocket];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [NSApp terminate:nil];
+            });
+        }];
         return;
     }
 
@@ -409,15 +806,17 @@ static NSString *policyName(NSApplicationActivationPolicy policy) {
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        NSString *socketPath = @"/tmp/ew-zero-slot-fixture.sock";
-        NSString *defaultTitle = @"ZeroSlotFixture Window";
+        NSString *bundleId = NSBundle.mainBundle.bundleIdentifier ?: @"";
+        BOOL isB = [bundleId isEqualToString:@"com.extensionworkbench.ZeroSlotFixtureB"];
+        NSString *socketPath = isB ? @"/tmp/ew-zero-slot-fixture-b.sock" : @"/tmp/ew-zero-slot-fixture.sock";
+        NSString *defaultTitle = isB ? @"ZeroSlotFixtureB Window" : @"ZeroSlotFixture Window";
         for (int i = 1; i < argc; ++i) {
             if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
                 socketPath = [NSString stringWithUTF8String:argv[++i]];
             } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
                 defaultTitle = [NSString stringWithUTF8String:argv[++i]];
             } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-                printf("Usage: ZeroSlotFixture [--socket PATH] [--title PREFIX]\n");
+                printf("Usage: %s [--socket PATH] [--title PREFIX]\n", isB ? "ZeroSlotFixtureB" : "ZeroSlotFixture");
                 return 0;
             }
         }

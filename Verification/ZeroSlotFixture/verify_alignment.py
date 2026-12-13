@@ -16,7 +16,7 @@ import time
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_ID = "com.extensionworkbench.ZeroSlotFixture"
-DEFAULT_OBSERVER = str(REPO_ROOT / "build/dock-space-observer/space-observer")
+DEFAULT_OBSERVER = "/Users/jwyh/Developer/ExtensionWorkbench-managed/build/dock-space-observer/space-observer"
 DEFAULT_INSPECTOR = str(REPO_ROOT / "build/zero-slot-fixture/DockTileInspector")
 DEFAULT_CTL = str(Path(__file__).resolve().with_name("zero_slot_fixture_ctl.py"))
 DEFAULT_APP = str(REPO_ROOT / "build/zero-slot-fixture/ZeroSlotFixture.app")

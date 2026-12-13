@@ -30,11 +30,20 @@ if str(FRIDA_DIR) not in sys.path:
 import dock_identity as base
 from dock_readonly_hook import list_diagnostic_ips, verify_post_unload_rpc
 from frida_cache import inspect_extracted_cache, record_inherited_cache, short_frida_cache
+import complex_scenarios
+from zero_slot_policy import (
+    DEFAULT_PROTECTED_BUNDLE_IDS,
+    VALID_POLICY_MODES,
+    ZeroSlotPolicy,
+    build_policy,
+    normalize_observer_decision,
+)
 
 OUT = ROOT / "build/dock-zero-slot"
 PROBE = Path(__file__).with_name("DockZeroSlotProbe.js")
 DEFAULT_DYLIB = OUT / "libew_dock_zero_slot_arm64e.dylib"
-DEFAULT_SPACE_OBSERVER = ROOT / "build/dock-space-observer/space-observer"
+DEFAULT_MC_CONTROLS = OUT / "mc-controls"
+DEFAULT_SPACE_OBSERVER = Path("/Users/jwyh/Developer/ExtensionWorkbench-managed/build/dock-space-observer/space-observer")
 DEFAULT_FIXTURE_CTL = ROOT / "Verification/ZeroSlotFixture/zero_slot_fixture_ctl.py"
 DEFAULT_TILE_INSPECTOR = ROOT / "build/zero-slot-fixture/DockTileInspector"
 DEFAULT_FIXTURE_BUNDLE = "com.extensionworkbench.ZeroSlotFixture"
@@ -42,28 +51,16 @@ COUNTERS = ("attachAttempts", "scriptLoadAttempts", "dlopenAttempts",
             "applyCalls", "statusCalls", "uninstallCalls", "scriptUnloadAttempts", "detachAttempts")
 
 
-def should_hide_slot(decision, is_pinned, bundle_id, target_filter=""):
-    """Fail-safe policy: only hide when decision=='hide', explicitly unpinned, and in-scope."""
-    if decision != "hide":
-        return False
-    if is_pinned is not False:
-        return False
-    if not bundle_id:
-        return False
-    if target_filter and bundle_id != target_filter:
-        return False
-    return True
-
-
-def normalize_observer_decision(record):
-    """Never treat unknown/missing/invalid observer output as hide."""
-    if not isinstance(record, dict):
-        return "unknown"
-    decision = record.get("decision")
-    if decision in ("hide", "show", "unknown"):
-        return decision
-    return "unknown"
-
+def should_hide_slot(decision, is_pinned, bundle_id, target_filter="", policy=None):
+    """Fail-safe policy: only hide when decision=='hide', explicitly unpinned, non-protected, and in-scope."""
+    if policy is None:
+        policy = ZeroSlotPolicy(
+            policy_mode="scoped" if target_filter else "all-non-pinned",
+            include_bundle_ids=frozenset({target_filter}) if target_filter else frozenset(),
+            exclude_bundle_ids=frozenset(),
+            protected_bundle_ids=DEFAULT_PROTECTED_BUNDLE_IDS,
+        )
+    return policy.evaluate(bundle_id, decision, is_pinned=is_pinned).allow_hide
 
 MIN_SLOT_DELTA_PX = 32.0
 
@@ -293,53 +290,73 @@ class SpaceObserverStream:
         self.proc = None
         self.latest = {}
         self.history = []
+        self._buf = bytearray()
 
     def start(self):
         args = [str(self.binary)]
         if self.bundle_id:
             args.extend(["--bundle", self.bundle_id])
         self.proc = subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1
+            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )
+
+    def _consume_buffered_lines(self):
+        consumed = False
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl < 0:
+                break
+            raw_line = bytes(self._buf[:nl + 1])
+            del self._buf[:nl + 1]
+            line = raw_line.decode("utf-8", errors="replace")
+            with self.log_path.open("a") as f:
+                f.write(line)
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            self.history.append(rec)
+            bid = rec.get("bundle")
+            if bid:
+                self.latest[bid] = rec
+            consumed = True
+        return consumed
 
     def _drain_available(self, wait_timeout):
         if not self.proc or not self.proc.stdout:
             return False
-        ready, _, _ = select.select([self.proc.stdout], [], [], max(0.0, wait_timeout))
+        consumed = self._consume_buffered_lines()
+        fd = self.proc.stdout.fileno()
+        ready, _, _ = select.select([fd], [], [], 0.0 if consumed else max(0.0, wait_timeout))
         if not ready:
-            return False
-        line = self.proc.stdout.readline()
-        if not line:
-            return False
-        with self.log_path.open("a") as f:
-            f.write(line)
-        rec = json.loads(line)
-        self.history.append(rec)
-        bid = rec.get("bundle")
-        if bid:
-            self.latest[bid] = rec
-        return True
+            return consumed
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            return consumed
+        self._buf.extend(chunk)
+        return self._consume_buffered_lines() or consumed
 
-    def wait_for(self, bundle_id, expected_decision=None, expected_reason=None, timeout=6.0):
+    def wait_for(self, bundle_id, expected_decision=None, expected_reason=None,
+                 expected_space=None, exclude_space=None, timeout=6.0):
         deadline = time.monotonic() + timeout
         while True:
-            # Drain any already buffered lines first.
             while self._drain_available(0.0):
                 pass
             cur = self.latest.get(bundle_id)
             if cur is not None:
                 dec_ok = (expected_decision is None or normalize_observer_decision(cur) == expected_decision)
                 rsn_ok = (expected_reason is None or cur.get("reason") == expected_reason)
-                if dec_ok and rsn_ok:
+                sp_ok = (expected_space is None or cur.get("space") == expected_space)
+                ex_ok = (exclude_space is None or cur.get("space") != exclude_space)
+                if dec_ok and rsn_ok and sp_ok and ex_ok:
                     return cur
             rem = deadline - time.monotonic()
             if rem <= 0:
                 raise TimeoutError(
                     f"space-observer did not reach decision={expected_decision} reason={expected_reason} "
-                    f"for {bundle_id}; latest={cur}"
+                    f"space={expected_space} exclude_space={exclude_space} for {bundle_id}; latest={cur}"
                 )
             if self.proc.poll() is not None:
-                err = self.proc.stderr.read() if self.proc.stderr else ""
+                err = self.proc.stderr.read().decode("utf-8", errors="replace") if self.proc.stderr else ""
                 raise RuntimeError(f"space-observer exited early ({self.proc.returncode}): {err.strip()}")
             self._drain_available(min(rem, 0.2))
 
@@ -354,7 +371,7 @@ class SpaceObserverStream:
                 self.proc.kill()
                 self.proc.wait(timeout=2)
         if self.proc.stderr:
-            self.stderr_path.write_text(self.proc.stderr.read())
+            self.stderr_path.write_text(self.proc.stderr.read().decode("utf-8", errors="replace"))
             self.proc.stderr.close()
         if self.proc.stdout:
             self.proc.stdout.close()
@@ -660,17 +677,41 @@ def main():
     parser.add_argument("--approve-dylib-sha256", help="Approve exact libew_dock_zero_slot_arm64e.dylib SHA-256")
     parser.add_argument("--dylib-path", type=Path, default=DEFAULT_DYLIB)
     parser.add_argument("--target-bundle-id", default=DEFAULT_FIXTURE_BUNDLE,
-                        help="Restrict hide/restore to one bundle ID (empty = all unpinned running apps)")
-    parser.add_argument("--mode", choices=("verify-5-states", "apply-once"), default="verify-5-states")
+                        help="Scoped single-bundle target (legacy; used in verify-5-states or scoped mode)")
+    parser.add_argument("--policy-mode", choices=VALID_POLICY_MODES, default=None,
+                        help="Filter scope: scoped (include list) or all-non-pinned (minus protected & excludes)")
+    parser.add_argument("--include-bundle-id", action="append", default=[],
+                        help="Bundle ID eligible under scoped policy (repeatable)")
+    parser.add_argument("--exclude-bundle-id", action="append", default=[],
+                        help="Bundle ID explicitly excluded from hiding (repeatable; beats include)")
+    parser.add_argument("--policy-file", type=Path, default=None,
+                        help="Optional JSON policy file (policyMode, includeBundleIds, excludeBundleIds)")
+    parser.add_argument("--mode",
+                        choices=("verify-5-states", "verify-complex-nondisruptive", "verify-spaces-fullscreen", "apply-once"),
+                        default="verify-5-states")
     parser.add_argument("--space-observer", type=Path, default=DEFAULT_SPACE_OBSERVER)
     parser.add_argument("--fixture-ctl", type=Path, default=DEFAULT_FIXTURE_CTL)
     parser.add_argument("--tile-inspector", type=Path, default=DEFAULT_TILE_INSPECTOR)
-    parser.add_argument("--timeout", type=float, default=45.0)
+    parser.add_argument("--mc-controls", type=Path, default=DEFAULT_MC_CONTROLS)
+    parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--output-dir", type=Path, default=OUT)
     args = parser.parse_args()
-    if not 0 < args.timeout <= 90:
-        parser.error("timeout must be between 0 (exclusive) and 90 seconds")
+    if not 0 < args.timeout <= 180:
+        parser.error("timeout must be between 0 (exclusive) and 180 seconds")
     signal.signal(signal.SIGTERM, base.interrupted)
+
+    default_pmode = "all-non-pinned" if args.mode in ("verify-complex-nondisruptive", "verify-spaces-fullscreen") else "scoped"
+    includes = list(args.include_bundle_id)
+    if args.target_bundle_id and (args.policy_mode or default_pmode) == "scoped" and not includes and not args.policy_file:
+        includes.append(args.target_bundle_id)
+    policy = build_policy(
+        policy_mode=args.policy_mode,
+        include_bundle_ids=includes,
+        exclude_bundle_ids=args.exclude_bundle_id,
+        policy_file=args.policy_file,
+        default_mode=default_pmode,
+    )
+    args._policy = policy
 
     output_dir = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -692,6 +733,7 @@ def main():
         "dylibPath": str(dylib_path),
         "dylibSHA256": dylib_digest,
         "targetBundleId": args.target_bundle_id,
+        "policy": policy.to_dict(),
         "challenge": secrets.token_hex(32),
         "ownerOptIn": args.owner_opt_in,
         "probeApproved": args.approve_probe_sha256 == probe_digest,
@@ -719,6 +761,13 @@ def main():
                          f"verify-5-states must target {DEFAULT_FIXTURE_BUNDLE} to protect user apps")
             base.require(args.fixture_ctl.is_file(), f"zero_slot_fixture_ctl.py not found: {args.fixture_ctl}")
             base.require(args.tile_inspector.is_file(), f"DockTileInspector not found: {args.tile_inspector}")
+        elif args.mode in ("verify-complex-nondisruptive", "verify-spaces-fullscreen"):
+            base.require(policy.policy_mode == "all-non-pinned",
+                         f"{args.mode} requires --policy-mode all-non-pinned")
+            base.require(args.fixture_ctl.is_file(), f"zero_slot_fixture_ctl.py not found: {args.fixture_ctl}")
+            base.require(args.tile_inspector.is_file(), f"DockTileInspector not found: {args.tile_inspector}")
+            if args.mode == "verify-spaces-fullscreen":
+                base.require(args.mc_controls.is_file(), f"mc-controls binary not found: {args.mc_controls}")
 
         ips_before = list_diagnostic_ips()
         evidence["ipsBefore"] = ips_before
@@ -885,11 +934,22 @@ def main():
                 evidence["states"], dock_pid,
                 wstate.get("uninstallResult"), wstate.get("postUnloadRPC"), wstate.get("sessionDetached"),
             )
+        elif args.mode == "verify-complex-nondisruptive":
+            complex_scenarios.run_verify_complex_nondisruptive(
+                args, before, source, dylib_path, directory, evidence, sys.modules[__name__],
+            )
+        elif args.mode == "verify-spaces-fullscreen":
+            complex_scenarios.run_verify_spaces_fullscreen(
+                args, before, source, dylib_path, directory, evidence, sys.modules[__name__],
+            )
         else:
-            # apply-once mode: reads space-observer once for target_bundle_id, applies, then unloads cleanly.
-            observer = SpaceObserverStream(args.space_observer, bundle_id or None, directory)
+            # apply-once mode: observes via space-observer, enforces ZeroSlotPolicy, applies, then cleanly unloads.
+            obs_filter = bundle_id if (policy.policy_mode == "scoped" and len(policy.include_bundle_ids) == 1) else None
+            observer = SpaceObserverStream(args.space_observer, obs_filter, directory)
             observer.start()
-            obs = observer.wait_for(bundle_id, timeout=6.0) if bundle_id else None
+            time.sleep(0.6)
+            while observer._drain_available(0.05):
+                pass
             ctx = mp.get_context("spawn")
             parent, child = ctx.Pipe(duplex=True)
             with short_frida_cache() as cache_info, (directory / "events.jsonl").open("a", buffering=1) as events:
@@ -905,11 +965,10 @@ def main():
                 client = WorkerClient(proc, parent, args.timeout, events, evidence, cache_info)
                 try:
                     client.wait_for_kind({"ready"})
-                    if obs is not None:
-                        dec = normalize_observer_decision(obs)
-                        evidence["applyOnce"] = client.call(
-                            {"cmd": "apply", "bundleId": bundle_id, "decision": dec, "targetFilter": bundle_id}
-                        )
+                    applied = []
+                    for bid, rec in sorted(observer.latest.items()):
+                        applied.append(complex_scenarios.apply_with_policy(client, policy, bid, rec))
+                    evidence["applyOnce"] = applied
                     evidence["supervision"] = client.finish_and_reap(request_uninstall=True)
                 except BaseException:
                     if "supervision" not in evidence:

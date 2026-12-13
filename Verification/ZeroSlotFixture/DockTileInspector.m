@@ -1,6 +1,7 @@
 // Strictly read-only Dock AX tile and geometry inspector.
 // Never performs AX actions, never writes attributes, never prompts for TCC,
 // never calls task_for_pid, and never injects or attaches to Dock.
+// Supports single or multiple --bundle-id filters plus --title filtering.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <libproc.h>
@@ -60,19 +61,27 @@ static NSString *resolveBundleId(NSURL *url, NSDictionary<NSString *, NSString *
 }
 
 static void printUsage(FILE *stream) {
-    fprintf(stream, "Usage: DockTileInspector [--bundle-id BUNDLE_ID] [--title TITLE] [--compact] [--summary]\n");
+    fprintf(stream, "Usage: DockTileInspector [--bundle-id BUNDLE_ID]... [--title TITLE] [--compact] [--summary]\n");
 }
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        NSString *filterBundleId = nil;
+        NSMutableArray<NSString *> *filterBundleIds = [NSMutableArray new];
+        NSMutableSet<NSString *> *filterBundleIdSet = [NSMutableSet new];
         NSString *filterTitle = nil;
         BOOL compact = NO;
         BOOL summaryOnly = NO;
 
         for (int i = 1; i < argc; ++i) {
             if (strcmp(argv[i], "--bundle-id") == 0 && i + 1 < argc) {
-                filterBundleId = [NSString stringWithUTF8String:argv[++i]];
+                NSString *raw = [NSString stringWithUTF8String:argv[++i]];
+                for (NSString *part in [raw componentsSeparatedByString:@","]) {
+                    NSString *trimmed = [part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    if (trimmed.length > 0 && ![filterBundleIdSet containsObject:trimmed]) {
+                        [filterBundleIdSet addObject:trimmed];
+                        [filterBundleIds addObject:trimmed];
+                    }
+                }
             } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
                 filterTitle = [NSString stringWithUTF8String:argv[++i]];
             } else if (strcmp(argv[i], "--compact") == 0) {
@@ -153,9 +162,14 @@ int main(int argc, const char **argv) {
 
         NSMutableArray<NSDictionary *> *tiles = [NSMutableArray arrayWithCapacity:items.count];
         NSMutableArray<NSDictionary *> *matched = [NSMutableArray new];
+        NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *perBundleMatches = [NSMutableDictionary new];
+        for (NSString *bid in filterBundleIds) {
+            perBundleMatches[bid] = [NSMutableArray new];
+        }
         NSUInteger appTileCount = 0;
         NSUInteger minimizedWindowTileCount = 0;
-        BOOL hasFilter = (filterBundleId != nil || filterTitle != nil);
+        BOOL hasBundleFilter = (filterBundleIds.count > 0);
+        BOOL hasFilter = (hasBundleFilter || filterTitle != nil);
         NSUInteger tileIndex = 0;
 
         for (id obj in items) {
@@ -204,15 +218,18 @@ int main(int argc, const char **argv) {
 
             if (hasFilter) {
                 BOOL matches = YES;
-                if (filterBundleId != nil) {
+                if (hasBundleFilter) {
                     matches = matches && [subrole isEqualToString:@"AXApplicationDockItem"] &&
-                              bundleId != nil && [bundleId isEqualToString:filterBundleId];
+                              bundleId != nil && [filterBundleIdSet containsObject:bundleId];
                 }
                 if (filterTitle != nil) {
                     matches = matches && title != nil && [title isEqualToString:filterTitle];
                 }
                 if (matches) {
                     [matched addObject:tile];
+                    if (hasBundleFilter && bundleId != nil) {
+                        [perBundleMatches[bundleId] addObject:tile];
+                    }
                 }
             }
             tileIndex++;
@@ -232,12 +249,29 @@ int main(int argc, const char **argv) {
         }
         if (hasFilter) {
             result[@"filter"] = @{
-                @"bundleId": filterBundleId ?: NSNull.null,
+                @"bundleId": (filterBundleIds.count == 1) ? filterBundleIds[0] : NSNull.null,
+                @"bundleIds": filterBundleIds,
                 @"title": filterTitle ?: NSNull.null,
             };
             result[@"slotPresent"] = (matched.count > 0) ? @YES : @NO;
             result[@"matchedTileCount"] = @(matched.count);
             result[@"matchedTiles"] = matched;
+            if (hasBundleFilter) {
+                NSMutableDictionary *bundleSlots = [NSMutableDictionary dictionaryWithCapacity:filterBundleIds.count];
+                BOOL allPresent = YES;
+                for (NSString *bid in filterBundleIds) {
+                    NSArray<NSDictionary *> *list = perBundleMatches[bid];
+                    BOOL present = (list.count > 0);
+                    if (!present) allPresent = NO;
+                    bundleSlots[bid] = @{
+                        @"slotPresent": present ? @YES : @NO,
+                        @"matchedTileCount": @(list.count),
+                        @"matchedTiles": list,
+                    };
+                }
+                result[@"bundleSlots"] = bundleSlots;
+                result[@"allSlotsPresent"] = allPresent ? @YES : @NO;
+            }
         }
 
         NSJSONWritingOptions opts = compact ? NSJSONWritingSortedKeys : (NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys);

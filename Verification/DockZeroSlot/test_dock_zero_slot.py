@@ -271,5 +271,168 @@ class WorkerReapBoundaries(unittest.TestCase):
         self.assertEqual(sup["workerStopActions"], [])
         self.assertTrue(evidence["worker"]["completed"])
 
+
+class PolicyEngineAndMultiAppBoundaries(unittest.TestCase):
+    def test_protected_apps_never_hide_under_all_non_pinned_or_include_override(self):
+        import zero_slot_policy as zp
+        required_protected = {
+            "com.apple.finder", "com.apple.dock", "com.apple.Terminal",
+            "com.tencent.xinWeChat", "com.microsoft.edgemac",
+            "so.stencil.tern", "com.tern.Tern", "com.tern.app",
+            "com.googlecode.iterm2", "com.apple.systempreferences", "com.apple.SystemSettings",
+        }
+        self.assertTrue(required_protected.issubset(zp.DEFAULT_PROTECTED_BUNDLE_IDS))
+        policy_all = zp.build_policy(
+            policy_mode="all-non-pinned",
+            include_bundle_ids=sorted(required_protected),
+        )
+        policy_scoped = zp.build_policy(
+            policy_mode="scoped",
+            include_bundle_ids=sorted(required_protected),
+        )
+        for mode_name, pol in (("all-non-pinned", policy_all), ("scoped", policy_scoped)):
+            for bid in sorted(required_protected):
+                with self.subTest(mode=mode_name, bundle=bid):
+                    v = pol.evaluate(bid, "hide", is_pinned=False)
+                    self.assertFalse(v.allow_hide)
+                    self.assertEqual(v.action, "noop")
+                    self.assertEqual(v.reason, "protected_bundle")
+                    self.assertFalse(dzs.should_hide_slot("hide", False, bid, "", policy=pol))
+
+    def test_blacklist_beats_whitelist_and_policy_file_merges_safely(self):
+        import zero_slot_policy as zp
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pfile = Path(tmpdir) / "policy.json"
+            pfile.write_text(json.dumps({
+                "policyMode": "scoped",
+                "includeBundleIds": ["com.example.AppA", "com.example.AppB", "com.tencent.xinWeChat"],
+                "excludeBundleIds": ["com.example.AppB"],
+            }))
+            pol_scoped = zp.build_policy(policy_file=pfile)
+            self.assertTrue(pol_scoped.evaluate("com.example.AppA", "hide", is_pinned=False).allow_hide)
+            self.assertFalse(pol_scoped.evaluate("com.example.AppB", "hide", is_pinned=False).allow_hide)
+            self.assertEqual(pol_scoped.evaluate("com.example.AppB", "hide", is_pinned=False).reason, "user_excluded")
+            self.assertFalse(pol_scoped.evaluate("com.example.AppC", "hide", is_pinned=False).allow_hide)
+            self.assertEqual(pol_scoped.evaluate("com.example.AppC", "hide", is_pinned=False).reason, "outside_scoped_include")
+            self.assertFalse(pol_scoped.evaluate("com.tencent.xinWeChat", "hide", is_pinned=False).allow_hide)
+            # CLI override to all-non-pinned + extra exclude.
+            pol_all = zp.build_policy(
+                policy_mode="all-non-pinned",
+                exclude_bundle_ids=["com.example.AppD"],
+                policy_file=pfile,
+            )
+            self.assertTrue(pol_all.evaluate("com.example.AppC", "hide", is_pinned=False).allow_hide)
+            self.assertFalse(pol_all.evaluate("com.example.AppB", "hide", is_pinned=False).allow_hide)
+            self.assertFalse(pol_all.evaluate("com.example.AppD", "hide", is_pinned=False).allow_hide)
+            self.assertFalse(pol_all.evaluate("com.example.AppC", "show", is_pinned=False).allow_hide)
+            self.assertFalse(pol_all.evaluate("com.example.AppC", "unknown", is_pinned=False).allow_hide)
+            self.assertFalse(pol_all.evaluate("com.example.AppC", "hide", is_pinned=True).allow_hide)
+            self.assertFalse(pol_all.evaluate(":no-bundle:????", "hide", is_pinned=False).allow_hide)
+
+    def test_multi_app_unload_and_spaces_fullscreen_verifiers(self):
+        import complex_scenarios as cs
+        a_bid, b_bid = cs.FIXTURE_A_BUNDLE, cs.FIXTURE_B_BUNDLE
+
+        def mdock(a_present, b_present, app_n, total_n, width, mini=0):
+            matched = int(a_present) + int(b_present)
+            return {
+                "dockPid": 719,
+                "applicationTileCount": app_n,
+                "totalTileCount": total_n,
+                "minimizedWindowTileCount": mini,
+                "matchedTileCount": matched,
+                "matchedTiles": [{"frame": {"width": 68.0}}] * matched,
+                "axListFrame": {"width": width},
+                "bundleSlots": {
+                    a_bid: {"slotPresent": a_present, "matchedTileCount": int(a_present)},
+                    b_bid: {"slotPresent": b_present, "matchedTileCount": int(b_present)},
+                },
+            }
+
+        steps = {
+            "step1_a_two_windows": {"observerA": {"decision": "show"}, "dock": mdock(True, False, 14, 17, 1134.0)},
+            "step2_a_close_w1_keep_w2": {"fixtureA": {"windowCount": 1}, "observerA": {"decision": "show"}, "dock": mdock(True, False, 14, 17, 1134.0)},
+            "step3_a_minimize_w2_keep": {"observerA": {"decision": "show"}, "dock": mdock(True, False, 14, 18, 1202.0, mini=1)},
+            "step4_a_close_w2_collapse": {
+                "observerA": {"decision": "hide"},
+                "dockBefore": mdock(True, False, 14, 17, 1134.0),
+                "dock": mdock(False, False, 13, 16, 1066.0),
+            },
+            "step5_b_open_while_a_collapsed": {"observerB": {"decision": "show"}, "dock": mdock(False, True, 14, 17, 1134.0)},
+            "step6_b_close_both_collapsed": {
+                "observerB": {"decision": "hide"},
+                "dockBefore": mdock(False, True, 14, 17, 1134.0),
+                "dock": mdock(False, False, 13, 16, 1066.0),
+                "status": {"data": {"stashedCount": 2, "stashedBundles": [a_bid, b_bid]}},
+            },
+            "step7_unload_restores_both": {
+                "fixtureA": {"running": True, "windowCount": 0},
+                "fixtureB": {"running": True, "windowCount": 0},
+                "dockBefore": mdock(False, False, 13, 16, 1066.0),
+                "dock": mdock(True, True, 15, 18, 1202.0),
+            },
+        }
+        un_dual = copy.deepcopy(valid_uninstall())
+        un_dual["moduleUninstall"]["data"]["restoredCount"] = 2
+        m = cs.verify_complex_nondisruptive_metrics(
+            steps, 719, un_dual, {"rejected": True, "error": "script has been destroyed"}, True, dzs.verify_post_unload_rpc,
+        )
+        self.assertEqual(m["step4ACollapsePx"], 68.0)
+        self.assertEqual(m["step6BCollapsePx"], 68.0)
+        self.assertEqual(m["step7DualRestorePx"], 136.0)
+
+        # Partial restore (only 1 of 2 apps restored on unload) MUST FAIL.
+        bad_restore = copy.deepcopy(steps)
+        bad_restore["step7_unload_restores_both"]["dock"] = mdock(True, False, 14, 17, 1134.0)
+        with self.assertRaises(RuntimeError):
+            cs.verify_complex_nondisruptive_metrics(bad_restore, 719, un_dual, {"rejected": True}, True, dzs.verify_post_unload_rpc)
+
+        # Fullscreen + Cross-Space verifier check.
+        sp_steps = {
+            "space1_a_on_space_a": {"observerA": {"decision": "show"}, "dock": mdock(True, False, 14, 17, 1134.0)},
+            "space2_b_collapsed": {
+                "observerA": {"decision": "hide"},
+                "dockBefore": mdock(True, False, 14, 17, 1134.0),
+                "dock": mdock(False, False, 13, 16, 1066.0),
+            },
+            "space3_return_a_restored": {
+                "observerA": {"decision": "show"},
+                "dockBefore": mdock(False, False, 13, 16, 1066.0),
+                "dock": mdock(True, False, 14, 17, 1134.0),
+            },
+            "space4_temp_b_removed": {"originalTopology": [1], "finalTopology": [1]},
+            "fs1_both_open_on_a": {
+                "observerA": {"decision": "show"}, "observerB": {"decision": "show"},
+                "dock": mdock(True, True, 15, 18, 1202.0),
+            },
+            "fs2_a_fullscreen_b_hidden": {
+                "observerA": {"decision": "show"}, "observerB": {"decision": "hide"},
+                "status": {"data": {"presentAppBundles": ["com.apple.finder", "com.tencent.xinWeChat", a_bid], "stashedBundles": [b_bid]}},
+            },
+            "fs3_exit_fullscreen_both_restored": {
+                "observerA": {"decision": "show"}, "observerB": {"decision": "show"},
+                "dock": mdock(True, True, 15, 18, 1202.0),
+                "status": {"data": {"stashedCount": 0, "stashedBundles": []}},
+            },
+            "fs4_unloaded": {"originalTopology": [1], "finalTopology": [1]},
+        }
+        un_fs = copy.deepcopy(valid_uninstall())
+        un_fs["moduleUninstall"]["data"]["restoredCount"] = 0
+        sm = cs.verify_spaces_fullscreen_metrics(
+            sp_steps, 719, un_fs, {"rejected": True, "error": "script has been destroyed"}, True, dzs.verify_post_unload_rpc,
+        )
+        self.assertTrue(sm["fullscreenDockBarPresentA"] and sm["fullscreenDockBarStashedB"])
+
+        # If WeChat were stashed or topology drifted during fullscreen -> MUST FAIL.
+        bad_fs = copy.deepcopy(sp_steps)
+        bad_fs["fs2_a_fullscreen_b_hidden"]["status"]["data"]["stashedBundles"] = [b_bid, "com.tencent.xinWeChat"]
+        with self.assertRaises(RuntimeError):
+            cs.verify_spaces_fullscreen_metrics(bad_fs, 719, un_fs, {"rejected": True}, True, dzs.verify_post_unload_rpc)
+        bad_topo = copy.deepcopy(sp_steps)
+        bad_topo["fs4_unloaded"]["finalTopology"] = [1, 2]
+        with self.assertRaises(RuntimeError):
+            cs.verify_spaces_fullscreen_metrics(bad_topo, 719, un_fs, {"rejected": True}, True, dzs.verify_post_unload_rpc)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
-"""Deterministic controller for ZeroSlotFixture.app over its local UNIX domain socket.
+"""Deterministic controller for ZeroSlotFixture.app and ZeroSlotFixtureB.app.
+
+Supports simultaneous control of both independent unpinned test apps via:
+  --app ZeroSlotFixture   (default; socket /tmp/ew-zero-slot-fixture.sock)
+  --app ZeroSlotFixtureB  (socket /tmp/ew-zero-slot-fixture-b.sock)
+  --bundle-path PATH      (or full .app path via --app for backward compatibility)
+  --socket PATH           (explicit socket override)
 
 Commands:
-  start            Launch ZeroSlotFixture.app (0 windows, non-activating) and wait until ready
-  status           Query pid, windowCount, minimizedCount, socket, and windowIds
-  open-window      Create one non-activating standard window (orderBack:nil)
-  minimize-window  Minimize the latest unminimized window and wait for completion
-  close-windows    Close all fixture windows while keeping the process alive
-  quit             Cleanly terminate ZeroSlotFixture and confirm process/socket cleanup
+  start              Launch fixture app (0 windows, non-activating) and wait until ready
+  status             Query pid, bundleId, socket, windowCount, minimizedCount, fullscreenCount, windows
+  open-window        Create one non-activating standard window [--id NAME] [--title TITLE]
+  close-window       Close a specific named window --id NAME
+  minimize-window    Minimize a window [--id NAME] and wait for completion
+  unminimize-window  Unminimize a window [--id NAME] and wait for completion
+  enter-fullscreen   Transition named window --id NAME into native fullscreen
+  exit-fullscreen    Exit native fullscreen for named window --id NAME
+  close-windows      Close all fixture windows while keeping the process alive
+  quit               Auto-exit any fullscreen window, terminate fixture, and verify cleanup
 """
 import argparse
 import errno
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import socket
 import stat
@@ -22,15 +33,56 @@ import sys
 import time
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_APP = REPO_ROOT / "build/zero-slot-fixture/ZeroSlotFixture.app"
-DEFAULT_SOCKET = "/tmp/ew-zero-slot-fixture.sock"
+KNOWN_APPS = {
+    "ZeroSlotFixture": {
+        "bundle_path": REPO_ROOT / "build/zero-slot-fixture/ZeroSlotFixture.app",
+        "socket": "/tmp/ew-zero-slot-fixture.sock",
+    },
+    "ZeroSlotFixtureB": {
+        "bundle_path": REPO_ROOT / "build/zero-slot-fixture/ZeroSlotFixtureB.app",
+        "socket": "/tmp/ew-zero-slot-fixture-b.sock",
+    },
+}
 
 
 def emit(obj):
     print(json.dumps(obj, ensure_ascii=False, sort_keys=True), flush=True)
 
 
-def send_command(sock_path: str, payload: str, timeout: float = 5.0) -> dict:
+def resolve_target(args):
+    if args.bundle_path:
+        app_path = Path(args.bundle_path)
+    elif args.app in KNOWN_APPS:
+        app_path = KNOWN_APPS[args.app]["bundle_path"]
+    else:
+        app_path = Path(args.app)
+
+    if args.socket:
+        sock_path = args.socket
+    elif args.app in KNOWN_APPS:
+        sock_path = KNOWN_APPS[args.app]["socket"]
+    elif app_path.name == "ZeroSlotFixtureB.app":
+        sock_path = KNOWN_APPS["ZeroSlotFixtureB"]["socket"]
+    else:
+        sock_path = KNOWN_APPS["ZeroSlotFixture"]["socket"]
+    return app_path, sock_path
+
+
+def resolve_executable(app_path: Path) -> Path:
+    plist_path = app_path / "Contents/Info.plist"
+    if plist_path.is_file():
+        try:
+            with plist_path.open("rb") as f:
+                info = plistlib.load(f)
+            exe_name = info.get("CFBundleExecutable")
+            if isinstance(exe_name, str) and exe_name:
+                return app_path / "Contents/MacOS" / exe_name
+        except Exception:
+            pass
+    return app_path / "Contents/MacOS" / app_path.stem
+
+
+def send_command(sock_path: str, payload: str, timeout: float = 10.0) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
         s.connect(sock_path)
@@ -59,20 +111,19 @@ def pid_alive(pid: int) -> bool:
         return True
 
 
-def cmd_start(args) -> int:
-    app_path = Path(args.app)
-    exe = app_path / "Contents/MacOS/ZeroSlotFixture"
+def cmd_start(args, app_path: Path, sock_path: str) -> int:
+    exe = resolve_executable(app_path)
     if not exe.is_file() or not os.access(exe, os.X_OK):
         emit({
             "ok": False,
             "command": "start",
             "error": "fixture_binary_missing",
             "appPath": str(app_path),
-            "socket": args.socket,
+            "executable": str(exe),
+            "socket": sock_path,
         })
         return 2
 
-    sock_path = args.socket
     if os.path.lexists(sock_path):
         st = os.lstat(sock_path)
         if not stat.S_ISSOCK(st.st_mode):
@@ -155,9 +206,9 @@ def cmd_start(args) -> int:
     return 1
 
 
-def cmd_status(args) -> int:
+def cmd_status(args, sock_path: str) -> int:
     try:
-        resp = send_command(args.socket, "status", timeout=args.timeout)
+        resp = send_command(sock_path, "status", timeout=args.timeout)
         emit(resp)
         return 0 if resp.get("ok") else 1
     except OSError as exc:
@@ -168,31 +219,32 @@ def cmd_status(args) -> int:
             "pid": None,
             "windowCount": 0,
             "minimizedCount": 0,
-            "socket": args.socket,
+            "fullscreenCount": 0,
+            "windows": [],
+            "socket": sock_path,
             "error": "not_running",
             "errno": getattr(exc, "errno", None),
         })
         return 1
 
 
-def cmd_simple(args, name: str, payload: str) -> int:
+def cmd_json(args, sock_path: str, name: str, body: dict) -> int:
     try:
-        resp = send_command(args.socket, payload, timeout=args.timeout)
+        resp = send_command(sock_path, json.dumps(body, ensure_ascii=False), timeout=args.timeout)
         emit(resp)
         return 0 if resp.get("ok") else 1
     except OSError as exc:
         emit({
             "ok": False,
             "command": name,
-            "socket": args.socket,
+            "socket": sock_path,
             "error": "socket_unreachable",
             "detail": str(exc),
         })
         return 1
 
 
-def cmd_quit(args) -> int:
-    sock_path = args.socket
+def cmd_quit(args, sock_path: str) -> int:
     pid = None
     try:
         st = send_command(sock_path, "status", timeout=2.0)
@@ -215,12 +267,14 @@ def cmd_quit(args) -> int:
         })
         return 0
 
+    exited_fs_count = 0
     try:
-        send_command(sock_path, "quit", timeout=3.0)
+        qresp = send_command(sock_path, "quit", timeout=max(args.timeout, 12.0))
+        exited_fs_count = qresp.get("exitedFullscreenCount", 0)
     except OSError:
         pass
 
-    deadline = time.monotonic() + args.timeout
+    deadline = time.monotonic() + max(args.timeout, 8.0)
     exited = False
     if isinstance(pid, int) and pid > 0:
         while time.monotonic() < deadline:
@@ -234,7 +288,7 @@ def cmd_quit(args) -> int:
             except ProcessLookupError:
                 exited = True
             if not exited:
-                sig_deadline = time.monotonic() + 2.0
+                sig_deadline = time.monotonic() + 3.0
                 while time.monotonic() < sig_deadline:
                     if not pid_alive(pid):
                         exited = True
@@ -256,6 +310,7 @@ def cmd_quit(args) -> int:
         "command": "quit",
         "pid": pid,
         "exited": exited,
+        "exitedFullscreenCount": exited_fs_count,
         "socketRemoved": socket_removed,
         "socket": sock_path,
     })
@@ -263,39 +318,75 @@ def cmd_quit(args) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Deterministic controller for ZeroSlotFixture.app")
-    parser.add_argument("--socket", default=DEFAULT_SOCKET, help=f"UNIX socket path (default: {DEFAULT_SOCKET})")
-    parser.add_argument("--app", default=str(DEFAULT_APP), help=f"Path to ZeroSlotFixture.app (default: {DEFAULT_APP})")
-    parser.add_argument("--timeout", type=float, default=8.0, help="Operation timeout in seconds (default: 8.0)")
+    parser = argparse.ArgumentParser(description="Deterministic controller for ZeroSlotFixture / ZeroSlotFixtureB")
+    parser.add_argument("--app", default="ZeroSlotFixture", help="Named app (ZeroSlotFixture|ZeroSlotFixtureB) or .app path")
+    parser.add_argument("--bundle-path", default=None, help="Explicit path to .app bundle (overrides --app path)")
+    parser.add_argument("--socket", default=None, help="Explicit UNIX socket path override")
+    parser.add_argument("--timeout", type=float, default=10.0, help="Operation timeout in seconds (default: 10.0)")
 
     sub = parser.add_subparsers(dest="command", required=True)
-    p_start = sub.add_parser("start", help="Launch ZeroSlotFixture.app with 0 windows")
+    p_start = sub.add_parser("start", help="Launch fixture app with 0 windows")
     p_start.add_argument("--title", default=None, help="Default window title prefix")
     p_start.add_argument("--reuse", action="store_true", help="Return existing status if already running")
 
     sub.add_parser("status", help="Inspect running fixture state")
 
     p_open = sub.add_parser("open-window", help="Open one non-activating standard window")
+    p_open.add_argument("--id", dest="win_id", default=None, help="Named window ID (default: w1, then w2...)")
     p_open.add_argument("--title", default=None, help="Optional explicit window title")
 
-    sub.add_parser("minimize-window", help="Minimize one open window on current desktop")
+    p_close = sub.add_parser("close-window", help="Close a single named window")
+    p_close.add_argument("--id", dest="win_id", required=True, help="Window ID to close")
+
+    p_min = sub.add_parser("minimize-window", help="Minimize one window on current desktop")
+    p_min.add_argument("--id", dest="win_id", default=None, help="Optional window ID to minimize")
+
+    p_unmin = sub.add_parser("unminimize-window", help="Unminimize one window on current desktop")
+    p_unmin.add_argument("--id", dest="win_id", default=None, help="Optional window ID to unminimize")
+
+    p_fs_in = sub.add_parser("enter-fullscreen", help="Transition a named window into native fullscreen")
+    p_fs_in.add_argument("--id", dest="win_id", required=True, help="Window ID to enter fullscreen")
+
+    p_fs_out = sub.add_parser("exit-fullscreen", help="Exit native fullscreen for a named window")
+    p_fs_out.add_argument("--id", dest="win_id", required=True, help="Window ID to exit fullscreen")
+
     sub.add_parser("close-windows", help="Close all windows while keeping process alive")
-    sub.add_parser("quit", help="Gracefully terminate ZeroSlotFixture and remove socket")
+    sub.add_parser("quit", help="Gracefully exit fullscreen, terminate fixture, and remove socket")
 
     args = parser.parse_args()
+    app_path, sock_path = resolve_target(args)
+
     if args.command == "start":
-        return cmd_start(args)
+        return cmd_start(args, app_path, sock_path)
     if args.command == "status":
-        return cmd_status(args)
+        return cmd_status(args, sock_path)
     if args.command == "open-window":
-        payload = json.dumps({"cmd": "open-window", "title": args.title}) if args.title else "open-window"
-        return cmd_simple(args, "open-window", payload)
+        body = {"cmd": "open-window"}
+        if args.win_id:
+            body["id"] = args.win_id
+        if args.title:
+            body["title"] = args.title
+        return cmd_json(args, sock_path, "open-window", body)
+    if args.command == "close-window":
+        return cmd_json(args, sock_path, "close-window", {"cmd": "close-window", "id": args.win_id})
     if args.command == "minimize-window":
-        return cmd_simple(args, "minimize-window", "minimize-window")
+        body = {"cmd": "minimize-window"}
+        if args.win_id:
+            body["id"] = args.win_id
+        return cmd_json(args, sock_path, "minimize-window", body)
+    if args.command == "unminimize-window":
+        body = {"cmd": "unminimize-window"}
+        if args.win_id:
+            body["id"] = args.win_id
+        return cmd_json(args, sock_path, "unminimize-window", body)
+    if args.command == "enter-fullscreen":
+        return cmd_json(args, sock_path, "enter-fullscreen", {"cmd": "enter-fullscreen", "id": args.win_id})
+    if args.command == "exit-fullscreen":
+        return cmd_json(args, sock_path, "exit-fullscreen", {"cmd": "exit-fullscreen", "id": args.win_id})
     if args.command == "close-windows":
-        return cmd_simple(args, "close-windows", "close-windows")
+        return cmd_json(args, sock_path, "close-windows", {"cmd": "close-windows"})
     if args.command == "quit":
-        return cmd_quit(args)
+        return cmd_quit(args, sock_path)
     return 2
 
 

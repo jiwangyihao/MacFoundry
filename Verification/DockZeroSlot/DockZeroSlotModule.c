@@ -362,6 +362,37 @@ int ew_dzs_probe_v1(const char *challenge, char *out_buf, size_t out_cap) {
     return rc;
 }
 
+static bool is_protected_bundle_id(const char *bundle_id) {
+    if (!bundle_id || bundle_id[0] == '\0') return true;
+    if (strncmp(bundle_id, ":no-bundle:", 11) == 0) return true;
+    static const char *const kProtected[] = {
+        "com.apple.finder",
+        "com.apple.dock",
+        "com.apple.Terminal",
+        "com.tencent.xinWeChat",
+        "com.microsoft.edgemac",
+        "so.stencil.tern",
+        "com.tern.Tern",
+        "com.tern.app",
+        "com.googlecode.iterm2",
+        "com.apple.systempreferences",
+        "com.apple.SystemSettings",
+    };
+    for (size_t i = 0; i < sizeof(kProtected) / sizeof(kProtected[0]); ++i) {
+        if (strcmp(bundle_id, kProtected[i]) == 0) return true;
+    }
+    return false;
+}
+
+typedef struct {
+    unsigned long tile_count;
+    float bar_width;
+    float dest_width;
+    int stashed_n;
+    int present_n;
+    char present_bundles[MAX_STASHED_TILES][128];
+} StatusSnapshot;
+
 __attribute__((visibility("default")))
 int ew_dzs_status_v1(char *out_buf, size_t out_cap) {
     if (!out_buf || out_cap == 0) return -1;
@@ -369,16 +400,24 @@ int ew_dzs_status_v1(char *out_buf, size_t out_cap) {
     uintptr_t dock_base = 0;
     id dock_bar = find_live_dock_bar(&dock_base);
     if (!dock_bar) { objc_autoreleasePoolPop(pool); return -5; }
-    __block unsigned long tile_count = 0;
-    __block float bar_width = 0.0f;
-    __block float dest_width = 0.0f;
-    __block int stashed_n = 0;
+    StatusSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    StatusSnapshot *snap_ptr = &snap;
     int wait_rc = run_on_dock_animation_thread(dock_bar, ^{
         id tiles = msg_id_0(dock_bar, "tiles");
-        tile_count = tiles ? msg_ulong_0(tiles, "count") : 0;
-        bar_width = msg_float_0(dock_bar, "barWidth");
-        dest_width = msg_float_0(dock_bar, "destinationBarWidth");
-        stashed_n = count_stashed();
+        unsigned long cnt = tiles ? msg_ulong_0(tiles, "count") : 0;
+        snap_ptr->tile_count = cnt;
+        snap_ptr->bar_width = msg_float_0(dock_bar, "barWidth");
+        snap_ptr->dest_width = msg_float_0(dock_bar, "destinationBarWidth");
+        snap_ptr->stashed_n = count_stashed();
+        for (unsigned long i = 0; i < cnt && snap_ptr->present_n < MAX_STASHED_TILES; ++i) {
+            id tile = msg_id_ulong(tiles, "objectAtIndex:", i);
+            const char *bid = nsstring_utf8(msg_id_0(tile, "bundleIdentifier"));
+            if (bid && bid[0] != '\0') {
+                snprintf(snap_ptr->present_bundles[snap_ptr->present_n], 128, "%s", bid);
+                snap_ptr->present_n += 1;
+            }
+        }
     });
     if (wait_rc != 0) { objc_autoreleasePoolPop(pool); return wait_rc; }
     char *cur = out_buf;
@@ -388,7 +427,7 @@ int ew_dzs_status_v1(char *out_buf, size_t out_cap) {
     snprintf(hdr, sizeof(hdr),
              "{\"protocolVersion\":1,\"tileCount\":%lu,\"barWidth\":%.2f,\"destinationBarWidth\":%.2f,"
              "\"stashedCount\":%d,\"hideOps\":%d,\"restoreOps\":%d,\"dropOps\":%d,\"stashedBundles\":[",
-             tile_count, bar_width, dest_width, stashed_n, g_hide_ops, g_restore_ops, g_drop_ops);
+             snap.tile_count, snap.bar_width, snap.dest_width, snap.stashed_n, g_hide_ops, g_restore_ops, g_drop_ops);
     int rc = append_raw(&cur, &rem, hdr);
     bool first = true;
     for (int i = 0; i < MAX_STASHED_TILES && rc == 0; ++i) {
@@ -396,6 +435,11 @@ int ew_dzs_status_v1(char *out_buf, size_t out_cap) {
         if (!first) rc = append_raw(&cur, &rem, ",");
         first = false;
         if (rc == 0) rc = append_json_string(&cur, &rem, g_stash[i].bundle_id);
+    }
+    if (rc == 0) rc = append_raw(&cur, &rem, "],\"presentAppBundles\":[");
+    for (int i = 0; i < snap.present_n && rc == 0; ++i) {
+        if (i > 0) rc = append_raw(&cur, &rem, ",");
+        if (rc == 0) rc = append_json_string(&cur, &rem, snap.present_bundles[i]);
     }
     if (rc == 0) rc = append_raw(&cur, &rem, "]}");
     objc_autoreleasePoolPop(pool);
@@ -410,12 +454,17 @@ int ew_dzs_apply_decision_v1(const char *bundle_id, const char *decision, const 
     id dock_bar = find_live_dock_bar(NULL);
     if (!dock_bar) { objc_autoreleasePoolPop(pool); return -5; }
 
+    if (strcmp(decision, "hide") == 0 && is_protected_bundle_id(bundle_id)) {
+        snprintf(out_buf, out_cap,
+                 "{\"protocolVersion\":1,\"action\":\"skipped_protected\",\"changed\":false,\"affected\":0,\"skippedProtected\":true}");
+        objc_autoreleasePoolPop(pool);
+        return 0;
+    }
     if (target_filter && target_filter[0] != '\0' && strcmp(bundle_id, target_filter) != 0) {
         snprintf(out_buf, out_cap, "{\"protocolVersion\":1,\"action\":\"skipped_out_of_scope\",\"changed\":false}");
         objc_autoreleasePoolPop(pool);
         return 0;
     }
-
     const bool want_hide = (strcmp(decision, "hide") == 0);
     const ptrdiff_t layer_off = get_tile_ivar_offset("_layer");
     const ptrdiff_t ind_off = get_tile_ivar_offset("_indicatorLayer");
@@ -562,11 +611,23 @@ int ew_dzs_uninstall_v1(char *out_buf, size_t out_cap) {
     __block int restored = 0;
     __block unsigned long tiles_after = 0;
     int wait_rc = run_on_dock_animation_thread(dock_bar, ^{
+        int order[MAX_STASHED_TILES];
+        int order_n = 0;
         for (int s = 0; s < MAX_STASHED_TILES; ++s) {
-            if (g_stash[s].in_use) {
-                if (restore_stashed_entry_locked(dock_bar, &g_stash[s])) {
-                    restored += 1;
-                }
+            if (g_stash[s].in_use) order[order_n++] = s;
+        }
+        for (int a = 1; a < order_n; ++a) {
+            int key = order[a];
+            int b = a - 1;
+            while (b >= 0 && g_stash[order[b]].saved_index > g_stash[key].saved_index) {
+                order[b + 1] = order[b];
+                --b;
+            }
+            order[b + 1] = key;
+        }
+        for (int k = 0; k < order_n; ++k) {
+            if (restore_stashed_entry_locked(dock_bar, &g_stash[order[k]])) {
+                restored += 1;
             }
         }
         if (restored > 0) {
