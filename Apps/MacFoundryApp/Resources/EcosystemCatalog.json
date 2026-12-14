@@ -1,0 +1,5999 @@
+{
+  "schemaVersion": 1,
+  "planSHA256": "86af9a4016df193d70eb73af76027fe4202a487999c0a3315ebe9a6e3ce5bf77",
+  "entries": [
+    {
+      "id": "history-D01-D31",
+      "kind": "candidate",
+      "name": "_fullscreenER",
+      "aliases": [
+        "fullscreenER",
+        "captainFullscreen"
+      ],
+      "bundleIds": [
+        "org.w0lf._fullscreenER",
+        "org.w0lf.fullscreenER"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf._fullscreenER",
+          "versions": [
+            "0.1"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        },
+        {
+          "bundleId": "org.w0lf.fullscreenER",
+          "versions": [
+            "1.1.1",
+            "1.2.1",
+            "1.2.2",
+            "1.2.3",
+            "1.2.4"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "AppKit 窗口",
+      "feature": "_fullscreenER（文件名 captainFullscreen）允许调整尺寸；fullscreenER 改善绿钮和全屏",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/fullscreenER",
+        "https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "非标准面板的尺寸约束和全屏资格逐宿主验证",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D02",
+      "kind": "candidate",
+      "name": "Afloat",
+      "aliases": [],
+      "bundleIds": [
+        "net.infinite-labs.Afloat"
+      ],
+      "packages": [
+        {
+          "bundleId": "net.infinite-labs.Afloat",
+          "versions": [
+            "2.3",
+            "2.5.2"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "Cocoa 应用",
+      "feature": "窗口置顶、焦点跟随鼠标等菜单命令",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/afloat",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/024164f5cffb6ee6bfa57de26b7744a73ce828f0/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/eee6fcbab88fb4c93d71269f9a4bc366896e1a17/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/8e587dc7ded4a2324a3f774fe6224bd13777372c/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": "P1",
+      "reason": "焦点跟随与多种窗口命令需适配；可先做 NSWindow.level 置顶",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D03",
+      "kind": "candidate",
+      "name": "AfloatX",
+      "aliases": [],
+      "bundleIds": [
+        "com.github.jslegendre.AfloatX"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.github.jslegendre.AfloatX",
+          "versions": [
+            "1.0.2",
+            "1.0.3",
+            "1.0.7",
+            "1.1.0",
+            "1.2.8",
+            "1.2.9",
+            "1.2.95",
+            "1.2.97",
+            "1.3.0",
+            "1.3.1",
+            "1.3.4",
+            "1.3.5",
+            "1.3.6",
+            "1.4.0",
+            "1.4.1",
+            "1.4.2",
+            "1.5",
+            "1.6"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "Cocoa 应用（Dock 图标菜单入口）",
+      "feature": "浮窗、置底、跨空间、反色、穿透、描边、透明",
+      "sourceURLs": [
+        "https://github.com/jslegendre/AfloatX",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "置底、反色及菜单整合待适配；可先做置顶、透明、穿透、所有空间",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D05-D06",
+      "kind": "candidate",
+      "name": "BatteryExtra",
+      "aliases": [],
+      "bundleIds": [
+        "com.kuglee.batteryextra",
+        "com.kuglee.BatteryExtra"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.kuglee.batteryextra",
+          "versions": [
+            "1.3.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.systemuiserver"
+          ]
+        },
+        {
+          "bundleId": "com.kuglee.BatteryExtra",
+          "versions": [
+            "1.0",
+            "1.1.1",
+            "1.2"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        }
+      ],
+      "host": "SystemUIServer 电池状态项",
+      "feature": "扩展电池指示器",
+      "sourceURLs": [
+        "https://github.com/kuglee/BatteryExtra",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/6ca514a10dc35b536d61c7d3e0899720651a72a2/packages_v2.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "WTFPL",
+      "priority": "P1",
+      "reason": "现代控制中心非旧菜单项，需重新核对宿主",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D07",
+      "kind": "candidate",
+      "name": "BetterDictionary",
+      "aliases": [],
+      "bundleIds": [
+        "com.pooriaazimi.betterdictionary"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.pooriaazimi.betterdictionary",
+          "versions": [
+            "0.992"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Dictionary"
+          ]
+        }
+      ],
+      "host": "Dictionary",
+      "feature": "改善词典使用，目录未详列操作",
+      "sourceURLs": [
+        "https://github.com/pooriaazimi/BetterDictionary",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "词典视图与功能契约待核",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D08-D09",
+      "kind": "candidate",
+      "name": "binventory",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.binventory",
+        "com.alexzielenski.binventory"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.binventory",
+          "versions": [
+            "2.6.7"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.dock"
+          ]
+        },
+        {
+          "bundleId": "com.alexzielenski.binventory",
+          "versions": [
+            "1.0",
+            "2.1",
+            "2.2",
+            "2.4"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        }
+      ],
+      "host": "Dock 废纸篓",
+      "feature": "显示废纸篓项目数角标",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/binventory_SIMBL",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/56d652b0105a466e30c6333ff93b0b5bf88e67e1/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "MIT（README）",
+      "priority": "P1",
+      "reason": "文件计数不等于可修改系统废纸篓图块",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D10",
+      "kind": "candidate",
+      "name": "BlurFocus",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.BlurFocus"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.BlurFocus",
+          "versions": [
+            "1.0",
+            "1.0.1",
+            "1.0.18"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "Cocoa 应用",
+      "feature": "失焦窗口模糊",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/BlurFocus",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "背景材质不能等同整窗内容模糊",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D11",
+      "kind": "candidate",
+      "name": "cDock",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.cDock"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.cDock",
+          "versions": [
+            "0.11.4",
+            "3.0.4"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.dock"
+          ]
+        }
+      ],
+      "host": "Dock",
+      "feature": "旧集合中的 Dock 外观插件（0.11.4）；同 ID 曾登记 3.0.4",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/cDock",
+        "https://github.com/w0lfschild/myRepo/blob/68ac511f65b6f35bfb6bac1a69ea62260e07c4e7/mytweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/e8a5e589b46a1e0be40c73cb052b0ba48c205fb3/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/b0b2125cf8cd204341559c4bf71628b5fdbcad34/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "旧集合有 bundle，具体主题与现代 Dock 布局不保证对应；GUI 分发另列",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D14",
+      "kind": "candidate",
+      "name": "ChromeDimBackground",
+      "aliases": [],
+      "bundleIds": [
+        "org.michaelphines.ChromeDimBackground"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.michaelphines.ChromeDimBackground",
+          "versions": [
+            "0.1.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.google.Chrome",
+            "com.google.Chrome.canary"
+          ]
+        }
+      ],
+      "host": "Chrome / Canary",
+      "feature": "非活动主题窗口随焦点变暗",
+      "sourceURLs": [
+        "https://github.com/ppvasudevan/ChromeDimBackground",
+        "https://github.com/w0lfschild/ChromeDimBackground",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "Chromium 主题栏非标准 AppKit",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D15-D16",
+      "kind": "candidate",
+      "name": "cleanHUD",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.cleanHUD",
+        "org.w0lf.template"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.cleanHUD",
+          "versions": [
+            "0.1.32",
+            "0.10.4",
+            "0.10.6",
+            "0.11.1",
+            "0.11.2",
+            "0.11.3",
+            "0.11.4",
+            "0.2.4",
+            "0.2.9",
+            "0.3.4",
+            "0.4.2",
+            "0.4.3",
+            "0.5.2",
+            "0.5.3",
+            "0.6.1",
+            "0.7.2",
+            "0.7.3",
+            "0.9.1",
+            "1.0.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.loginwindow"
+          ]
+        },
+        {
+          "bundleId": "org.w0lf.template",
+          "versions": [
+            "0.1.32"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.loginwindow"
+          ]
+        }
+      ],
+      "host": "loginwindow（apps 又写 OSDUIHelper）",
+      "feature": "精简音量、亮度 HUD；template 是旧 cleanHUD 条目",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/cleanHUD",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/68ac511f65b6f35bfb6bac1a69ea62260e07c4e7/mytweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/6956e8ff0acd69bfa309507a3a34cf812ac9afe3/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a8f01ec46d329ad370476c4afa408a1ebaea23fd/test/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "HUD 绘制宿主跨代变化，需核实",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D17",
+      "kind": "candidate",
+      "name": "Color Menu",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.ColorMenuItems"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.ColorMenuItems",
+          "versions": [
+            "0.6.9",
+            "0.7.1",
+            "0.7.4"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "菜单栏状态项",
+      "feature": "状态图标匹配强调色",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/colorMenu",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "GPL-2.0",
+      "priority": "P1",
+      "reason": "只可直接管理自有 NSStatusItem，第三方项逐应用",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D18-D19",
+      "kind": "candidate",
+      "name": "colorfulSidebar",
+      "aliases": [
+        "colorfulSidebar9"
+      ],
+      "bundleIds": [
+        "org.w0lf.colorfulSidebar9",
+        "jp.cvz.colorfulSidebar9"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.colorfulSidebar9",
+          "versions": [
+            "1.3.3",
+            "1.5.0",
+            "1.6.1",
+            "1.7.0",
+            "1.7.1",
+            "2.0.2",
+            "2.0.3",
+            "2.1.2"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.appkit.xpc.openAndSavePanelService",
+            "com.apple.finder",
+            "com.apple.security.pboxd"
+          ]
+        },
+        {
+          "bundleId": "jp.cvz.colorfulSidebar9",
+          "versions": [
+            "1.3.2"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        }
+      ],
+      "host": "Finder、打开/保存面板",
+      "feature": "旧版彩色侧边栏图标",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/colorfulSidebar",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/da684e12008321d471cee696451202c123dbee37/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/6956e8ff0acd69bfa309507a3a34cf812ac9afe3/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a8f01ec46d329ad370476c4afa408a1ebaea23fd/test/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "跨 Finder 和独立面板进程，需另验",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D20",
+      "kind": "candidate",
+      "name": "colorfulSidebarX",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.colorfulSidebarX"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.colorfulSidebarX",
+          "versions": [
+            "2.0.2",
+            "2.1.1",
+            "2.2.0",
+            "2.4.0",
+            "2.4.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.appkit.xpc.openAndSavePanelService",
+            "com.apple.finder",
+            "com.apple.security.pboxd"
+          ]
+        }
+      ],
+      "host": "Finder、打开/保存面板",
+      "feature": "colorfulSidebarX 恢复彩色图标",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "新 ID 单列，未证实与旧版完全等价；同需多宿主",
+      "evidenceGaps": [
+        "仅有目录证据，项目仓库未知",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D21",
+      "kind": "candidate",
+      "name": "ColorTracks",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.ColorTracks"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.ColorTracks",
+          "versions": [
+            "1.0.3",
+            "1.1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple..NowPlayingWidgetContainer"
+          ]
+        }
+      ],
+      "host": "Now Playing Widget（原 ID 有双点）",
+      "feature": "给正在播放组件上色",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/ColorTracks",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "组件宿主及视图版本待识别",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D22",
+      "kind": "candidate",
+      "name": "cosyTabs",
+      "aliases": [],
+      "bundleIds": [
+        "me.inket.cosyTabs"
+      ],
+      "packages": [
+        {
+          "bundleId": "me.inket.cosyTabs",
+          "versions": [
+            "1.4.2"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Safari"
+          ]
+        }
+      ],
+      "host": "Safari 6–10",
+      "feature": "恢复 Safari 5 式紧凑标签",
+      "sourceURLs": [
+        "https://github.com/inket/cosyTabs",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/inket/cosyTabs/blob/master/LICENSE",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "GPL-3.0-or-later",
+      "priority": "P2",
+      "reason": "旧 Safari 标签层次已更替；新紧凑布局另议",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D23",
+      "kind": "candidate",
+      "name": "CustomNC",
+      "aliases": [],
+      "bundleIds": [
+        "me.inket.CustomNC"
+      ],
+      "packages": [
+        {
+          "bundleId": "me.inket.CustomNC",
+          "versions": [
+            "1.4",
+            "1.5"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.notificationcenterui"
+          ]
+        }
+      ],
+      "host": "Notification Center",
+      "feature": "个性化通知横幅及提醒",
+      "sourceURLs": [
+        "https://github.com/inket/CustomNC",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/inket/CustomNC/blob/master/LICENSE",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "GPL-3.0-or-later",
+      "priority": "P1",
+      "reason": "系统通知界面跨版本不稳定",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D25",
+      "kind": "candidate",
+      "name": "DarkDock",
+      "aliases": [],
+      "bundleIds": [
+        "ca.adambell.DarkDock"
+      ],
+      "packages": [
+        {
+          "bundleId": "ca.adambell.DarkDock",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.dock",
+            "com.apple.dock.extra"
+          ]
+        }
+      ],
+      "host": "Dock / dock.extra",
+      "feature": "单独强制 Dock 深色",
+      "sourceURLs": [
+        "https://github.com/b3ll/DarkDock",
+        "https://github.com/w0lfschild/DarkDock",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "系统深色模式不等于仅 Dock 生效",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D26",
+      "kind": "candidate",
+      "name": "darkNC",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.darkNC"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.darkNC",
+          "versions": [
+            "1.0",
+            "1.1.2"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.notificationcenterui"
+          ]
+        }
+      ],
+      "host": "旧 Notification Center",
+      "feature": "恢复通知中心深色",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/darkNC",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P2",
+      "reason": "面向 10.12，今有系统深色外观",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D28",
+      "kind": "candidate",
+      "name": "DoctorDark",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.drdark"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.drdark",
+          "versions": [
+            "0.2.178",
+            "0.2.36",
+            "0.2.61"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "旧版 Cocoa 应用",
+      "feature": "为旧系统提供深色模式",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/DoctorDark",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P2",
+      "reason": "系统已有原生深色模式",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D33",
+      "kind": "candidate",
+      "name": "GlobalNoFullscreenButton",
+      "aliases": [],
+      "bundleIds": [
+        "me.inket.GlobalNoFullscreenButton"
+      ],
+      "packages": [
+        {
+          "bundleId": "me.inket.GlobalNoFullscreenButton",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "标准窗口",
+      "feature": "隐藏独立全屏按钮",
+      "sourceURLs": [
+        "https://github.com/inket/GlobalNoFullscreenButton",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/inket/GlobalNoFullscreenButton/blob/master/LICENSE",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "GPL-3.0-or-later",
+      "priority": "P1",
+      "reason": "现代绿钮兼有缩放/平铺，不应无条件移除整个按钮",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D34",
+      "kind": "candidate",
+      "name": "GlobalNoWindowIcon",
+      "aliases": [],
+      "bundleIds": [
+        "me.inket.GlobalNoWindowIcon"
+      ],
+      "packages": [
+        {
+          "bundleId": "me.inket.GlobalNoWindowIcon",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "AppKit 标准标题栏",
+      "feature": "仅隐藏文档代理图标，保留标题",
+      "sourceURLs": [
+        "https://github.com/inket/GlobalNoWindowIcon",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/inket/GlobalNoWindowIcon/blob/master/LICENSE",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "GPL-3.0-or-later",
+      "priority": "P0",
+      "reason": "标准 documentIconButton 可逆显隐",
+      "evidenceGaps": [],
+      "native": {
+        "id": "com.macfoundry.window-icon-hider",
+        "directory": "WindowIconHider",
+        "group": "classic-window-modules",
+        "verification": {
+          "manifestSHA256": "065ac29339d40a2a40ae90c4eb8320518ae134ff2e066ca873ec8aee9a9a4c8f",
+          "binarySHA256": "6b563a34513803d8f23a0d79d6327ae024680fa6d6a5b1a8406b0cff1fbc7231",
+          "host": "com.macfoundry.ecosystem.fixture",
+          "receiptSHA256": {
+            "acceptance.json": "9e7d8307a644e2d3f6bb6552e9f6e53148b270e96c652376055dde8d9ae9477e",
+            "ecosystem-fixture/result-arm64.json": "d7035ce0e9dd5814ac5c841b535a7765da9de992921f7331019501d009ac4aef",
+            "ecosystem-fixture/result-arm64e.json": "748cd6bfca38729c861123245f0ba65b905d1af7a366ae217a16138bfa76b329"
+          },
+          "directSDK": {
+            "summarySHA256": "ec4e90ca27d7878111c922f23cf6b014bd25ec83bb49bf686e23622c2137b7a9",
+            "hosts": [
+              {
+                "bundleId": "com.apple.TextEdit",
+                "steps": 13,
+                "proxyHiddenAtBaseline": false,
+                "restoredImageSHA256": "a0891b2cb319f7a22f2815c531c8854060c81ff545e9101e44d5789890467c9b"
+              },
+              {
+                "bundleId": "com.apple.Preview",
+                "steps": 13,
+                "proxyHiddenAtBaseline": true,
+                "restoredImageSHA256": "367e2b16d1d57297a1ba8c082d54f4ab1979a13eae53bd0578f55dc762b8d79f"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "history-D35",
+      "kind": "candidate",
+      "name": "GlobalNoWindowTitle",
+      "aliases": [],
+      "bundleIds": [
+        "me.inket.GlobalNoWindowTitle"
+      ],
+      "packages": [
+        {
+          "bundleId": "me.inket.GlobalNoWindowTitle",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "AppKit 标准标题栏",
+      "feature": "同时隐藏标题和存在的文档图标，不删除标题内容",
+      "sourceURLs": [
+        "https://github.com/inket/GlobalNoWindowTitle",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/inket/GlobalNoWindowTitle/blob/master/LICENSE",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "GPL-3.0-or-later",
+      "priority": "P0",
+      "reason": "titleVisibility 与代理图标按钮组合；保留真实标题",
+      "evidenceGaps": [],
+      "native": {
+        "id": "com.macfoundry.window-title-hider",
+        "directory": "WindowTitleHider",
+        "group": "classic-window-modules",
+        "verification": {
+          "manifestSHA256": "66c8e64b2163c9316363ce495079d6114d5078c556a98d563cb10219d07202d8",
+          "binarySHA256": "338e3ffc684933684596d9acbf2ee97bfd9d8f0f9b8f146253a17c185e082a7b",
+          "host": "com.macfoundry.ecosystem.fixture",
+          "receiptSHA256": {
+            "acceptance.json": "9e7d8307a644e2d3f6bb6552e9f6e53148b270e96c652376055dde8d9ae9477e",
+            "ecosystem-fixture/result-arm64.json": "d7035ce0e9dd5814ac5c841b535a7765da9de992921f7331019501d009ac4aef",
+            "ecosystem-fixture/result-arm64e.json": "748cd6bfca38729c861123245f0ba65b905d1af7a366ae217a16138bfa76b329"
+          },
+          "directSDK": {
+            "summarySHA256": "ec4e90ca27d7878111c922f23cf6b014bd25ec83bb49bf686e23622c2137b7a9",
+            "hosts": [
+              {
+                "bundleId": "com.apple.TextEdit",
+                "steps": 13,
+                "proxyHiddenAtBaseline": false,
+                "restoredImageSHA256": "a0891b2cb319f7a22f2815c531c8854060c81ff545e9101e44d5789890467c9b"
+              },
+              {
+                "bundleId": "com.apple.Preview",
+                "steps": 13,
+                "proxyHiddenAtBaseline": true,
+                "restoredImageSHA256": "367e2b16d1d57297a1ba8c082d54f4ab1979a13eae53bd0578f55dc762b8d79f"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "history-D36",
+      "kind": "candidate",
+      "name": "Goodbye",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.Goodbye"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.Goodbye",
+          "versions": [
+            "1.2.2",
+            "1.3.0",
+            "1.3.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "AppKit 应用",
+      "feature": "关最后一窗后退出应用",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/Goodbye",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P0",
+      "reason": "可监听窗口生命周期并走正常退出协商；需显式选择，非后台保活",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D37-D38",
+      "kind": "candidate",
+      "name": "GrayFocus",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.GrayFocus",
+        "com.yourcompany.GrayFocus"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.GrayFocus",
+          "versions": [
+            "2.2.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        },
+        {
+          "bundleId": "com.yourcompany.GrayFocus",
+          "versions": [
+            "2.0.2"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        }
+      ],
+      "host": "Cocoa 应用",
+      "feature": "非主窗口灰度化",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/GrayFocus",
+        "https://github.com/cbowns/GrayFocus",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "对实时整窗去色需要验证合成效果，非调透明度",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D40",
+      "kind": "candidate",
+      "name": "iMessageParity",
+      "aliases": [],
+      "bundleIds": [
+        "com.sky.imessageParity"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.sky.imessageParity",
+          "versions": [
+            "0.1.2",
+            "0.1.3"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.iChat"
+          ]
+        }
+      ],
+      "host": "Messages",
+      "feature": "发送带效果的信息",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/iMessageParity",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "发送效果依赖消息编辑器和协议，不属通用控件",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D41",
+      "kind": "candidate",
+      "name": "Jello",
+      "aliases": [],
+      "bundleIds": [
+        "com.decode.JelloInject"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.decode.JelloInject",
+          "versions": [
+            "0.0.2",
+            "3"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "Cocoa 应用",
+      "feature": "拖动窗口时果冻形变",
+      "sourceURLs": [
+        "https://github.com/iamDecode/Jello",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "BSD-2-Clause",
+      "priority": "P1",
+      "reason": "公开移动 API 不能直接变形整窗",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D42",
+      "kind": "candidate",
+      "name": "LiftOff",
+      "aliases": [],
+      "bundleIds": [
+        "com.github.jslegendre.LiftOff"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.github.jslegendre.LiftOff",
+          "versions": [
+            "0.0.2885",
+            "1.1.3",
+            "1.1.4",
+            "1.1.5",
+            "1.1.6",
+            "1.1.7"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.dock"
+          ]
+        }
+      ],
+      "host": "Dock",
+      "feature": "在桌面常驻 Launchpad（目录明确 Bundle）",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/97a03d6dbc365859320fe57b3afa055cfac62258/myPaidRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f51094db85c44d6f939d1b36d4f590ea43d5f5f6/demoRepo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/0c9ac9cf7e6a8596ebda6a3bfb5ba9aa6a4216f0/testRepo/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "依赖旧 Launchpad 宿主，非普通窗口浮层",
+      "evidenceGaps": [
+        "LiftOff（测试误标 cDock 3）",
+        "仅有目录证据，项目仓库未知",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D43",
+      "kind": "candidate",
+      "name": "lightWin",
+      "aliases": [],
+      "bundleIds": [
+        "org.craptech.lightWin"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.craptech.lightWin",
+          "versions": [
+            "0.1.14"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Terminal"
+          ]
+        }
+      ],
+      "host": "Terminal",
+      "feature": "无边框、无阴影终端",
+      "sourceURLs": [
+        "https://github.com/will118/lightWin",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "改 styleMask 后需核对终端拖动、标签和缩放",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D44",
+      "kind": "candidate",
+      "name": "MEMiniMe",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.MEMiniMe"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.MEMiniMe",
+          "versions": [
+            "1.3.0",
+            "2.0.1",
+            "2.0.3"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "系统绘制工具栏",
+      "feature": "统一紧凑工具栏",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MEMiniMe",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "BSD-2-Clause",
+      "priority": "P0",
+      "reason": "NSWindow.toolbarStyle 的 unifiedCompact；自绘除外",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D45",
+      "kind": "candidate",
+      "name": "MenuBarHider",
+      "aliases": [],
+      "bundleIds": [
+        "com.yourcompany.MenuBarHider"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.yourcompany.MenuBarHider",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "OS X 10.10 及以前",
+      "feature": "自动隐藏菜单栏",
+      "sourceURLs": [
+        "https://github.com/Crazor/MenuBarHider",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "已有原生自动隐藏",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D46",
+      "kind": "candidate",
+      "name": "message-indicator",
+      "aliases": [
+        "Message Indicator"
+      ],
+      "bundleIds": [
+        "com.hackingdartmouth.message-indicator"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.hackingdartmouth.message-indicator",
+          "versions": [
+            "1.0.0",
+            "1.1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.iChat"
+          ]
+        }
+      ],
+      "host": "Messages",
+      "feature": "提示尚未回复的对话",
+      "sourceURLs": [
+        "https://github.com/dado3212/message-indicator",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需识别消息方向、群聊和会话模型",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D47-D48",
+      "kind": "candidate",
+      "name": "moreMenu",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.moreMenu",
+        "org.w0lf.zinger"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.moreMenu",
+          "versions": [
+            "0.3.2",
+            "0.3.3",
+            "0.4.1",
+            "0.4.2"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        },
+        {
+          "bundleId": "org.w0lf.zinger",
+          "versions": [
+            "0.2.1",
+            "0.3.1"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        }
+      ],
+      "host": "应用主菜单",
+      "feature": "moreMenu 收展当前应用菜单项",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/moreMenu",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/47970f9d87e8bf314cd47ac5d831feb418e98e21/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a8f01ec46d329ad370476c4afa408a1ebaea23fd/test/packages_v2.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P0",
+      "reason": "自有标准 NSMenu 项可隐藏并还原，动态重建需回归",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D50",
+      "kind": "candidate",
+      "name": "MouseTerm",
+      "aliases": [
+        "MouseTerm_plus"
+      ],
+      "bundleIds": [
+        "org.bitheap.MouseTerm"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.bitheap.MouseTerm",
+          "versions": [
+            "plus-1.0a10"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Terminal"
+          ]
+        }
+      ],
+      "host": "Terminal",
+      "feature": "xterm 鼠标上报，集合写 MouseTerm_plus",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需终端输入模式和转义协议配合；plus 差异未知",
+      "evidenceGaps": [
+        "org.bitheap.MouseTerm: 部分记录缺少版本",
+        "仅有目录证据，项目仓库未知",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D51",
+      "kind": "candidate",
+      "name": "MusicPlus",
+      "aliases": [
+        "iTunesPlus"
+      ],
+      "bundleIds": [
+        "org.w0lf.iTunesPlus"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.iTunesPlus",
+          "versions": [
+            "1.0",
+            "2.1",
+            "2.2",
+            "2.4.2"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Music",
+            "com.apple.iTunes"
+          ]
+        }
+      ],
+      "host": "iTunes / Music",
+      "feature": "曲目封面替换图标、菜单设置",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/iTunesPlus",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "Music 曲目信息及图标更新需专门适配，旧 iTunes 另限",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D52-D53",
+      "kind": "candidate",
+      "name": "NoFavicons",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.NoFavicons",
+        "org.michaelphines.NoFavicons"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.NoFavicons",
+          "versions": [
+            "1.4.1",
+            "1.5.1",
+            "1.5.2",
+            "1.6.2",
+            "1.6.3",
+            "1.7.1",
+            "1.8.0",
+            "1.8.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.google.Chrome",
+            "com.google.Chrome.canary"
+          ]
+        },
+        {
+          "bundleId": "org.michaelphines.NoFavicons",
+          "versions": [
+            "1.0",
+            "1.4.0"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        }
+      ],
+      "host": "Chrome / Canary",
+      "feature": "移除书签工具栏 favicon",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/NoFavicons",
+        "https://github.com/michaelphines/NoFavicons",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/3ec13b33e931b92df5c1df1dc442349fca859118/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "Chromium 书签视图非 AppKit 标准栏",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D54",
+      "kind": "candidate",
+      "name": "noShadows",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.noShadows"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.noShadows",
+          "versions": [
+            "1.1.2",
+            "2.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "AppKit 标准窗口",
+      "feature": "移除所有标准窗口阴影（目录版本 2.0）",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/noShadows",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "BSD-2-Clause",
+      "priority": "P0",
+      "reason": "NSWindow.hasShadow，可逐窗恢复",
+      "evidenceGaps": [],
+      "native": {
+        "id": "com.macfoundry.no-shadows",
+        "directory": "NoShadows",
+        "group": "classic-window-modules",
+        "verification": {
+          "manifestSHA256": "15facdc020e288373840440cda5d01e9d39ec8eda124e00021b9f56eeceaaa14",
+          "binarySHA256": "5aa00a6def9bf55b89755ec6e24b4dd407e6e71b2cd72434dc27a6e4ec154850",
+          "host": "com.macfoundry.ecosystem.fixture",
+          "receiptSHA256": {
+            "acceptance.json": "9e7d8307a644e2d3f6bb6552e9f6e53148b270e96c652376055dde8d9ae9477e",
+            "ecosystem-fixture/result-arm64.json": "d7035ce0e9dd5814ac5c841b535a7765da9de992921f7331019501d009ac4aef",
+            "ecosystem-fixture/result-arm64e.json": "748cd6bfca38729c861123245f0ba65b905d1af7a366ae217a16138bfa76b329"
+          },
+          "directSDK": {
+            "summarySHA256": "ec4e90ca27d7878111c922f23cf6b014bd25ec83bb49bf686e23622c2137b7a9",
+            "hosts": [
+              {
+                "bundleId": "com.apple.TextEdit",
+                "steps": 13,
+                "proxyHiddenAtBaseline": false,
+                "restoredImageSHA256": "a0891b2cb319f7a22f2815c531c8854060c81ff545e9101e44d5789890467c9b"
+              },
+              {
+                "bundleId": "com.apple.Preview",
+                "steps": 13,
+                "proxyHiddenAtBaseline": true,
+                "restoredImageSHA256": "367e2b16d1d57297a1ba8c082d54f4ab1979a13eae53bd0578f55dc762b8d79f"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "history-D55",
+      "kind": "candidate",
+      "name": "Notifica",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.Notifica"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.Notifica",
+          "versions": [
+            "0.2.5"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.notificationcenterui",
+            "com.apple.notificationcenterui2"
+          ]
+        }
+      ],
+      "host": "Notification Center / UI2",
+      "feature": "调整通知显示位置",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需现代通知布局契约",
+      "evidenceGaps": [
+        "仅有目录证据，项目仓库未知",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D56-D57",
+      "kind": "candidate",
+      "name": "NotificationClear",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.NotificationClear",
+        "com.chuckhendo.NotificationClear"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.NotificationClear",
+          "versions": [
+            "0.2.2",
+            "0.2.4"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.notificationcenterui"
+          ]
+        },
+        {
+          "bundleId": "com.chuckhendo.NotificationClear",
+          "versions": [
+            "0.1.0",
+            "0.2.1"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        }
+      ],
+      "host": "Notification Center",
+      "feature": "增加清除全部按钮",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/NotificationClear",
+        "https://github.com/chuckhendo/NotificationClear",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P2",
+      "reason": "系统已有分组清除，跨组全清不保证等价",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D58",
+      "kind": "candidate",
+      "name": "noTitleBar-Terminal",
+      "aliases": [],
+      "bundleIds": [
+        "me.choco.noTitleBarTerminal"
+      ],
+      "packages": [
+        {
+          "bundleId": "me.choco.noTitleBarTerminal",
+          "versions": [
+            "0.2"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Terminal"
+          ]
+        }
+      ],
+      "host": "Terminal",
+      "feature": "隐藏整个标题栏",
+      "sourceURLs": [
+        "https://github.com/choco/noTitleBar-Terminal",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/1178ad46a092f7a8d420d892b1ea2f2202a1f2d0/urtweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "不只是标题文字，还涉及拖动区与标签",
+      "evidenceGaps": [
+        "me.choco.noTitleBarTerminal: 部分记录缺少版本",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D59",
+      "kind": "candidate",
+      "name": "PaintCan",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.paintcan"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.paintcan",
+          "versions": [
+            "1.0.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "Cocoa 应用",
+      "feature": "热切换自定义 .car 外观资源",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/PaintCan",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "主项目未知；第三方许可分列",
+      "priority": "P1",
+      "reason": "NSAppearance 浅深色切换不等价，资源契约待核",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D60",
+      "kind": "candidate",
+      "name": "PDFReaderPlugin",
+      "aliases": [],
+      "bundleIds": [
+        "name.guoc.excerptor.PDFReaderPlugin"
+      ],
+      "packages": [
+        {
+          "bundleId": "name.guoc.excerptor.PDFReaderPlugin",
+          "versions": [
+            "1.2"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Preview",
+            "net.sourceforge.skim-app.skim"
+          ]
+        }
+      ],
+      "host": "Preview / Skim",
+      "feature": "摘录并定位 PDF 文本",
+      "sourceURLs": [
+        "https://github.com/guoc/excerptor",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "PDFKit 有选区，但两个宿主文档模型各异",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D61",
+      "kind": "candidate",
+      "name": "podcastsPlus",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.podcastsPlus"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.podcastsPlus",
+          "versions": [
+            "1.1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.podcasts"
+          ]
+        }
+      ],
+      "host": "Podcasts",
+      "feature": "图标封面、进度与播放控制",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/podcastsPlus",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "MIT（API）；README 类 BSD，待核",
+      "priority": "P1",
+      "reason": "需播放器状态和菜单适配；描述误写 Spotify，以目标为准",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D63",
+      "kind": "candidate",
+      "name": "PreviewNoSidebar",
+      "aliases": [],
+      "bundleIds": [
+        "com.elanini.PreviewNoSidebar"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.elanini.PreviewNoSidebar",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Preview"
+          ]
+        }
+      ],
+      "host": "Preview",
+      "feature": "打开时不要侧边栏",
+      "sourceURLs": [
+        "https://github.com/elanini/PreviewNoSidebar",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需验证不同文档类型和保存的布局偏好",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D64",
+      "kind": "candidate",
+      "name": "RadonChrome",
+      "aliases": [],
+      "bundleIds": [
+        "com.prestonmueller.RadonChrome"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.prestonmueller.RadonChrome",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.google.Chrome",
+            "com.google.Chrome.canary"
+          ]
+        }
+      ],
+      "host": "Chrome / Canary",
+      "feature": "转发通知到系统通知中心",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/RadonChrome",
+        "https://github.com/mathcolo/RadonChrome",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P2",
+      "reason": "现代浏览器已有系统通知通路",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D65",
+      "kind": "candidate",
+      "name": "safariSoda",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.safariSoda"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.safariSoda",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Safari"
+          ]
+        }
+      ],
+      "host": "Safari",
+      "feature": "增加重新载入全部标签项",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/safariSoda",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "需 Safari 标签操作接口和权限",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D66",
+      "kind": "candidate",
+      "name": "SafariStand",
+      "aliases": [],
+      "bundleIds": [
+        "com.hetima.SafariStand"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.hetima.SafariStand",
+          "versions": [
+            "9.0.217Yosemite"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Safari"
+          ]
+        }
+      ],
+      "host": "Safari",
+      "feature": "扩展浏览与标签操作",
+      "sourceURLs": [
+        "https://github.com/hetima/SafariStand",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "主体 MIT；附属组件另核",
+      "priority": "P1",
+      "reason": "旧 Safari 内部界面需按子功能重新核对",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D67",
+      "kind": "candidate",
+      "name": "ScrollbarsOnTheLeft",
+      "aliases": [],
+      "bundleIds": [
+        "com.BenTrask.ScrollbarsOnTheLeft"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.BenTrask.ScrollbarsOnTheLeft",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "AppKit 滚动视图",
+      "feature": "滚动条放在左侧",
+      "sourceURLs": [
+        "https://github.com/btrask/ScrollbarsOnTheLeft",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "覆盖式滚动条、RTL 和自定义布局影响保真",
+      "evidenceGaps": [
+        "com.BenTrask.ScrollbarsOnTheLeft: 部分记录缺少版本",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D71",
+      "kind": "candidate",
+      "name": "Spaytify",
+      "aliases": [],
+      "bundleIds": [
+        "io.callcc.Spaytify"
+      ],
+      "packages": [
+        {
+          "bundleId": "io.callcc.Spaytify",
+          "versions": [
+            "1.0.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.spotify.client"
+          ]
+        }
+      ],
+      "host": "Spotify",
+      "feature": "禁用 Dock 角标与弹跳",
+      "sourceURLs": [
+        "https://github.com/mfrister/spaytify",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需处理客户端主动更新，不等同关闭通知",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D72",
+      "kind": "candidate",
+      "name": "spotifyPlus",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.spotiHack"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.spotiHack",
+          "versions": [
+            "0.5.2",
+            "0.5.3",
+            "0.6.0",
+            "0.6.11",
+            "0.6.3",
+            "0.9.2",
+            "0.9.4"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.spotify.client"
+          ]
+        }
+      ],
+      "host": "Spotify",
+      "feature": "封面图标、静音标记及广告相关增强",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/spotifyPlus",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "客户端播放状态专用；本计划只考虑显示功能",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D73",
+      "kind": "candidate",
+      "name": "TerminalCopyOnSelect",
+      "aliases": [],
+      "bundleIds": [
+        "com.s21g.TerminalCopyOnSelect"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.s21g.TerminalCopyOnSelect",
+          "versions": [
+            "0.1.0",
+            "0.1.2"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Terminal"
+          ]
+        }
+      ],
+      "host": "Terminal",
+      "feature": "选择文本即复制",
+      "sourceURLs": [
+        "https://github.com/genki/terminalcopyonselect",
+        "https://github.com/u-minor/terminalcopyonselect",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需正确识别终端选区结束，不能覆盖普通粘贴板操作",
+      "evidenceGaps": [
+        "com.s21g.TerminalCopyOnSelect: 部分记录缺少版本",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D74",
+      "kind": "candidate",
+      "name": "Termite",
+      "aliases": [],
+      "bundleIds": [
+        "com.github.jslegendre.Termite"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.github.jslegendre.Termite",
+          "versions": [
+            "1.0.37",
+            "1.0.38",
+            "1.0.42"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.surteesstudios.Bartender"
+          ]
+        }
+      ],
+      "host": "Bartender 3",
+      "feature": "悬停展开",
+      "sourceURLs": [
+        "https://github.com/jslegendre/Termite",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "指向特定旧版第三方应用",
+      "evidenceGaps": [
+        "com.github.jslegendre.Termite: 部分记录缺少版本",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D76",
+      "kind": "candidate",
+      "name": "TypeStatus",
+      "aliases": [],
+      "bundleIds": [
+        "ws.hbang.typestatus.mac"
+      ],
+      "packages": [
+        {
+          "bundleId": "ws.hbang.typestatus.mac",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.iChat"
+          ]
+        }
+      ],
+      "host": "Messages",
+      "feature": "对方输入时发提示",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/TypeStatus-Mac",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist"
+      ],
+      "upstreamLicense": "Apache-2.0（README）",
+      "priority": "P1",
+      "reason": "依赖会话输入状态",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D77",
+      "kind": "candidate",
+      "name": "whosTyping",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.whosTyping"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.whosTyping",
+          "versions": [
+            "0.0.2",
+            "0.1.3",
+            "0.2.5"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.iChat"
+          ]
+        }
+      ],
+      "host": "Messages",
+      "feature": "菜单栏显示输入与已读状态",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/whosTyping",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/6956e8ff0acd69bfa309507a3a34cf812ac9afe3/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a8f01ec46d329ad370476c4afa408a1ebaea23fd/test/packages_v2.plist"
+      ],
+      "upstreamLicense": "Apache-2.0（README）",
+      "priority": "P1",
+      "reason": "需验证新版回执及通知事件来源",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D78",
+      "kind": "candidate",
+      "name": "winBuddy",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.winBuddy"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.winBuddy",
+          "versions": [
+            "0.2.5",
+            "0.2.7",
+            "0.2.8",
+            "0.3.1",
+            "0.3.5"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "AppKit 窗口",
+      "feature": "阴影、标题栏、焦点边框、应用活跃时收起菜单栏和 Dock",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/winBuddy",
+        "https://github.com/w0lfschild/winBuddy/blob/master/readme.md",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "整栏隐藏、应用激活与呈现策略需联验；可先做 hasShadow 和焦点描边",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D79",
+      "kind": "candidate",
+      "name": "WriteReceipt",
+      "aliases": [],
+      "bundleIds": [
+        "com.shishkabibal.WriteReceipt"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.shishkabibal.WriteReceipt",
+          "versions": [
+            "1.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.iChat"
+          ]
+        }
+      ],
+      "host": "Messages",
+      "feature": "输入前保留未读状态",
+      "sourceURLs": [
+        "https://github.com/shishkabibal/WriteReceipt",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "依赖宿主已读状态机，不是只改徽标",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D80",
+      "kind": "candidate",
+      "name": "zestyWin",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.zestyWin"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.zestyWin",
+          "versions": [
+            "0.1.41",
+            "0.2.49",
+            "0.3.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "AppKit 窗口",
+      "feature": "增加 vibrancy 材质",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/zestyWin",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "不透明或自绘层不保证还原；标准背景可先用 NSVisualEffectView",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-26fb67f69a059716",
+      "kind": "candidate",
+      "name": "AbsoluteTimeStringForEchofon",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Echofon",
+      "feature": "绝对时间戳",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/AbsoluteTimeStringForEchofon",
+        "https://github.com/norio-nomura/SimblPluginsForEchofon"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧客户端停更",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-1be4a8b605e10d54",
+      "kind": "candidate",
+      "name": "AlwaysDisplayPlugins",
+      "aliases": [],
+      "bundleIds": [
+        "com.kyab212.AlwaysDisplayPlugins"
+      ],
+      "packages": [],
+      "host": "Ableton Live",
+      "feature": "后台保持音频插件窗口可见",
+      "sourceURLs": [
+        "https://github.com/kyab/AlwaysDisplayPlugins",
+        "https://github.com/kyab/AlwaysDisplayPlugins/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需确认插件窗口归属和宿主隐藏策略",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-16b2d8ee178a4f6b",
+      "kind": "candidate",
+      "name": "ArchiveUtilityPlus",
+      "aliases": [],
+      "bundleIds": [
+        "Wowfunhappy.ArchiveUtilityPlus"
+      ],
+      "packages": [],
+      "host": "Archive Utility",
+      "feature": "增强项目；未见行为说明",
+      "sourceURLs": [
+        "https://github.com/Wowfunhappy/SIMBL-Plugins",
+        "https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/ArchiveUtilityPlus/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需归档工具行为契约",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-cd302f1b5511202d",
+      "kind": "candidate",
+      "name": "base16-256colors-TerminalFix",
+      "aliases": [],
+      "bundleIds": [
+        "me.choco.base16Terminal256colorsFix"
+      ],
+      "packages": [],
+      "host": "Terminal",
+      "feature": "修正 Base16 256 色主题",
+      "sourceURLs": [
+        "https://github.com/choco/base16-256colors-TerminalFix",
+        "https://github.com/choco/base16-256colors-TerminalFix/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "终端颜色索引和主题渲染专用",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-5c3062c8abd5fda3",
+      "kind": "candidate",
+      "name": "BBLoginWindow",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.BBLoginWindow"
+      ],
+      "packages": [],
+      "host": "loginwindow",
+      "feature": "BootBuddy 随附组件；独立职责未知",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/BootBuddy",
+        "https://github.com/MacEnhance/BootBuddy/blob/master/BBLoginWindow/Info.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": "P1",
+      "reason": "登录宿主另行审查，不纳入普通窗口模块",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-70067db9a15d90d3",
+      "kind": "candidate",
+      "name": "Better-Slides",
+      "aliases": [],
+      "bundleIds": [
+        "org.playhaus.BetterSlides"
+      ],
+      "packages": [],
+      "host": "Preview",
+      "feature": "幻灯单页、其他文档连续显示",
+      "sourceURLs": [
+        "https://github.com/jmah/Better-Slides",
+        "https://github.com/jmah/Better-Slides/blob/master/Resources/Info.plist"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": "P2",
+      "reason": "上游明示 10.4.7 左右旧宿主",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-db04f6a6d5bdf5d6",
+      "kind": "candidate",
+      "name": "burndeck",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "TapeDeck",
+      "feature": "增加 CD 刻录",
+      "sourceURLs": [
+        "https://github.com/rentzsch/burndeck",
+        "https://github.com/rentzsch/burndeck/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "面向旧应用及光驱场景",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-f75443b6ec8db794",
+      "kind": "candidate",
+      "name": "chelf",
+      "aliases": [],
+      "bundleIds": [
+        "com.jmlacroix.chelf"
+      ],
+      "packages": [],
+      "host": "Chrome",
+      "feature": "快捷键关闭下载栏",
+      "sourceURLs": [
+        "https://github.com/jmlacroix/chelf",
+        "https://github.com/jmlacroix/chelf/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "新版已换用下载气泡",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-b96d62ed73301d99",
+      "kind": "candidate",
+      "name": "choosy-safari",
+      "aliases": [],
+      "bundleIds": [
+        "com.choosyosx.ChoosySafari"
+      ],
+      "packages": [],
+      "host": "Safari",
+      "feature": "链接右键菜单交给 Choosy",
+      "sourceURLs": [
+        "https://github.com/choosy-app/choosy-safari",
+        "https://github.com/choosy-app/choosy-safari/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "CC BY-SA 3.0（例外另核）",
+      "priority": "P1",
+      "reason": "需浏览器扩展与外部应用协作",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-3058fac178d7cf5c",
+      "kind": "candidate",
+      "name": "cleanMenuBar",
+      "aliases": [
+        "cleanMenu"
+      ],
+      "bundleIds": [],
+      "packages": [],
+      "host": "菜单栏 / Cocoa *",
+      "feature": "随应用发布的插件收展状态项",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/cleanMenuBar",
+        "https://github.com/kevinmbeaulieu/CleanMenuBar",
+        "https://github.com/w0lfschild/cleanMenuBar/blob/master/CleanMenuBar/Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "他方菜单项不受通用状态栏 API 控制",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-78c258f4ce86a593",
+      "kind": "candidate",
+      "name": "ConceptualCase",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Photoshop CS6",
+      "feature": "改善字体菜单",
+      "sourceURLs": [
+        "https://github.com/hetima/ConceptualCase",
+        "https://github.com/hetima/ConceptualCase/blob/master/ConceptualCase/ConceptualCase-Info.plist"
+      ],
+      "upstreamLicense": "MIT（README）",
+      "priority": "P2",
+      "reason": "旧 CS6 专用",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-e35c3a204237aef5",
+      "kind": "candidate",
+      "name": "ConnectionErrorDisable",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "NetAuthAgent",
+      "feature": "抑制连接失败提示",
+      "sourceURLs": [
+        "https://github.com/mathcolo/ConnectionErrorDisable",
+        "https://github.com/mathcolo/ConnectionErrorDisable/blob/master/ConnectionErrorDisable/Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "需区分真实失败，不能全局吞错",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-4321bf45e85e9417",
+      "kind": "candidate",
+      "name": "ContextMenuScrubber",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Safari",
+      "feature": "移除不需要的右键项",
+      "sourceURLs": [
+        "https://github.com/uasi/ContextMenuScrubber",
+        "https://github.com/uasi/ContextMenuScrubber/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "依赖 WebKit 菜单来源和定制边界",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-64b84bf0b87efc8d",
+      "kind": "candidate",
+      "name": "CouchPreview",
+      "aliases": [],
+      "bundleIds": [
+        "com.codingbadger.couchpreview"
+      ],
+      "packages": [],
+      "host": "Preview",
+      "feature": "Apple Remote 遥控",
+      "sourceURLs": [
+        "https://github.com/Youx/CouchPreview",
+        "https://github.com/Youx/CouchPreview/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "Leopard 遥控场景",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-640c551ec1f923be",
+      "kind": "candidate",
+      "name": "DashInstantScrap",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Dash",
+      "feature": "选区存入临时摘录窗口",
+      "sourceURLs": [
+        "https://github.com/hetima/DashInstantScrap",
+        "https://github.com/hetima/DashInstantScrap/blob/master/DashInstantScrap/DashInstantScrap-Info.plist"
+      ],
+      "upstreamLicense": "MIT（README）",
+      "priority": "P1",
+      "reason": "需文档选区与菜单协作",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-870a2c383495596b",
+      "kind": "candidate",
+      "name": "deglass",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Yosemite（具体宿主未知）",
+      "feature": "调整 Yosemite 视觉，具体效果未知",
+      "sourceURLs": [
+        "https://github.com/kaniini/deglass"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "Yosemite 专用；仓库 size=0，仅见摘要，不能验证发行物",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-e242b42a4b69ee6b",
+      "kind": "candidate",
+      "name": "DisableMarkAsReadCurrentTab",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Echofon",
+      "feature": "切标签不自动标已读",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/SimblPluginsForEchofon"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧 Echofon 标签模型",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-b1a40fbb9f0827bc",
+      "kind": "candidate",
+      "name": "DockKit",
+      "aliases": [],
+      "bundleIds": [
+        "com.github.jslegendre.DockKit"
+      ],
+      "packages": [],
+      "host": "Dock",
+      "feature": "避免 Big Sur 的 Dock 崩溃",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/DockKit",
+        "https://github.com/MacEnhance/DockKit/blob/master/DockKit.xcodeproj/project.pbxproj"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧版稳定性补丁，不把它当通用 Dock API",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-d8abeb7ba68fa1b3",
+      "kind": "candidate",
+      "name": "DragZoom",
+      "aliases": [],
+      "bundleIds": [
+        "org.playhaus.DragZoom"
+      ],
+      "packages": [],
+      "host": "Preview",
+      "feature": "Command 拖动缩放",
+      "sourceURLs": [
+        "https://github.com/jmah/DragZoom",
+        "https://github.com/jmah/DragZoom/blob/master/Resources/Info.plist"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": "P2",
+      "reason": "上游说明仅旧 10.5 左右可用，现代需求可重评",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-5e8e3eb832a2f274",
+      "kind": "candidate",
+      "name": "EasyTabMovementForYorufukurou",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Yorufukurou",
+      "feature": "逗号句号切标签",
+      "sourceURLs": [
+        "https://github.com/Nyoho/SimblPluginsForYorufukurou",
+        "https://github.com/Nyoho/SimblPluginsForYorufukurou/blob/master/EasyTabMovementForYorufukurou/EasyTabMovementForYorufukurou-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧 Twitter 客户端",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-9e1e9ae86eed7642",
+      "kind": "candidate",
+      "name": "EchofonExtension",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Echofon",
+      "feature": "处理带多条评论的转推",
+      "sourceURLs": [
+        "https://github.com/rummelonp/EchofonExtension",
+        "https://github.com/rummelonp/EchofonExtension/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧客户端",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-e26d90fb35526782",
+      "kind": "candidate",
+      "name": "EnhanceDiskUtility",
+      "aliases": [],
+      "bundleIds": [
+        "ulcheats.EnhanceDiskUtility"
+      ],
+      "packages": [],
+      "host": "Disk Utility",
+      "feature": "恢复验证/修复权限",
+      "sourceURLs": [
+        "https://github.com/npyl/EnhanceDiskUtility",
+        "https://github.com/w0lfschild/EnhanceDiskUtility",
+        "https://github.com/npyl/EnhanceDiskUtility/blob/master/EnhanceDiskUtility.xcodeproj/project.pbxproj"
+      ],
+      "upstreamLicense": "README 双许可 996ICU / MIT，逐件核",
+      "priority": "P2",
+      "reason": "旧磁盘工具工作流已移除",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-371d342127f88372",
+      "kind": "candidate",
+      "name": "EvernoteAdditions",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Evernote",
+      "feature": "隐藏广告区域",
+      "sourceURLs": [
+        "https://github.com/the-kenny/EvernoteAdditions",
+        "https://github.com/the-kenny/EvernoteAdditions/blob/master/EvernoteAdditions/EvernoteAdditions-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "README 和清单指向 Evernote，与摘要 Sparrow 相悖；新版布局待核",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-f443bba0b1934e3a",
+      "kind": "candidate",
+      "name": "ExtendImageServiceForEchofon",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Echofon",
+      "feature": "增加图片预览服务",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/SimblPluginsForEchofon"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧客户端与服务接口",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-8dd62ed5135dbb96",
+      "kind": "candidate",
+      "name": "ExtendImageServiceForTwitter",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Twitter for Mac",
+      "feature": "增加图片服务预览",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/SimblPluginsForTwitter",
+        "https://github.com/norio-nomura/SimblPluginsForTwitter/blob/master/ExtendImageServiceForTwitter/ExtendImageServiceForTwitter-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧版 Twitter 客户端",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-19baa4dbbd7d860d",
+      "kind": "candidate",
+      "name": "FBEye",
+      "aliases": [],
+      "bundleIds": [
+        "com.alexzielenski.fbeye2.plugin"
+      ],
+      "packages": [],
+      "host": "Cocoa *",
+      "feature": "侧边栏与标题文字着色",
+      "sourceURLs": [
+        "https://github.com/alexzielenski/FBEye",
+        "https://github.com/MacTweaks/SIMBLPlugins",
+        "https://github.com/alexzielenski/FBEye/blob/master/FBEye/FBEye-Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "标题文字样式无通用公开属性",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-03fc3c4d5abbf171",
+      "kind": "candidate",
+      "name": "FFS",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "AppKit",
+      "feature": "恢复绿色按钮缩放行为",
+      "sourceURLs": [
+        "https://github.com/evanlucas/FFS",
+        "https://github.com/evanlucas/FFS/blob/master/FFS/Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P0",
+      "reason": "标准窗口 zoom 可用；保留用户全屏入口",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-5a57a82e06ac5ec7",
+      "kind": "candidate",
+      "name": "Finder-Icon-Overlay",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Finder",
+      "feature": "Finder 图标叠加示例（有可描述的行为）",
+      "sourceURLs": [
+        "https://github.com/song09585/Finder-Icon-Overlay",
+        "https://github.com/song09585/Finder-Icon-Overlay/blob/master/FinderIconOverlayExample/FinderIconOverlayExample/FinderIconOverlayExample-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "Finder Sync 有受限范围徽标，非任意覆盖",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-29b173f2ab9471b1",
+      "kind": "candidate",
+      "name": "FinderSidebarWidth",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Finder",
+      "feature": "侧栏宽度自适应",
+      "sourceURLs": [
+        "https://github.com/MarkVillacampa/FinderSidebarWidth",
+        "https://github.com/MarkVillacampa/FinderSidebarWidth/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "依赖 Finder 分栏布局",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-3db3e0258a4ec640",
+      "kind": "candidate",
+      "name": "FinderStand",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Finder",
+      "feature": "列表列宽适配窗口",
+      "sourceURLs": [
+        "https://github.com/hetima/FinderStand",
+        "https://github.com/hetima/FinderStand/blob/master/FinderStand/FinderStand-Info.plist"
+      ],
+      "upstreamLicense": "MIT（README）",
+      "priority": "P1",
+      "reason": "需 Finder 列表视图契约",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-01c28c97e329e9d2",
+      "kind": "candidate",
+      "name": "FinderTweak",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Finder",
+      "feature": "数字键切换标签",
+      "sourceURLs": [
+        "https://github.com/Xe0n0/FinderTweak",
+        "https://github.com/Xe0n0/FinderTweak/blob/master/FinderTweak/FinderTweak-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需获取当前 Finder 标签和顺序",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-671b15395ba3ac8c",
+      "kind": "candidate",
+      "name": "ForgetMeNot",
+      "aliases": [],
+      "bundleIds": [
+        "com.fowler.forgetmenot"
+      ],
+      "packages": [],
+      "host": "Safari",
+      "feature": "退出保存会话",
+      "sourceURLs": [
+        "https://github.com/kisonecat/ForgetMeNot",
+        "https://github.com/kisonecat/ForgetMeNot/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "已有系统恢复窗口机制",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-a485eb5ab28135d6",
+      "kind": "candidate",
+      "name": "gif-man",
+      "aliases": [],
+      "bundleIds": [
+        "com.tomarnfeld.gif-man"
+      ],
+      "packages": [],
+      "host": "Skype",
+      "feature": "内联 GIF 和视频",
+      "sourceURLs": [
+        "https://github.com/tarnfeld/gif-man",
+        "https://github.com/tarnfeld/gif-man/blob/master/GifMan/GifMan-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧 Skype，附带样式不另计模块",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-9bd446e61cfcd436",
+      "kind": "candidate",
+      "name": "Gitbox-Tweaks",
+      "aliases": [],
+      "bundleIds": [
+        "pxl.fi.tweaks.gitbox"
+      ],
+      "packages": [],
+      "host": "Gitbox",
+      "feature": "优化 Yosemite / Retina 界面",
+      "sourceURLs": [
+        "https://github.com/mdznr/Gitbox-Tweaks",
+        "https://github.com/mdznr/Gitbox-Tweaks/blob/develop/SIMBL%20Plugin/SIMBL%20Plugin-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "特定旧版视觉修正",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-bdce25d66d7f8939",
+      "kind": "candidate",
+      "name": "GitXPatch",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "GitX",
+      "feature": "关最后一窗后隐藏应用",
+      "sourceURLs": [
+        "https://github.com/toy/GitXPatch",
+        "https://github.com/toy/GitXPatch/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需指定 GitX 版本；隐藏应用不等同移除 Dock 槽",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-6af7d50ee03b9e95",
+      "kind": "candidate",
+      "name": "Goodbye",
+      "aliases": [],
+      "bundleIds": [
+        "Wowfunhappy.Goodbye"
+      ],
+      "packages": [],
+      "host": "Cocoa *",
+      "feature": "同名不同 ID；具体行为未知",
+      "sourceURLs": [
+        "https://github.com/Wowfunhappy/SIMBL-Plugins",
+        "https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/Goodbye/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "未证实同 MacEnhance 版",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-dc7ae2ca8dd045e8",
+      "kind": "candidate",
+      "name": "GreenFullscreen",
+      "aliases": [],
+      "bundleIds": [
+        "Wowfunhappy.greenFullscreen"
+      ],
+      "packages": [],
+      "host": "AppKit",
+      "feature": "为 10.8–9 绿钮补全屏",
+      "sourceURLs": [
+        "https://github.com/Wowfunhappy/SIMBL-Plugins",
+        "https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/GreenFullscreen/info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "已为系统默认行为",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-53a5aa1380580a96",
+      "kind": "candidate",
+      "name": "growl_reeder",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Reeder",
+      "feature": "转发至 Growl",
+      "sourceURLs": [
+        "https://github.com/niw/growl_reeder",
+        "https://github.com/niw/growl_reeder/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P2",
+      "reason": "Growl 旧通知体系",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-35ca76a0de45c47c",
+      "kind": "candidate",
+      "name": "growl_transition_duration_patch",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Growl",
+      "feature": "缩短通知过渡",
+      "sourceURLs": [
+        "https://github.com/niw/growl_transition_duration_patch",
+        "https://github.com/niw/growl_transition_duration_patch/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P2",
+      "reason": "Growl 旧宿主",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-f6c8b45a02ae1775",
+      "kind": "candidate",
+      "name": "GrowlForTweetbot",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Tweetbot",
+      "feature": "Growl 通知",
+      "sourceURLs": [
+        "https://github.com/waynezhang/GrowlForTweetbot",
+        "https://github.com/waynezhang/GrowlForTweetbot/blob/master/GrowlForTweetbot/GrowlForTweetbot-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧客户端与通知体系",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-fdc058e39c0e0434",
+      "kind": "candidate",
+      "name": "iCalColors",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "iCal",
+      "feature": "今天和选中日颜色",
+      "sourceURLs": [
+        "https://github.com/0xced/iCalColors",
+        "https://github.com/0xced/iCalColors/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧 iCal 日历网格",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-82f6f6e4fa7a9a14",
+      "kind": "candidate",
+      "name": "INTrafficLightsDisabler",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "AppKit",
+      "feature": "隐藏交通灯按钮",
+      "sourceURLs": [
+        "https://github.com/indragiek/INTrafficLightsDisabler",
+        "https://github.com/indragiek/INTrafficLightsDisabler/blob/master/INTrafficLightsDisabler/INTrafficLightsDisabler-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P0",
+      "reason": "标准窗控可逆；与 StopStoplightLight 仓库不同",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-a5fd818d009a0aa9",
+      "kind": "candidate",
+      "name": "iOSScreenShotHelper",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "iOS Simulator",
+      "feature": "截图助手",
+      "sourceURLs": [
+        "https://github.com/griffin-stewie/iOSScreenShotHelper",
+        "https://github.com/griffin-stewie/iOSScreenShotHelper/blob/master/iOSScreenShotHelper/iOSScreenShotHelper-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "当前模拟器已有截图",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-267bff8d4b676bc1",
+      "kind": "candidate",
+      "name": "iOSSimDragDropSIMBLExtension",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "iOS Simulator",
+      "feature": "自定义文件类型拖放",
+      "sourceURLs": [
+        "https://github.com/sunilphanimanne/iOSSimDragDropSIMBLExtension",
+        "https://github.com/sunilphanimanne/iOSSimDragDropSIMBLExtension/blob/master/iOSSimulatorExtension/iOSSimulatorExtension-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需识别模拟设备和类型路由",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-6c4c07c1a1ce5bbf",
+      "kind": "candidate",
+      "name": "KeynoteScrollPresentation",
+      "aliases": [],
+      "bundleIds": [
+        "Wowfunhappy.KeynoteScrollPresentation"
+      ],
+      "packages": [],
+      "host": "Keynote",
+      "feature": "演示相关扩展，细项未知",
+      "sourceURLs": [
+        "https://github.com/Wowfunhappy/SIMBL-Plugins",
+        "https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/KeynoteScrollPresentation/info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需演示状态契约",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-bddc70d9503517a5",
+      "kind": "candidate",
+      "name": "KobitoHacks",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Kobito",
+      "feature": "预览显示本地图片",
+      "sourceURLs": [
+        "https://github.com/hetima/KobitoHacks",
+        "https://github.com/hetima/KobitoHacks/blob/master/KobitoHacks/KobitoHacks-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需该应用预览引擎与文件访问边界",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-477e1042a6b8b346",
+      "kind": "candidate",
+      "name": "LessWidgets",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "AppKit",
+      "feature": "隐藏窗口控件",
+      "sourceURLs": [
+        "https://github.com/btrask/LessWidgets",
+        "https://github.com/btrask/LessWidgets/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P0",
+      "reason": "标准按钮可独立隐藏与恢复",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-bbe22b53a4ff0312",
+      "kind": "candidate",
+      "name": "Locat",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Finder / 文件面板",
+      "feature": "把 Finder 选项或目录传入面板",
+      "sourceURLs": [
+        "https://github.com/hetima/Locat",
+        "https://github.com/hetima/Locat/blob/master/Locat/Info.plist"
+      ],
+      "upstreamLicense": "MIT（README）",
+      "priority": "P1",
+      "reason": "需跨进程面板协作",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-0a765e3262e84e61",
+      "kind": "candidate",
+      "name": "LockMyApp",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Safari（说明泛指 Cocoa）",
+      "feature": "密码锁应用",
+      "sourceURLs": [
+        "https://github.com/jtdreisb/LockMyApp",
+        "https://github.com/jtdreisb/LockMyApp/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "宿主边界待核，普通窗口遮罩不构成安全锁",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-609f2c4b12ec19b8",
+      "kind": "candidate",
+      "name": "LyncNC",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Lync 2011",
+      "feature": "消息接入通知中心",
+      "sourceURLs": [
+        "https://github.com/Daij-Djan/LyncNC",
+        "https://github.com/Daij-Djan/LyncNC/blob/master/LyncNC/LyncNC-Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P2",
+      "reason": "Lync 旧宿主",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-68dbacac8ef473ce",
+      "kind": "candidate",
+      "name": "LyncToNotification",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Lync",
+      "feature": "转发消息至通知中心",
+      "sourceURLs": [
+        "https://github.com/mokemokechicken/LyncToNotification",
+        "https://github.com/mokemokechicken/LyncToNotification/blob/master/LyncToNotification/LyncToNotification-Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P2",
+      "reason": "Lync 旧客户端",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-1e56ea767a061faa",
+      "kind": "candidate",
+      "name": "megazoomer",
+      "aliases": [],
+      "bundleIds": [
+        "org.ianhenderson.megazoomer"
+      ],
+      "packages": [],
+      "host": "Cocoa",
+      "feature": "提供全屏",
+      "sourceURLs": [
+        "https://github.com/roidrage/megazoomer",
+        "https://github.com/roidrage/megazoomer/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "系统已有全屏模式",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-98c7e854805c08c2",
+      "kind": "candidate",
+      "name": "Menufela",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Cocoa",
+      "feature": "按应用控制菜单栏与 Dock 显隐",
+      "sourceURLs": [
+        "https://github.com/fjolnir/Menufela",
+        "https://github.com/fjolnir/Menufela/blob/master/Menufela/Menufela-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P0",
+      "reason": "应用活跃期 presentationOptions 可保存和还原",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-934e9fb95a4ba55a",
+      "kind": "candidate",
+      "name": "menufela",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Cocoa",
+      "feature": "Menufela 扩展版：标题栏、焦点边框、焦点跟随鼠标",
+      "sourceURLs": [
+        "https://github.com/caffo/menufela",
+        "https://github.com/caffo/menufela/blob/master/Menufela/Menufela-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "跟随鼠标及呈现策略需额外验证",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-06860af5a1fc771f",
+      "kind": "candidate",
+      "name": "MenuFinder",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "AppKit",
+      "feature": "快速搜索应用菜单",
+      "sourceURLs": [
+        "https://github.com/chuthan20/MenuFinder",
+        "https://github.com/chuthan20/MenuFinder/blob/master/MenuFinder/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P0",
+      "reason": "可遍历本应用 NSMenu，需处理禁用项与动态菜单",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-1d6100c86a382867",
+      "kind": "candidate",
+      "name": "MiddleClickClose",
+      "aliases": [],
+      "bundleIds": [
+        "com.yourcompany.yourcocoabundle"
+      ],
+      "packages": [],
+      "host": "Safari",
+      "feature": "中键关标签",
+      "sourceURLs": [
+        "https://github.com/tomwilsn/MiddleClickClose",
+        "https://github.com/tomwilsn/MiddleClickClose/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "GPL-2.0",
+      "priority": "P1",
+      "reason": "需 Safari 标签命中和关闭权限",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-f509c531d12eee4c",
+      "kind": "candidate",
+      "name": "Musclecar",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.Musclecar"
+      ],
+      "packages": [],
+      "host": "Sidecar 偏好面板",
+      "feature": "为旧 iPad 扩展随航兼容",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/Musclecar",
+        "https://github.com/w0lfschild/Musclecar/blob/master/Musclecar.xcodeproj/project.pbxproj"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P2",
+      "reason": "针对 10.15 面板和设备代际",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-672dd7b4d3ede1b1",
+      "kind": "candidate",
+      "name": "MyTrendsForEchofon",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Echofon",
+      "feature": "趋势地区与网站同步",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/MyTrendsForEchofon",
+        "https://github.com/norio-nomura/SimblPluginsForEchofon"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧客户端与 API",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-702ae08c7a564bf6",
+      "kind": "candidate",
+      "name": "NCRemover",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Notification Center",
+      "feature": "隐藏通知中心菜单栏图标",
+      "sourceURLs": [
+        "https://github.com/botero-dev/NCRemover",
+        "https://github.com/botero-dev/NCRemover/blob/master/NCRemover/NCRemover-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧常驻图标布局已变",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-32146d1cc9344009",
+      "kind": "candidate",
+      "name": "OmniPlus",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "OmniWeb 5",
+      "feature": "增强浏览器，细项未知",
+      "sourceURLs": [
+        "https://github.com/btrask/OmniPlus",
+        "https://github.com/btrask/OmniPlus/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧浏览器专用",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-edc74b75c39ab7cc",
+      "kind": "candidate",
+      "name": "pebmessager",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "通知中心 / PebMessage",
+      "feature": "转发通知至 Pebble",
+      "sourceURLs": [
+        "https://github.com/maranas/pebmessager",
+        "https://github.com/maranas/pebmessager/blob/master/pebmessager/pebmessager-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧硬件服务链",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-d8f5a7a4cc4d2570",
+      "kind": "candidate",
+      "name": "PreciseTwitter",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Twitter for Mac 3",
+      "feature": "旧版客户端体验修正，细项未知",
+      "sourceURLs": [
+        "https://github.com/inket/PreciseTwitter",
+        "https://github.com/inket/PreciseTwitter/blob/master/PreciseTwitter/PreciseTwitter-Info.plist",
+        "https://github.com/inket/PreciseTwitter/blob/master/LICENSE"
+      ],
+      "upstreamLicense": "GPL-3.0-or-later",
+      "priority": "P2",
+      "reason": "特定旧版本",
+      "evidenceGaps": [
+        "宿主或功能证据不完整",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-4ae03303b4e13500",
+      "kind": "candidate",
+      "name": "PreviewPlus",
+      "aliases": [],
+      "bundleIds": [
+        "Wowfunhappy.PreviewPlus"
+      ],
+      "packages": [],
+      "host": "Preview",
+      "feature": "增强项目，细项未知",
+      "sourceURLs": [
+        "https://github.com/Wowfunhappy/SIMBL-Plugins",
+        "https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/PreviewPlus/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "尚无可核验操作清单",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-ee55bb55641927c6",
+      "kind": "candidate",
+      "name": "QLabCurrentCue",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "QLab 2",
+      "feature": "附加窗口显示当前 cue",
+      "sourceURLs": [
+        "https://github.com/grivescorbett/QLabCurrentCue",
+        "https://github.com/grivescorbett/QLabCurrentCue/blob/master/QLabCurrentCue/QLabCurrentCue-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "指向旧版 QLab 2",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-032e48535ffdafac",
+      "kind": "candidate",
+      "name": "QTXAutoPlayFullscreen",
+      "aliases": [],
+      "bundleIds": [
+        "org.sjaak.simbl.QTXAutoPlayFullscreen"
+      ],
+      "packages": [],
+      "host": "QuickTime Player X",
+      "feature": "进全屏即播放",
+      "sourceURLs": [
+        "https://github.com/sjaek/QTXAutoPlayFullscreen",
+        "https://github.com/sjaek/QTXAutoPlayFullscreen/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "全屏事件公开，播放控制需宿主支持",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-7e1e8c1852bef824",
+      "kind": "candidate",
+      "name": "ReadabilityForEchofon",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Echofon",
+      "feature": "链接稍后读菜单",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/SimblPluginsForEchofon"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "上游停更且 Readability 服务已退役",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-317ac1863f9df258",
+      "kind": "candidate",
+      "name": "ReaderLater",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Safari 6",
+      "feature": "阅读器按钮接入 Instapaper",
+      "sourceURLs": [
+        "https://github.com/bencochran/ReaderLater",
+        "https://github.com/bencochran/ReaderLater/blob/master/ReaderLater/ReaderLater-Info.plist"
+      ],
+      "upstreamLicense": "MIT（README）",
+      "priority": "P2",
+      "reason": "旧工具栏已变化",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-4196b2601ad08541",
+      "kind": "candidate",
+      "name": "redsnapper",
+      "aliases": [],
+      "bundleIds": [
+        "com.tastyapps.RedSnapper"
+      ],
+      "packages": [],
+      "host": "Safari",
+      "feature": "网页截图",
+      "sourceURLs": [
+        "https://github.com/jallum/redsnapper",
+        "https://github.com/jallum/redsnapper/blob/master/Resources/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需浏览器页面捕获权限和滚动边界",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-50afbdb0363ca3a0",
+      "kind": "candidate",
+      "name": "ReederExtension",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Reeder",
+      "feature": "分享附标题和链接",
+      "sourceURLs": [
+        "https://github.com/rummelonp/ReederExtension",
+        "https://github.com/rummelonp/ReederExtension/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧 Twitter 分享接口",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-b808fa39057acf22",
+      "kind": "candidate",
+      "name": "ReederExtention",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Reeder 1.1.5",
+      "feature": "自定义推文模板",
+      "sourceURLs": [
+        "https://github.com/azur256/ReederExtention"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "指定旧版分享路径",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-41c3c49cfae00b4c",
+      "kind": "candidate",
+      "name": "ReflectURL",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Safari 8",
+      "feature": "地址栏始终显示完整 URL",
+      "sourceURLs": [
+        "https://github.com/inket/ReflectURL",
+        "https://github.com/inket/ReflectURL/blob/master/ReflectURL/Info.plist",
+        "https://github.com/inket/ReflectURL/blob/master/LICENSE"
+      ],
+      "upstreamLicense": "GPL-3.0-or-later",
+      "priority": "P2",
+      "reason": "系统已有完整地址偏好",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-abb22cdc1ccf1e80",
+      "kind": "candidate",
+      "name": "ReplaceReplyWithReplyAllForEchofon",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Echofon",
+      "feature": "回复改为回复全部",
+      "sourceURLs": [
+        "https://github.com/waynezhang/ReplaceReplyWithReplyAllForEchofon",
+        "https://github.com/waynezhang/ReplaceReplyWithReplyAllForEchofon/blob/master/ReplaceReplyWithReplyAllForEchofon/ReplaceReplyWithReplyAllForEchofon-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧社交客户端",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-3dd5e5094af22a97",
+      "kind": "candidate",
+      "name": "RetweetWithCommentSetInReplyToForEchofon",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Echofon",
+      "feature": "带评论转推保留回复关系",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/SimblPluginsForEchofon"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "上游说明 2013 已过期",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-43c6b0223e24c9df",
+      "kind": "candidate",
+      "name": "SafariShack",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Safari",
+      "feature": "Shack 相关增强，细项未知",
+      "sourceURLs": [
+        "https://github.com/terath/SafariShack",
+        "https://github.com/terath/SafariShack/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "未知页面契约，需补原始需求",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-bec50e04c5f2335d",
+      "kind": "candidate",
+      "name": "SafariTabSwitching",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Safari 5.1 / WebKit",
+      "feature": "数字快捷键选标签",
+      "sourceURLs": [
+        "https://github.com/rs/SafariTabSwitching",
+        "https://github.com/rs/SafariTabSwitching/blob/master/SafariTabSwitching/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "新版 Safari 已支持按编号切换",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-90e5824cf2c72491",
+      "kind": "candidate",
+      "name": "SafariWindowsMerger",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Safari",
+      "feature": "快捷键合并窗口等",
+      "sourceURLs": [
+        "https://github.com/wwwjfy/SafariWindowsMerger",
+        "https://github.com/wwwjfy/SafariWindowsMerger/blob/master/SafariWindowsMerger/SafariWindowsMerger-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "合并指定窗口需 Safari 窗口模型",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-d5ad5a7887091084",
+      "kind": "candidate",
+      "name": "screensharing-plugin",
+      "aliases": [],
+      "bundleIds": [
+        "com.samsouder.ScreenSharingPlugin"
+      ],
+      "packages": [],
+      "host": "Screen Sharing",
+      "feature": "恢复旧高级选项",
+      "sourceURLs": [
+        "https://github.com/samsouder/screensharing-plugin",
+        "https://github.com/samsouder/screensharing-plugin/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "针对 Snow Leopard 的设置差异",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-8fbfa828a1ecfeb3",
+      "kind": "candidate",
+      "name": "Sequential-Browser-Plugin",
+      "aliases": [
+        "SequentialBrowserPlugin"
+      ],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Safari / OmniWeb / Shiira",
+      "feature": "浏览器整合 Sequential 看图器",
+      "sourceURLs": [
+        "https://github.com/johan/Sequential-Browser-Plugin",
+        "https://github.com/btrask/SequentialBrowserPlugin",
+        "https://github.com/johan/Sequential-Browser-Plugin/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "基于旧 WebKit；与同名两仓合列",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-3def66f07e3f2e19",
+      "kind": "candidate",
+      "name": "SimAdditions",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "iPhone Simulator",
+      "feature": "模拟后台抓取",
+      "sourceURLs": [
+        "https://github.com/hezi/SimAdditions",
+        "https://github.com/hezi/SimAdditions/blob/master/SimAdditions/SimAdditions-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧模拟器调试操作",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-dd8ab0fe9c3e05e2",
+      "kind": "candidate",
+      "name": "SIMBL-LegacyFullScreen",
+      "aliases": [],
+      "bundleIds": [
+        "org.RJVB.LegacyFullScreen"
+      ],
+      "packages": [],
+      "host": "AppKit",
+      "feature": "旧式非独立空间全屏",
+      "sourceURLs": [
+        "https://github.com/RJVB/SIMBL-LegacyFullScreen",
+        "https://github.com/RJVB/SIMBL-LegacyFullScreen/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需核对多屏呈现策略、菜单与恢复；标准窗口可先验证 frame/styleMask 往返",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-9ea0d934962799b7",
+      "kind": "candidate",
+      "name": "Skype",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Skype",
+      "feature": "增加 Lion 全屏",
+      "sourceURLs": [
+        "https://github.com/tapbits/Skype",
+        "https://github.com/tapbits/Skype/blob/master/Skype/Skype-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧 Skype 客户端",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-79137c19f2fead69",
+      "kind": "candidate",
+      "name": "SkypeAnySize",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Skype",
+      "feature": "解除最小窗口尺寸",
+      "sourceURLs": [
+        "https://github.com/caius/SkypeAnySize",
+        "https://github.com/caius/SkypeAnySize/blob/master/SkypeAnySize/SkypeAnySize-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "Skype 旧客户端",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-59d659adbdef278c",
+      "kind": "candidate",
+      "name": "SkypeImageInline",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Skype",
+      "feature": "聊天内联外部图片",
+      "sourceURLs": [
+        "https://github.com/netpro2k/SkypeImageInline",
+        "https://github.com/netpro2k/SkypeImageInline/blob/master/SkypeImageInline/SkypeImageInline-Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P2",
+      "reason": "Skype 桌面旧宿主退役；附属样式不另计插件",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-98a7550467e751b7",
+      "kind": "candidate",
+      "name": "SparrowEmojiPlugin",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Sparrow",
+      "feature": "增加表情符号",
+      "sourceURLs": [
+        "https://github.com/skahack/SparrowEmojiPlugin",
+        "https://github.com/skahack/SparrowEmojiPlugin/blob/master/SparrowEmojiPlugin/SparrowEmojiPlugin-Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P2",
+      "reason": "Sparrow 已停更",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-8e58fc59b03e7bf3",
+      "kind": "candidate",
+      "name": "spotAPI",
+      "aliases": [],
+      "bundleIds": [
+        "com.lifeupnorth.Spotify-Menubar"
+      ],
+      "packages": [],
+      "host": "Spotify",
+      "feature": "全局快捷键",
+      "sourceURLs": [
+        "https://github.com/ruaridht/spotAPI",
+        "https://github.com/ruaridht/spotAPI/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "依赖播放命令及快捷键冲突处理",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-c958c9780a6bad36",
+      "kind": "candidate",
+      "name": "spotify-scrobbler",
+      "aliases": [],
+      "bundleIds": [
+        "com.georgebrock.SpotifyScrobbler"
+      ],
+      "packages": [],
+      "host": "Spotify",
+      "feature": "曲目同步 Last.fm",
+      "sourceURLs": [
+        "https://github.com/georgebrock/spotify-scrobbler",
+        "https://github.com/georgebrock/spotify-scrobbler/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "CC BY-SA 3.0（例外另核）",
+      "priority": "P1",
+      "reason": "需播放器事件与外部服务授权",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-c396943d6976b126",
+      "kind": "candidate",
+      "name": "SpringboardSearchInRomanOnly",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Dock / Launchpad",
+      "feature": "启动搜索切罗马输入法",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/SpringboardSearchInRomanOnly",
+        "https://github.com/norio-nomura/SpringboardSearchInRomanOnly/blob/master/SpringboardSearchInRomanOnly/SpringboardSearchInRomanOnly-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧 Launchpad 场景",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-8eb4296104ed33a9",
+      "kind": "candidate",
+      "name": "StickerColorPicker",
+      "aliases": [],
+      "bundleIds": [
+        "com.shishkabibal.StickerColorPicker"
+      ],
+      "packages": [],
+      "host": "Stickies",
+      "feature": "黑、橙及自定义颜色",
+      "sourceURLs": [
+        "https://github.com/shishkabibal/StickerColorPicker",
+        "https://github.com/shishkabibal/StickerColorPicker/blob/main/StickerColorPicker.xcodeproj/project.pbxproj"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "便笺颜色存储由宿主管理",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-04f99bf18f54087c",
+      "kind": "candidate",
+      "name": "StopStoplightLight",
+      "aliases": [],
+      "bundleIds": [
+        "com.shishkabibal.StopStoplightLight"
+      ],
+      "packages": [],
+      "host": "AppKit",
+      "feature": "隐藏交通灯窗控",
+      "sourceURLs": [
+        "https://github.com/shishkabibal/StopStoplightLight",
+        "https://github.com/shishkabibal/StopStoplightLight/blob/main/StopStoplightLight.xcodeproj/project.pbxproj"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P0",
+      "reason": "standardWindowButton 逐项显隐恢复",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-8babbaa381555df5",
+      "kind": "candidate",
+      "name": "streamy-for-qtx",
+      "aliases": [],
+      "bundleIds": [
+        "org.daio.Streamy"
+      ],
+      "packages": [],
+      "host": "QuickTime X",
+      "feature": "切换音视频等流",
+      "sourceURLs": [
+        "https://github.com/daio/streamy-for-qtx",
+        "https://github.com/daio/streamy-for-qtx/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需播放器轨道和媒体选择接口",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-0292e33210559a3d",
+      "kind": "candidate",
+      "name": "SwapOptCmd",
+      "aliases": [],
+      "bundleIds": [
+        "com.hayatoito.SwapOptCmd"
+      ],
+      "packages": [],
+      "host": "Terminal / iTerm / iTerm2",
+      "feature": "交换 Option 和 Command",
+      "sourceURLs": [
+        "https://github.com/hayatoito/SwapOptCmd",
+        "https://github.com/hayatoito/SwapOptCmd/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "GPL-3.0",
+      "priority": "P1",
+      "reason": "需逐宿主验证快捷键、输入法和转义行为",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-88c299634de3845e",
+      "kind": "candidate",
+      "name": "SyncTwitterClient",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Twitter for Mac / Tweetbot",
+      "feature": "同步时间线位置",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/SyncTwitterClient",
+        "https://github.com/norio-nomura/SyncTwitterClient/blob/master/SyncTwitterClient/SyncTwitterClient-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "两个旧客户端",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-2be1cd52006c0110",
+      "kind": "candidate",
+      "name": "telefrag",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Teleport",
+      "feature": "多键盘布局映射",
+      "sourceURLs": [
+        "https://github.com/chendo/telefrag",
+        "https://github.com/chendo/telefrag/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "依赖 Teleport 输入转发契约",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-18fc8843eb325878",
+      "kind": "candidate",
+      "name": "teraterm_like_paste_for_iterm",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "iTerm",
+      "feature": "TeraTerm 风格粘贴",
+      "sourceURLs": [
+        "https://github.com/Cloudxtreme/teraterm_like_paste_for_iterm",
+        "https://github.com/Cloudxtreme/teraterm_like_paste_for_iterm/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需核实原始粘贴语义和现代 iTerm 版本",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-1bb3d61a2540f900",
+      "kind": "candidate",
+      "name": "TerminalColorsFromUserHost",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Terminal",
+      "feature": "按标题内用户和主机切配色",
+      "sourceURLs": [
+        "https://github.com/tomgidden/TerminalColorsFromUserHost",
+        "https://github.com/tomgidden/TerminalColorsFromUserHost/blob/master/TerminalColorsFromUserHost-Info.plist"
+      ],
+      "upstreamLicense": "Apache-2.0",
+      "priority": "P1",
+      "reason": "标题可见，但终端 profile 控制需专门适配",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-7bd413266dd8530b",
+      "kind": "candidate",
+      "name": "terminalcolours",
+      "aliases": [],
+      "bundleIds": [
+        "sh.ciaranwal.terminal-colours"
+      ],
+      "packages": [],
+      "host": "Terminal",
+      "feature": "自定义文字配色",
+      "sourceURLs": [
+        "https://github.com/ciaran/terminalcolours",
+        "https://github.com/ciaran/terminalcolours/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "Leopard 场景已有原生描述文件",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-919a681534f0b27b",
+      "kind": "candidate",
+      "name": "TerminalEastAsianAmbiguousClearer",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Terminal",
+      "feature": "调整东亚歧义字符宽度",
+      "sourceURLs": [
+        "https://github.com/Nyoho/TerminalEastAsianAmbiguousClearer",
+        "https://github.com/Nyoho/TerminalEastAsianAmbiguousClearer/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "依赖终端字符格排版",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-ec1bf0eee58307a0",
+      "kind": "candidate",
+      "name": "TerminalSelTabOnBell",
+      "aliases": [],
+      "bundleIds": [
+        "simbl.cpk.terminalseltabonbell"
+      ],
+      "packages": [],
+      "host": "Terminal",
+      "feature": "响铃时切到对应标签",
+      "sourceURLs": [
+        "https://github.com/r4um/TerminalSelTabOnBell",
+        "https://github.com/r4um/TerminalSelTabOnBell/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需关联终端响铃事件和标签",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-d1a08d1a64c12af9",
+      "kind": "candidate",
+      "name": "terminaltabswitching",
+      "aliases": [],
+      "bundleIds": [
+        "sh.ciaranwal.terminaltabswitching"
+      ],
+      "packages": [],
+      "host": "Terminal",
+      "feature": "数字快捷键切标签而非窗口",
+      "sourceURLs": [
+        "https://github.com/ciaran/terminaltabswitching",
+        "https://github.com/ciaran/terminaltabswitching/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "现代终端已有标签快捷键设置",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-22777a293e70e737",
+      "kind": "candidate",
+      "name": "TodayRemoteEnhancer",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Today Remote Helper",
+      "feature": "全局音量加减",
+      "sourceURLs": [
+        "https://github.com/wakinchan/TodayRemoteEnhancer",
+        "https://github.com/wakinchan/TodayRemoteEnhancer/blob/master/TodayRemoteEnhancer/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需独立 helper 和媒体键事件",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-8aef05456010245a",
+      "kind": "candidate",
+      "name": "TREnhancements",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "TrackRecord",
+      "feature": "定时保存状态",
+      "sourceURLs": [
+        "https://github.com/keysolutions/TREnhancements",
+        "https://github.com/keysolutions/TREnhancements/blob/master/TREnhancements/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需文档保存语义与错误处理",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-6dc26beb4f18ca6e",
+      "kind": "candidate",
+      "name": "trucolor",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Terminal",
+      "feature": "关闭前景/背景对比度修正",
+      "sourceURLs": [
+        "https://github.com/earwin/trucolor",
+        "https://github.com/earwin/trucolor/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "依赖终端调色逻辑",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-7f90b4cd57d5df31",
+      "kind": "candidate",
+      "name": "Tumblrful",
+      "aliases": [],
+      "bundleIds": [
+        "com.tumblr.do-nothing.Tumblrful.bundle"
+      ],
+      "packages": [],
+      "host": "Safari",
+      "feature": "旧 Tumblr 浏览增强",
+      "sourceURLs": [
+        "https://github.com/yamaya/Tumblrful",
+        "https://github.com/yamaya/Tumblrful/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "上游声明废弃且不支持 Safari 6",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-c10f62b2e742c872",
+      "kind": "candidate",
+      "name": "TweetMarkerForEchofon",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Echofon",
+      "feature": "同步 TweetMarker 阅读位置",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/TweetMarkerForEchofon",
+        "https://github.com/norio-nomura/SimblPluginsForEchofon"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "合集明示过期",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-914c714b816197f7",
+      "kind": "candidate",
+      "name": "Twexpand",
+      "aliases": [],
+      "bundleIds": [
+        "ch.pitaya.twexpand"
+      ],
+      "packages": [],
+      "host": "多款 Twitter 客户端",
+      "feature": "展开链接地址",
+      "sourceURLs": [
+        "https://github.com/0xced/Twexpand",
+        "https://github.com/0xced/Twexpand/blob/master/Twexpand/Twexpand-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "目标为旧 Twitter 客户端集合",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-0bee1e8ab5d5d07d",
+      "kind": "candidate",
+      "name": "TwitterForMacPlugin",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Twitter for Mac",
+      "feature": "图片、来源、短链接和稍后读菜单",
+      "sourceURLs": [
+        "https://github.com/mybeky/TwitterForMacPlugin",
+        "https://github.com/mybeky/TwitterForMacPlugin/blob/master/TwitterForMacPlugins/TwitterForMacPlugins-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧客户端退役",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-077a456be14376d7",
+      "kind": "candidate",
+      "name": "TwitterOpenLinkHack",
+      "aliases": [],
+      "bundleIds": [
+        "com.twitter.twitter-mac"
+      ],
+      "packages": [],
+      "host": "Twitter for Mac",
+      "feature": "前台打开链接",
+      "sourceURLs": [
+        "https://github.com/azu/TwitterOpenLinkHack",
+        "https://github.com/azu/TwitterOpenLinkHack/blob/master/TwitterOpenLinkHack/TwitterOpenLinkHack-Info.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P2",
+      "reason": "旧客户端；清单 ID 与宿主相同，不作新模块 ID",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-c2f8b5b71f14efcf",
+      "kind": "candidate",
+      "name": "TypeTelepathy",
+      "aliases": [],
+      "bundleIds": [
+        "com.shishkabibal.TypeTelepathy"
+      ],
+      "packages": [],
+      "host": "Messages",
+      "feature": "菜单栏显示正在输入的人",
+      "sourceURLs": [
+        "https://github.com/shishkabibal/TypeTelepathy",
+        "https://github.com/shishkabibal/TypeTelepathy/blob/main/TypeTelepathy.xcodeproj/project.pbxproj"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": "P1",
+      "reason": "需消息参与者和事件接口",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-204370fcd251f442",
+      "kind": "candidate",
+      "name": "untinyurl",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Safari",
+      "feature": "悬浮显示短链接展开地址",
+      "sourceURLs": [
+        "https://github.com/uasi/untinyurl",
+        "https://github.com/uasi/untinyurl/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "Zlib",
+      "priority": "P1",
+      "reason": "浏览器网络与隐私策略专用",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-6008be50fe85b06f",
+      "kind": "candidate",
+      "name": "viXcode",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Xcode / TextEdit",
+      "feature": "vi 输入模式",
+      "sourceURLs": [
+        "https://github.com/robertkrimen/viXcode",
+        "https://github.com/robertkrimen/viXcode/blob/master/viXcode/viXcode-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "需编辑器键位和文本命令契约",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-9d79dd379cc9bfea",
+      "kind": "candidate",
+      "name": "WFHDock",
+      "aliases": [],
+      "bundleIds": [
+        "Wowfunhappy.WFHDock"
+      ],
+      "packages": [],
+      "host": "Dock",
+      "feature": "具体功能未知",
+      "sourceURLs": [
+        "https://github.com/Wowfunhappy/SIMBL-Plugins",
+        "https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/WFHDock/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "宿主版本和动作均待核",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-8c28ed5c99a785b8",
+      "kind": "candidate",
+      "name": "WFHFinder",
+      "aliases": [],
+      "bundleIds": [
+        "Wowfunhappy.WFHFinder"
+      ],
+      "packages": [],
+      "host": "Finder",
+      "feature": "具体功能未知",
+      "sourceURLs": [
+        "https://github.com/Wowfunhappy/SIMBL-Plugins",
+        "https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/WFHFinder/info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "Finder 视图需求待核",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-02dc4aa33c846feb",
+      "kind": "candidate",
+      "name": "WindowBlur",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Terminal",
+      "feature": "窗口 Core Image 滤镜",
+      "sourceURLs": [
+        "https://github.com/jspiros/WindowBlur",
+        "https://github.com/jspiros/WindowBlur/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "整窗滤镜与内容层不同",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-484f03cb016def38",
+      "kind": "candidate",
+      "name": "WindowInverter",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Cocoa",
+      "feature": "窗口菜单反色",
+      "sourceURLs": [
+        "https://github.com/NSDex/WindowInverter",
+        "https://github.com/NSDex/WindowInverter/blob/master/Inverter/Inverter-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "整窗反色非公开 NSWindow 属性",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-33036a85af73896b",
+      "kind": "candidate",
+      "name": "xcodeRemoteDeviceFixer",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Xcode ≤4.1",
+      "feature": "修复 Wi-Fi 同步 CPU 异常",
+      "sourceURLs": [
+        "https://github.com/evands/xcodeRemoteDeviceFixer",
+        "https://github.com/evands/xcodeRemoteDeviceFixer/blob/master/xcodeRemoteDeviceFixer-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "旧 Xcode / iOS 5 缺陷",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-034a0ef25e24dd2b",
+      "kind": "candidate",
+      "name": "xquartzhack",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "XQuartz",
+      "feature": "增强 XQuartz，细项未知",
+      "sourceURLs": [
+        "https://github.com/slam/xquartzhack"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "X11 与 AppKit 窗口映射待核",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-9e2718c8d2d65afb",
+      "kind": "candidate",
+      "name": "xVim",
+      "aliases": [],
+      "bundleIds": [
+        "com.warwithinme.xvim"
+      ],
+      "packages": [],
+      "host": "Xcode",
+      "feature": "Vim 键位",
+      "sourceURLs": [
+        "https://github.com/WarWithinMe/xVim",
+        "https://github.com/WarWithinMe/xVim/blob/master/xVim/xVim-SIMBL-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P1",
+      "reason": "编辑器命令与输入法需专门适配",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-c6a26a6951f319e0",
+      "kind": "candidate",
+      "name": "yubnubsearch",
+      "aliases": [],
+      "bundleIds": [
+        "com.tildesoft.yubnubsearch"
+      ],
+      "packages": [],
+      "host": "Safari",
+      "feature": "将 Google 搜索栏变为 YubNub",
+      "sourceURLs": [
+        "https://github.com/lilyball/yubnubsearch",
+        "https://github.com/lilyball/yubnubsearch/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": "P2",
+      "reason": "独立搜索栏已变更",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-7b6ca9d83a6bbb76",
+      "kind": "excluded",
+      "name": "airbrush",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "全局 *",
+      "feature": "部署系统主题",
+      "sourceURLs": [
+        "https://github.com/okt/airbrush",
+        "https://github.com/okt/airbrush/blob/master/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "主题引擎；P1 非独立窗口行为",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-D04",
+      "kind": "excluded",
+      "name": "Alcatraz",
+      "aliases": [],
+      "bundleIds": [
+        "com.mneorr.Alcatraz"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.mneorr.Alcatraz",
+          "versions": [
+            "1.2.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.dt.Xcode"
+          ]
+        }
+      ],
+      "host": "Xcode",
+      "feature": "管理 Xcode 插件",
+      "sourceURLs": [
+        "https://github.com/alcatraz/Alcatraz",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": null,
+      "reason": "加载/管理工具；P2 旧 Xcode 插件生态",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-fd40c0fe72090227",
+      "kind": "excluded",
+      "name": "ASPPhotoImprover",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Photos",
+      "feature": "意图按日期排序相簿；README 称尚未实现",
+      "sourceURLs": [
+        "https://github.com/aspcartman/ASPPhotoImprover",
+        "https://github.com/aspcartman/ASPPhotoImprover/blob/master/ASPPhotoImprover/Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "实验；P1 宿主数据模型待核，不算现成功能",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-10a0c1467179b0fe",
+      "kind": "excluded",
+      "name": "Black-Mac-OS-X",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Snow Leopard",
+      "feature": "黑色全局主题",
+      "sourceURLs": [
+        "https://github.com/alexzielenski/Black-Mac-OS-X",
+        "https://github.com/alexzielenski/Black-Mac-OS-X/blob/master/Black%20Mac%20OS%20X/Black_Mac_OS_X-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "主题；P2 10.6 资源",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-348cb385e386ebb0",
+      "kind": "excluded",
+      "name": "BootBuddy",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.BootBuddy"
+      ],
+      "packages": [],
+      "host": "独立应用",
+      "feature": "启动与登录画面、启动选项",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/BootBuddy",
+        "https://github.com/MacEnhance/BootBuddy/blob/master/BootBuddy.xcodeproj/project.pbxproj"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": null,
+      "reason": "App；P2 不涉及运行中窗口，组件另列",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-D12-D13",
+      "kind": "excluded",
+      "name": "cDock 3",
+      "aliases": [
+        "cDock",
+        "cDock 4"
+      ],
+      "bundleIds": [
+        "org.w0lf.cDock-GUI",
+        "com.macenhance.cDock-GUI"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.cDock-GUI",
+          "versions": [
+            "1.2.0",
+            "3.0.8",
+            "3.1.2",
+            "4.1.5"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.dock"
+          ]
+        },
+        {
+          "bundleId": "com.macenhance.cDock-GUI",
+          "versions": [
+            "4.1.5",
+            "4.4.3",
+            "4.5.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.dock"
+          ]
+        }
+      ],
+      "host": "独立应用 → Dock",
+      "feature": "cDock / cDock 3 / cDock 4 外观与主题管理",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/cDock",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "App；P1 将效果拆项评估，不把 GUI 版本计入插件",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-5a6f31dc5ac0bebc",
+      "kind": "excluded",
+      "name": "CustomXcodeTemplates",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Xcode 6",
+      "feature": "Xcode / SIMBL 模板",
+      "sourceURLs": [
+        "https://github.com/hetima/CustomXcodeTemplates"
+      ],
+      "upstreamLicense": "MIT（README）",
+      "priority": null,
+      "reason": "模板；P2 旧项目生成工具",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-D24",
+      "kind": "excluded",
+      "name": "Dark Boot",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.DarkBoot"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.DarkBoot",
+          "versions": [
+            "6.0.3"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "org.w0lf.DarkBoot"
+          ]
+        }
+      ],
+      "host": "独立应用",
+      "feature": "Dark Boot 自定义启动和登录画面",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/DarkBoot",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "类 BSD 自述，条款未定",
+      "priority": null,
+      "reason": "App；P2 非窗口功能且涉及启动环境",
+      "evidenceGaps": [
+        "Dark Boot（另误标 Flashlight）",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-b4930fe95f2bbde4",
+      "kind": "excluded",
+      "name": "Debug-SIMBL-Plugin",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "未知",
+      "feature": "插件调试辅助",
+      "sourceURLs": [
+        "https://github.com/iandai/Debug-SIMBL-Plugin"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "开发工具；P2 未证实终端功能",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-D27",
+      "kind": "excluded",
+      "name": "DockMate",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.dockmate"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.macenhance.dockmate",
+          "versions": [
+            "0.4.11",
+            "0.7.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.dock"
+          ]
+        }
+      ],
+      "host": "独立应用 → Dock",
+      "feature": "Dock 窗口预览",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "App；P1 另作窗口预览产品评估",
+      "evidenceGaps": [
+        "仅有目录证据，项目仓库未知",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-34a656658988843e",
+      "kind": "excluded",
+      "name": "EasySIMBL",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "macOS",
+      "feature": "旧版加载管理工具",
+      "sourceURLs": [
+        "https://github.com/norio-nomura/EasySIMBL"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-ddb8d0664fe4324b",
+      "kind": "excluded",
+      "name": "EasySIMBL-Bundle-Template",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "开发者",
+      "feature": "工程模板",
+      "sourceURLs": [
+        "https://github.com/poboke/EasySIMBL-Bundle-Template"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-D29",
+      "kind": "excluded",
+      "name": "Flashlight",
+      "aliases": [],
+      "bundleIds": [
+        "com.nateparrott.Flashlight"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.nateparrott.Flashlight",
+          "versions": [
+            "1.1.0",
+            "1.2.0"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.Spotlight"
+          ]
+        }
+      ],
+      "host": "独立应用 → Spotlight",
+      "feature": "为 Spotlight 管理插件",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/Flashlight",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "GPL + MIT（README）",
+      "priority": null,
+      "reason": "App / 管理器；P2 旧 Spotlight 插件体系",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-d018ba053e4e8f88",
+      "kind": "excluded",
+      "name": "fscript-osax",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Cocoa",
+      "feature": "F-Script 基础设施",
+      "sourceURLs": [
+        "https://github.com/binaryage/fscript-osax"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-39cb350e63210b88",
+      "kind": "excluded",
+      "name": "FScript-SIMBL",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "未知",
+      "feature": "F-Script 镜像",
+      "sourceURLs": [
+        "https://github.com/dainkaplan/FScript-SIMBL"
+      ],
+      "upstreamLicense": "BSD-3-Clause",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "宿主或功能证据不完整",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-ef63ad171e67ede3",
+      "kind": "excluded",
+      "name": "FScriptAnywhereSIMBL",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Cocoa",
+      "feature": "F-Script 加载工具",
+      "sourceURLs": [
+        "https://github.com/albertz/FScriptAnywhereSIMBL"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-D30",
+      "kind": "excluded",
+      "name": "FScriptLoader",
+      "aliases": [],
+      "bundleIds": [
+        "org.w0lf.FScriptLoader"
+      ],
+      "packages": [
+        {
+          "bundleId": "org.w0lf.FScriptLoader",
+          "versions": [
+            "1.0",
+            "1.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "Cocoa 应用",
+      "feature": "加载 F-Script 检查环境",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/FScriptLoader",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/a41615954818e36ce197bbef0906624ddf36eb53/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "加载器；P2 不纳入功能移植",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D32",
+      "kind": "excluded",
+      "name": "FuterTech Cursor",
+      "aliases": [],
+      "bundleIds": [
+        "com.allan.futuretech"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.allan.futuretech",
+          "versions": [
+            "1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.alexzielenski.Mousecape"
+          ]
+        }
+      ],
+      "host": "Mousecape",
+      "feature": "未来风格指针",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "cape；P2 静态主题，不引入资源",
+      "evidenceGaps": [
+        "仅有目录证据，项目仓库未知",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-D39",
+      "kind": "excluded",
+      "name": "GreaseKit",
+      "aliases": [],
+      "bundleIds": [
+        "info.8-p.GreaseKit"
+      ],
+      "packages": [
+        {
+          "bundleId": "info.8-p.GreaseKit",
+          "versions": [
+            "1.7"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "Safari（声明 *）",
+      "feature": "用户脚本扩展",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "脚本加载器；P2 旧 WebKit 注入式扩展不沿用",
+      "evidenceGaps": [
+        "仅有目录证据，项目仓库未知",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-265564a32c5537b0",
+      "kind": "excluded",
+      "name": "iFilterMusic",
+      "aliases": [],
+      "bundleIds": [
+        "com.macenhance.iFilterMusic"
+      ],
+      "packages": [],
+      "host": "独立应用 → Music",
+      "feature": "保持过滤栏可见",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/iFilterMusic",
+        "https://github.com/MacEnhance/iFilterMusic/blob/master/iFilterMusic.xcodeproj/project.pbxproj"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "App；P1 辅助功能面板适配，不是插件",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-6eaf0d4afad6fa1c",
+      "kind": "excluded",
+      "name": "MacForgeFramework",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "开发者",
+      "feature": "MacForge 框架",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/MacForgeFramework"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-6e802f8f4d08a7b6",
+      "kind": "excluded",
+      "name": "MacTheme",
+      "aliases": [],
+      "bundleIds": [
+        "com.w0lf.macenhance.MacTheme"
+      ],
+      "packages": [],
+      "host": "SystemUIServer / Finder / Dock",
+      "feature": "系统主题加载",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/MacTheme",
+        "https://github.com/w0lfschild/MacTheme/blob/master/MacTheme.xcodeproj/project.pbxproj"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": null,
+      "reason": "主题引擎；P1 跨宿主资源体系",
+      "evidenceGaps": [
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-d0cbd5c22ba0a3c9",
+      "kind": "excluded",
+      "name": "MIP",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "macOS 10.9",
+      "feature": "SIMBL 兼容加载平台",
+      "sourceURLs": [
+        "https://github.com/Wowfunhappy/MIP"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": null,
+      "reason": "加载器；P2 旧基础设施",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-D49",
+      "kind": "excluded",
+      "name": "Mousecape",
+      "aliases": [],
+      "bundleIds": [
+        "com.alexzielenski.Mousecape"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.alexzielenski.Mousecape",
+          "versions": [
+            "1813"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "*"
+          ]
+        }
+      ],
+      "host": "独立应用",
+      "feature": "制作并应用鼠标指针集",
+      "sourceURLs": [
+        "https://github.com/alexzielenski/Mousecape",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": null,
+      "reason": "App；P2 主题编辑器非插件",
+      "evidenceGaps": [
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-a6adee3f3b8a8dd3",
+      "kind": "excluded",
+      "name": "mySIMBL",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "macOS",
+      "feature": "旧插件管理器",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/mySIMBL"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-a661ea2c45be31cb",
+      "kind": "excluded",
+      "name": "mySIMBLFixes",
+      "aliases": [],
+      "bundleIds": [
+        "Wowfunhappy.mySIMBLFixes"
+      ],
+      "packages": [],
+      "host": "Cocoa *",
+      "feature": "具体修正未知",
+      "sourceURLs": [
+        "https://github.com/Wowfunhappy/SIMBL-Plugins",
+        "https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/mySIMBLFixes/info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "旧兼容辅助记录；P2 未证实独立用户功能",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本"
+      ]
+    },
+    {
+      "id": "history-935d65db4681f8d9",
+      "kind": "excluded",
+      "name": "NotficationPeek",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Cocoa *",
+      "feature": "检查内部 NSNotification",
+      "sourceURLs": [
+        "https://github.com/yellinben/NotficationPeek",
+        "https://github.com/yellinben/NotficationPeek/blob/master/NotificationPeek/NotificationPeek-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "调试工具；P2 非用户窗口功能",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-9fa3db18ba1e17e5",
+      "kind": "excluded",
+      "name": "PIPChrome",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "未知",
+      "feature": "仓库 size=0，未确认实际插件",
+      "sourceURLs": [
+        "https://github.com/w0lfschild/PIPChrome"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "未确认；空仓不作功能分级",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-D62",
+      "kind": "excluded",
+      "name": "Pointing2",
+      "aliases": [],
+      "bundleIds": [
+        "com.ann.Pointing2"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.ann.Pointing2",
+          "versions": [
+            "3"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.alexzielenski.Mousecape"
+          ]
+        }
+      ],
+      "host": "Mousecape",
+      "feature": "手指指针",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "cape；P2 静态主题，不引入资源",
+      "evidenceGaps": [
+        "仅有目录证据，项目仓库未知",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-c4396902bd819114",
+      "kind": "excluded",
+      "name": "Pyjector",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Cocoa",
+      "feature": "开发加载工具",
+      "sourceURLs": [
+        "https://github.com/albertz/Pyjector"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-00b3cd32e402de83",
+      "kind": "excluded",
+      "name": "SavePanelWithURL",
+      "aliases": [
+        "FartingAroundPlugin"
+      ],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Finder",
+      "feature": "SIMBL 学习示例，实际功能未知",
+      "sourceURLs": [
+        "https://github.com/mateuszr/FartingAroundPlugin",
+        "https://github.com/mateuszr/FartingAroundPlugin/blob/master/SavePanelWithURL/SavePanelWithURL-Info.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "示例；P2 缺可验收的行为说明",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "宿主或功能证据不完整",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-bd366be00d73c002",
+      "kind": "excluded",
+      "name": "simbl",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "macOS",
+      "feature": "SIMBL 加载器",
+      "sourceURLs": [
+        "https://github.com/albertz/simbl"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-D68",
+      "kind": "excluded",
+      "name": "SIMBL-FScript",
+      "aliases": [],
+      "bundleIds": [
+        "com.faramaz.SIMBL-FScript"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.faramaz.SIMBL-FScript",
+          "versions": [
+            "1.0"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        }
+      ],
+      "host": "Cocoa 应用",
+      "feature": "F-Script 运行期检查",
+      "sourceURLs": [
+        "https://github.com/perfaram/SIMBL-fscript",
+        "https://github.com/w0lfschild/macplugins/blob/85bfc867469fb51363baf28ba3cb31be34ddef7b/packages_v2.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": null,
+      "reason": "加载器；P2 非界面功能",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-3af867bc3770d78d",
+      "kind": "excluded",
+      "name": "SIMBL-Plugin-Template",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "开发者",
+      "feature": "SIMBL 插件模板",
+      "sourceURLs": [
+        "https://github.com/don-yan/SIMBL-Plugin-Template"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "模板；P2 非成品",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-102ac771fd2146b9",
+      "kind": "excluded",
+      "name": "SIMBL.xctemplate",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Xcode",
+      "feature": "SIMBL 工程模板",
+      "sourceURLs": [
+        "https://github.com/hirakujira/SIMBL.xctemplate"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "模板；P2 不移植模板",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-2e5bc4bdf6a824e5",
+      "kind": "excluded",
+      "name": "SIMPLSIMBL",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "开发者",
+      "feature": "SIMBL 起始模板",
+      "sourceURLs": [
+        "https://github.com/jtdreisb/SIMPLSIMBL"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "模板；P2 非功能模块",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-D69-D70",
+      "kind": "excluded",
+      "name": "spaces-renamer",
+      "aliases": [],
+      "bundleIds": [
+        "com.alexbeals.SpacesRenamer",
+        "com.alexbeals.spaces-renamer"
+      ],
+      "packages": [
+        {
+          "bundleId": "com.alexbeals.SpacesRenamer",
+          "versions": [
+            "1.7.1",
+            "1.8.1",
+            "1.9.0",
+            "1.9.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.dock"
+          ]
+        },
+        {
+          "bundleId": "com.alexbeals.spaces-renamer",
+          "versions": [
+            "1.4.1",
+            "1.7.0",
+            "1.7.1"
+          ],
+          "historicalOnly": true,
+          "targets": []
+        }
+      ],
+      "host": "独立应用 → Dock",
+      "feature": "命名桌面空间",
+      "sourceURLs": [
+        "https://github.com/dado3212/spaces-renamer",
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/macplugins/blob/73baa88a7a6a2e5934caadfdcacc7d82644f1bd1/packages_v2.plist",
+        "https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist",
+        "https://github.com/w0lfschild/myRepo/blob/67ab42db2d7dc185278320245840def4dbada5de/featuredRepo/packages_v2.plist"
+      ],
+      "upstreamLicense": "MIT",
+      "priority": null,
+      "reason": "App；P1 空间标签非公开窗口属性；早期无 type",
+      "evidenceGaps": []
+    },
+    {
+      "id": "history-D75",
+      "kind": "excluded",
+      "name": "Todeska",
+      "aliases": [],
+      "bundleIds": [
+        "app.todeska.Todeska"
+      ],
+      "packages": [
+        {
+          "bundleId": "app.todeska.Todeska",
+          "versions": [
+            "1.3.6",
+            "1.4.1"
+          ],
+          "historicalOnly": false,
+          "targets": [
+            "com.apple.notificationcenterui"
+          ]
+        }
+      ],
+      "host": "独立应用 / Today 扩展",
+      "feature": "桌面展示 Today 组件",
+      "sourceURLs": [
+        "https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist",
+        "https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "App；P2 旧扩展已由桌面组件体系接替",
+      "evidenceGaps": [
+        "仅有目录证据，项目仓库未知",
+        "上游授权待核实"
+      ]
+    },
+    {
+      "id": "history-97df6549048756c3",
+      "kind": "excluded",
+      "name": "totalfinder-osax",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Finder",
+      "feature": "TotalFinder 基础设施",
+      "sourceURLs": [
+        "https://github.com/binaryage/totalfinder-osax"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-2899bbd553f68eb4",
+      "kind": "excluded",
+      "name": "totalspaces-osax",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Spaces",
+      "feature": "TotalSpaces 基础设施",
+      "sourceURLs": [
+        "https://github.com/binaryage/totalspaces-osax"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-b14181f070c7164c",
+      "kind": "excluded",
+      "name": "totalterminal-osax",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "Terminal",
+      "feature": "TotalTerminal 基础设施",
+      "sourceURLs": [
+        "https://github.com/binaryage/totalterminal-osax"
+      ],
+      "upstreamLicense": "未识别（NOASSERTION）",
+      "priority": null,
+      "reason": "P2 工具、空仓或基础设施，不计功能移植",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    },
+    {
+      "id": "history-3323e536192db73c",
+      "kind": "excluded",
+      "name": "XcodeTemplates",
+      "aliases": [],
+      "bundleIds": [],
+      "packages": [],
+      "host": "开发者",
+      "feature": "Coda / SIMBL 模板",
+      "sourceURLs": [
+        "https://github.com/evanlucas/XcodeTemplates"
+      ],
+      "upstreamLicense": "未知",
+      "priority": null,
+      "reason": "模板；P2 非功能模块",
+      "evidenceGaps": [
+        "上游授权待核实",
+        "未核实历史版本",
+        "原始 bundle ID 未知"
+      ]
+    }
+  ]
+}

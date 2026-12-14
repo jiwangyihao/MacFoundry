@@ -5,6 +5,20 @@ struct ModulesView: View {
     @ObservedObject var store: WorkbenchStore
     @State private var copiedShaId: String? = nil
 
+    private func chooseModuleDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "Import a Built MacFoundry Module"
+        panel.message = "Choose a directory containing module.json and its signed dylib. Import leaves it disabled."
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = store.bridge.repoRoot
+        panel.begin { response in
+            guard response == .OK, let directory = panel.url else { return }
+            Task { @MainActor in await store.importModule(directory: directory) }
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -19,6 +33,7 @@ struct ModulesView: View {
             }
             .padding(16)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ew.tab.modules")
     }
 
@@ -29,7 +44,7 @@ struct ModulesView: View {
                     .font(.headline)
                 let approvedCount = store.modules.filter { $0.approved }.count
                 let enabledCount = store.modules.filter { $0.enabled }.count
-                Text("\(store.modules.count) module(s) · \(approvedCount) approved · \(enabledCount) enabled")
+                Text("\(store.modules.count) module(s) · \(approvedCount) approved · \(enabledCount) requested on")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -40,7 +55,12 @@ struct ModulesView: View {
                 .padding(.vertical, 4)
                 .background(Capsule().fill((store.supportsModuleSubcommands ? Color.blue : Color.secondary).opacity(0.15)))
                 .foregroundStyle(store.supportsModuleSubcommands ? Color.blue : Color.secondary)
-            if let first = store.modules.first {
+            Button("Import Module…", systemImage: "square.and.arrow.down") {
+                chooseModuleDirectory()
+            }
+            .disabled(store.isPerformingAction || !store.supportsModuleSubcommands)
+            .accessibilityIdentifier("ew.modules.importButton")
+            if let first = store.modules.first(where: { $0.isDockModule }) {
                 Button {
                     store.pendingConfigModule = first
                 } label: {
@@ -59,9 +79,7 @@ struct ModulesView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("No modules discovered yet / 暂未发现已安装模块")
                 .font(.headline)
-            Text("Run Scripts/macfoundry install (or Scripts/ewctl install) or install declarative modules into ~/.local/share/MacFoundry/modules/<module_id>/ (fail-closed by default).")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text("Import a built module directory, then review its digest and approve each intended target. Enabling intent is separate from live execution.")
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -98,7 +116,10 @@ struct ModulesView: View {
                 ))
                 .toggleStyle(.switch)
                 .labelsHidden()
-                .disabled(store.isPerformingAction || (!mod.approved && store.supportsModuleSubcommands))
+                .accessibilityLabel("Enable \(mod.name)")
+                .help("The switch shows the requested state. See the instance report for live execution.")
+                .disabled(store.isPerformingAction || (!store.supportsModuleSubcommands && !mod.isDockModule) ||
+                          (!mod.enabled && !mod.approved && store.supportsModuleSubcommands))
                 .accessibilityIdentifier("ew.module.toggle.\(mod.id)")
             }
 
@@ -112,14 +133,19 @@ struct ModulesView: View {
                         .foregroundStyle(.orange)
                 } else {
                     ForEach(mod.targets, id: \.self) { t in
-                        Text(t.minOsVersion != nil ? "\(t.bundleId) (macOS \(t.minOsVersion!)+)" : t.bundleId)
-                            .font(.system(.caption, design: .monospaced))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.blue.opacity(0.12)))
-                            .foregroundStyle(Color.blue)
+                        Text("\(mod.approvedTargets.contains(t.bundleId) ? "✓ " : "")\(t.bundleId)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(mod.approvedTargets.contains(t.bundleId) ? Color.green : Color.secondary)
                     }
                 }
+            }
+            if !mod.isDockModule {
+                ModuleInstancesView(instances: mod.instances, onApproveTarget: { target in
+                    guard mod.targets.contains(where: { $0.bundleId == target }) else { return }
+                    store.pendingApprovalTarget = target
+                    store.pendingApprovalModule = mod
+                })
+                .disabled(store.isPerformingAction || !store.supportsModuleSubcommands)
             }
 
             if !mod.capabilities.isEmpty {
@@ -162,18 +188,26 @@ struct ModulesView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if let reason = mod.runtimeReason {
+                Text(reason).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+            }
+            if mod.instances.isEmpty, let pid = mod.runtimeDetails["hostPid"]?.intValue,
+               let target = mod.runtimeDetails["targetBundleId"]?.stringValue {
+                Text("Host: \(target) · PID \(pid)").font(.caption.monospaced())
+            }
 
             Divider()
 
             HStack(spacing: 10) {
                 Button {
+                    store.pendingApprovalTarget = nil
                     store.pendingApprovalModule = mod
                 } label: {
-                    Label(mod.approved ? "Revoke Approval..." : "Approve Module...", systemImage: mod.approved ? "hand.raised.fill" : "checkmark.shield")
+                    Label("Target Approvals…", systemImage: "checkmark.shield")
                 }
                 .buttonStyle(.bordered)
                 .tint(mod.approved ? .orange : .green)
-                .disabled(store.isPerformingAction)
+                .disabled(store.isPerformingAction || (!store.supportsModuleSubcommands && !mod.isDockModule))
                 .accessibilityIdentifier("ew.module.approvalButton.\(mod.id)")
 
                 Button {
@@ -182,7 +216,7 @@ struct ModulesView: View {
                     Label("Configure...", systemImage: "gearshape")
                 }
                 .buttonStyle(.bordered)
-                .disabled(store.isPerformingAction)
+                .disabled(store.isPerformingAction || (!store.supportsModuleSubcommands && !mod.isDockModule))
                 .accessibilityIdentifier("ew.module.configButton.\(mod.id)")
 
                 Spacer()
@@ -198,6 +232,7 @@ struct ModulesView: View {
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.22), lineWidth: 1))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ew.module.card.\(mod.id)")
     }
 
@@ -214,16 +249,24 @@ struct ModulesView: View {
 struct ModuleApprovalSheet: View {
     @ObservedObject var store: WorkbenchStore
     let module: ModuleDescriptor
+    let initialTarget: String?
     @Environment(\.dismiss) private var dismiss
+    @State private var selectedTarget: String = ""
+
+    private var targetApproved: Bool {
+        module.approvedTargets.contains(selectedTarget) ||
+        (!store.supportsModuleSubcommands && module.isDockModule && module.approved)
+    }
+    private var targetIsDeclared: Bool { module.targets.contains { $0.bundleId == selectedTarget } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(systemName: module.approved ? "hand.raised.circle.fill" : "checkmark.shield.fill")
+                Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 28))
-                    .foregroundStyle(module.approved ? Color.orange : Color.green)
+                    .foregroundStyle(Color.blue)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(module.approved ? "Revoke Module Approval / 撤销模块准入" : "Approve Module for Host / 显式批准模块准入")
+                    Text("Module Target Approvals / 逐目标准入")
                         .font(.headline)
                     Text("\(module.name) (\(module.id) · v\(module.version))")
                         .font(.caption)
@@ -234,20 +277,22 @@ struct ModuleApprovalSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Explicit Target Host(s) (No Wildcards Permitted):")
                     .font(.caption.weight(.semibold))
-                ForEach(module.targets, id: \.self) { target in
-                    Text("• \(target.bundleId)")
-                        .font(.system(.caption, design: .monospaced))
+                Picker("Target / 目标", selection: $selectedTarget) {
+                    Text("Choose a target…").tag("")
+                    ForEach(module.targets, id: \.self) { target in
+                        Text("\(module.approvedTargets.contains(target.bundleId) ? "✓ " : "")\(target.bundleId)")
+                            .tag(target.bundleId)
+                    }
                 }
+                .accessibilityIdentifier("ew.module.approvalTarget")
+                .disabled(store.isPerformingAction)
+                Text(targetApproved ? "This target is approved for the installed SHA-256." : "This target is not approved.")
+                    .font(.caption).foregroundStyle(.secondary)
 
                 Text("Full SHA-256 Digest / 完整代码哈希:")
                     .font(.caption.weight(.semibold))
                     .padding(.top, 4)
-                Text(module.dylibSha256 ?? "(digest unavailable — build module before approving)")
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+                ModuleDigestView(module: module)
 
                 if !module.capabilities.isEmpty {
                     Text("Declared Capabilities: \(module.capabilities.joined(separator: ", "))")
@@ -258,9 +303,7 @@ struct ModuleApprovalSheet: View {
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
 
-            Text(module.approved
-                 ? "Revoking immediately returns this module to fail-closed state so it will not load on next reconciliation or host restart."
-                 : "Two-Gate Fail-Closed Admission: approving pins this exact SHA-256 to the explicit target bundle ID above. Any binary change requires re-approval.")
+            Text("Approval pins the reviewed digest to this target only. Binary changes require review again. Revocation disables the module; only live host status confirms teardown.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -268,23 +311,45 @@ struct ModuleApprovalSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(module.approved ? "Confirm Revoke" : "Confirm Approve") {
-                    Task {
-                        if module.approved {
-                            await store.revokeModule(module)
-                        } else {
-                            await store.approveModule(module)
-                        }
-                        dismiss()
-                    }
+                    .disabled(store.isPerformingAction)
+                Button("Revoke Target") {
+                    Task { if await store.revokeModule(module, target: selectedTarget) { dismiss() } }
+                }
+                .disabled(store.isPerformingAction || !targetIsDeclared || !targetApproved)
+                Button("Approve Target") {
+                    Task { if await store.approveModule(module, target: selectedTarget) { dismiss() } }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(module.approved ? .orange : .green)
-                .disabled(store.isPerformingAction)
+                .accessibilityIdentifier("ew.module.approveTarget")
+                .disabled(store.isPerformingAction || !targetIsDeclared ||
+                          (store.supportsModuleSubcommands && module.fullSHA256 == nil))
             }
         }
         .padding(18)
         .frame(width: 520)
+        .interactiveDismissDisabled(store.isPerformingAction)
+        .onAppear {
+            if let initialTarget, module.targets.contains(where: { $0.bundleId == initialTarget }) {
+                selectedTarget = initialTarget
+            } else if module.targets.count == 1 {
+                selectedTarget = module.targets[0].bundleId
+            }
+        }
+    }
+}
+
+private struct ModuleDigestView: View {
+    let module: ModuleDescriptor
+
+    var body: some View {
+        Text(module.fullSHA256 ?? "Full digest unavailable — review the installed module again.")
+            .font(.system(.caption, design: .monospaced))
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+            .accessibilityIdentifier("ew.module.fullSHA256")
     }
 }
 
@@ -308,69 +373,69 @@ struct ModuleConfigSheet: View {
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
 
-            Form {
-                Picker("Zero-Slot Mode / 作用范围", selection: $mode) {
-                    Text("All Non-Pinned Apps (all_non_pinned)").tag("all_non_pinned")
-                    Text("Scoped Allowlist Only (scoped)").tag("scoped")
-                }
-                Toggle("Protect System & Critical Defaults (Finder, Dock, SystemUIServer, etc.)", isOn: $protectDefaults)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Hide Debounce / 隐藏防抖延迟")
-                        Spacer()
-                        Text("\(Int(hideDebounceMs)) ms")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
+            if module.isDockModule {
+                Form {
+                    Picker("Zero-Slot Mode / 作用范围", selection: $mode) {
+                        Text("All Non-Pinned Apps (all_non_pinned)").tag("all_non_pinned")
+                        Text("Scoped Allowlist Only (scoped)").tag("scoped")
                     }
-                    Slider(value: $hideDebounceMs, in: 0...5000, step: 50)
-                }
-            }
-            .formStyle(.grouped)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Protected Exclusion List / 受保护排除名单")
-                    .font(.caption.weight(.semibold))
-                HStack {
-                    TextField("com.example.AppBundleId", text: $newExcludeInput)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Add") {
-                        let trimmed = newExcludeInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty && !userExcludes.contains(trimmed) {
-                            userExcludes.append(trimmed)
-                            userExcludes.sort()
-                            newExcludeInput = ""
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-                ScrollView {
+                    Toggle("Protect System & Critical Defaults (Finder, Dock, SystemUIServer, etc.)", isOn: $protectDefaults)
                     VStack(alignment: .leading, spacing: 4) {
-                        if userExcludes.isEmpty {
-                            Text("No custom user exclusions (default system protections remain active when enabled).")
-                                .font(.caption)
+                        HStack {
+                            Text("Hide Debounce / 隐藏防抖延迟")
+                            Spacer()
+                            Text("\(Int(hideDebounceMs)) ms")
+                                .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(userExcludes, id: \.self) { bid in
-                                HStack {
-                                    Text(bid).font(.system(.caption, design: .monospaced))
-                                    Spacer()
-                                    Button {
-                                        userExcludes.removeAll { $0 == bid }
-                                    } label: {
-                                        Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                        }
+                        Slider(value: $hideDebounceMs, in: 0...5000, step: 50)
+                    }
+                }
+                .formStyle(.grouped)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Protected Exclusion List / 受保护排除名单")
+                        .font(.caption.weight(.semibold))
+                    HStack {
+                        TextField("com.example.AppBundleId", text: $newExcludeInput)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Add") {
+                            let trimmed = newExcludeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty && !userExcludes.contains(trimmed) {
+                                userExcludes.append(trimmed)
+                                userExcludes.sort()
+                                newExcludeInput = ""
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if userExcludes.isEmpty {
+                                Text("No custom user exclusions (default system protections remain active when enabled).")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(userExcludes, id: \.self) { bid in
+                                    HStack {
+                                        Text(bid).font(.system(.caption, design: .monospaced))
+                                        Spacer()
+                                        Button {
+                                            userExcludes.removeAll { $0 == bid }
+                                        } label: {
+                                            Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
                             }
                         }
                     }
+                    .frame(maxHeight: 110)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
                 }
-                .frame(maxHeight: 110)
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
-            }
-
-            if store.supportsModuleSubcommands && module.source != "legacy-fallback" {
+            } else if store.supportsModuleSubcommands {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Module JSON Config (macfoundry module-config --set-json):")
                         .font(.caption.weight(.semibold))
@@ -378,6 +443,7 @@ struct ModuleConfigSheet: View {
                         .font(.system(.caption, design: .monospaced))
                         .frame(height: 80)
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+                        .accessibilityIdentifier("ew.module.configJSON")
                 }
             }
 
@@ -386,32 +452,31 @@ struct ModuleConfigSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Save Changes") {
-                    let origExcludes = Set(store.policy?.excludeBundles ?? [])
-                    let nextExcludes = Set(userExcludes)
-                    let toAdd = Array(nextExcludes.subtracting(origExcludes)).sorted()
-                    let toRemove = Array(origExcludes.subtracting(nextExcludes)).sorted()
                     Task {
-                        await store.savePolicyConfig(
-                            mode: mode,
-                            protectDefaults: protectDefaults,
-                            hideDebounceMs: Int(hideDebounceMs),
-                            addExclude: toAdd,
-                            removeExclude: toRemove
-                        )
-                        if store.supportsModuleSubcommands && module.source != "legacy-fallback" {
-                            await store.saveModuleConfig(module, configJSON: rawConfigJSON)
+                        if module.isDockModule {
+                            let origExcludes = Set(store.policy?.excludeBundles ?? [])
+                            let nextExcludes = Set(userExcludes)
+                            await store.savePolicyConfig(
+                                mode: mode, protectDefaults: protectDefaults,
+                                hideDebounceMs: Int(hideDebounceMs),
+                                addExclude: Array(nextExcludes.subtracting(origExcludes)).sorted(),
+                                removeExclude: Array(origExcludes.subtracting(nextExcludes)).sorted()
+                            )
+                            dismiss()
+                        } else if await store.saveModuleConfig(module, configJSON: rawConfigJSON) {
+                            dismiss()
                         }
-                        dismiss()
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("ew.module.saveConfig")
                 .disabled(store.isPerformingAction)
             }
         }
         .padding(18)
         .frame(width: 540)
         .onAppear {
-            if let p = store.policy {
+            if module.isDockModule, let p = store.policy {
                 mode = p.mode
                 protectDefaults = p.protectDefaults
                 hideDebounceMs = Double(p.hideDebounceMs)

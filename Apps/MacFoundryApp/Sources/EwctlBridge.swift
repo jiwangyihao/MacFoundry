@@ -187,6 +187,9 @@ final class EwctlBridge: @unchecked Sendable {
 
     private func isolationFlags() -> [String] {
         var flags: [String] = []
+        if let label = EwctlBridge.envValue(["MF_SERVICE_LABEL", "EW_SERVICE_LABEL"], in: environment) {
+            flags += ["--label", label]
+        }
         if let repo = repoRoot {
             flags += ["--repo-root", repo.path]
         }
@@ -356,14 +359,16 @@ final class EwctlBridge: @unchecked Sendable {
         return .failed(res.stderr.isEmpty ? "exit \(res.exitCode)" : res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    func approveModule(id: String, target: String?) async -> CLIExecutionResult {
-        var cmd = ["approve", id]
-        if let target, !target.isEmpty { cmd += ["--target", target] }
-        return await runEwctl(subcommand: cmd, timeout: 15.0)
+    func installModule(directory: URL) async -> CLIExecutionResult {
+        await runEwctl(subcommand: ["install-module", directory.path], timeout: 30.0)
     }
 
-    func revokeModule(id: String) async -> CLIExecutionResult {
-        await runEwctl(subcommand: ["revoke", id], timeout: 15.0)
+    func approveModule(id: String, target: String, sha256: String) async -> CLIExecutionResult {
+        await runEwctl(subcommand: ["approve", id, "--target", target, "--sha256", sha256], timeout: 15.0)
+    }
+
+    func revokeModule(id: String, target: String) async -> CLIExecutionResult {
+        await runEwctl(subcommand: ["revoke", id, "--target", target], timeout: 15.0)
     }
 
     func toggleModule(id: String, on: Bool) async -> CLIExecutionResult {
@@ -400,12 +405,6 @@ final class EwctlBridge: @unchecked Sendable {
                let parsedCfg = try? JSONDecoder().decode([String: JSONValue].self, from: cfgData) {
                 config = parsedCfg
             }
-            var runtimeState: String? = nil
-            let stURL = dir.appendingPathComponent("state.json")
-            if let stData = try? Data(contentsOf: stURL),
-               let parsedSt = try? JSONDecoder().decode([String: JSONValue].self, from: stData) {
-                runtimeState = parsedSt["state"]?.stringValue
-            }
             found.append(ModuleDescriptor(
                 id: manifest.id,
                 name: manifest.name ?? manifest.id,
@@ -418,7 +417,7 @@ final class EwctlBridge: @unchecked Sendable {
                 enabled: false,
                 installedPath: dir.path,
                 config: config,
-                runtimeState: runtimeState ?? "installed (fail-closed)",
+                runtimeState: "unverified (CLI unavailable)",
                 source: "local-modules-dir"
             ))
         }

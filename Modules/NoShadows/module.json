@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.no-shadows",
+  "name": "MacFoundry No Shadows",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Hide AppKit window shadows, preserving subsequent host requests.",
+  "abiVersion": 1,
+  "entryDylib": "libNoShadows.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.fixture",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "hideShadow": {
+        "type": "boolean",
+        "default": true,
+        "description": "Hide AppKit window shadows, preserving subsequent host requests."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "hideShadow": true
+  }
+}

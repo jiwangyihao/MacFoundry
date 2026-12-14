@@ -25,9 +25,9 @@ from .admission import (
     sha256_file,
     validate_bundle_id,
     validate_module_id,
+    validate_sha256,
 )
 from .ipc import (
-    IPCCorruptionError,
     ModuleIPCClient,
     atomic_write_json,
     default_ipc_socket_path,
@@ -132,7 +132,6 @@ class ModuleRegistry:
                 mid,
                 bid,
                 code_sha256=live_sha if live_sha else None,
-                module_path=dylib_path if dylib_path.is_file() else None,
             )
             per_target[bid] = {
                 "gate2Approved": dec.gate2_module_approved,
@@ -294,24 +293,37 @@ class ModuleRegistry:
                 "installedPath": str(child),
                 "config": config,
                 "runtimeState": live_ipc,
+                "instances": live_ipc.get("instances", []),
             })
         return items
 
     def _query_live_state(self, mod_dir, module_id, state):
         merged = dict(state)
+        # state.json records intent, never evidence of a resident module.
+        merged.update(ipcConnected=False, activeHooks=0, metrics={}, instances=[])
+        for key in ("hostPid", "targetBundleId", "windows", "imageMapped", "reason"):
+            merged.pop(key, None)
+        if state['enabled']:
+            merged.update(state='waiting_for_host', reason='No live host response')
+        elif state.get('state') != 'installed':
+            merged['state'] = 'disabled'
         sock_path = state.get("socketPath") or str(default_ipc_socket_path(module_id, mod_dir))
         live = self.ipc_client.query_status(sock_path)
-        if live and live.get("ok") is True:
-            merged["ipcConnected"] = True
-            merged["socketPath"] = sock_path
-            for k in ("state", "enabled", "activeHooks", "faultCount", "configVersion", "metrics"):
+        if live is not None:
+            if live.get("moduleId") != module_id or type(live.get("ok")) is not bool or not live.get("state"):
+                merged.update(state="error", reason=live.get("error") or "Invalid host status")
+                return merged
+            merged.update(ipcConnected=True, socketPath=sock_path)
+            merged.pop("reason", None)
+            for k in ("state", "enabled", "activeHooks", "faultCount", "configVersion", "metrics",
+                      "targetBundleId", "hostPid", "reason", "windows", "dylibSha256", "imageMapped", "instances"):
                 if k in live:
                     merged[k] = live[k]
-        else:
-            merged["ipcConnected"] = False
+            if live["ok"] is False:
+                merged.update(state="error", reason=live.get("error") or live.get("reason") or "Host rejected the operation")
         return merged
 
-    def approve_module(self, module_id, target_bundle_id=None, note=None):
+    def approve_module(self, module_id, target_bundle_id=None, note=None, expected_sha256=None):
         mid = validate_module_id(module_id)
         mod_dir = self.module_dir(mid)
         if not mod_dir.is_dir():
@@ -327,10 +339,14 @@ class ModuleRegistry:
                     f"Target {tid!r} is not declared in module {mid!r} manifest targets {declared}"
                 )
             targets = [tid]
+        elif len(declared) > 1:
+            raise ValidationError("Multiple declared targets; choose one with --target")
         else:
             targets = declared
 
         live_sha = sha256_file(dylib_path)
+        if expected_sha256 is not None and validate_sha256(expected_sha256) != live_sha:
+            raise ValidationError("Installed SHA-256 changed; refresh and review the module again")
         records = []
         reason = note or f"ewctl approve {mid}"
         for tid in targets:
@@ -365,22 +381,24 @@ class ModuleRegistry:
         else:
             rev = self.admission_store.revoke_module(mid, all_targets=True, note=reason)
 
+        ipc_resp = None
         disabled_after = False
         if mod_dir.is_dir() and (mod_dir / "state.json").is_file():
             state_path = mod_dir / "state.json"
             state = load_module_state(state_path, mid)
             sock_path = state.get("socketPath") or str(default_ipc_socket_path(mid, mod_dir))
-            self.ipc_client.push_toggle(sock_path, False)
             state["enabled"] = False
             state["state"] = "disabled"
             state["activeHooks"] = 0
             save_module_state(state_path, state)
+            ipc_resp = self.ipc_client.push_toggle(sock_path, False)
             disabled_after = True
         return {
             "id": mid,
             "revokedCount": rev["revokedCount"],
             "revoked": rev["revoked"],
             "disabledAfterRevoke": disabled_after,
+            "ipcResponse": ipc_resp,
         }
 
     def toggle_module(self, module_id, enabled):
@@ -400,7 +418,7 @@ class ModuleRegistry:
             if not approval["approved"]:
                 raise ValidationError(
                     f"Module {mid!r} is not approved for its current disk SHA-256 ({approval['dylibSha256']}); "
-                    f"run 'ewctl approve {mid}' first"
+                    f"run 'macfoundry approve {mid} --target <bundle-id>' first"
                 )
             state["dylibSha256"] = approval["dylibSha256"]
             state["enabled"] = True
@@ -408,23 +426,20 @@ class ModuleRegistry:
         else:
             state["enabled"] = False
             state["state"] = "disabled"
-            state["activeHooks"] = 0
 
         sock_path = state.get("socketPath") or str(default_ipc_socket_path(mid, mod_dir))
-        ipc_resp = self.ipc_client.push_toggle(sock_path, want)
-        delivered = "socket" if (ipc_resp and ipc_resp.get("ok") is True) else "file"
-        if delivered == "socket" and "state" in ipc_resp:
-            state["state"] = ipc_resp["state"]
-            if "activeHooks" in ipc_resp:
-                state["activeHooks"] = ipc_resp["activeHooks"]
+        state["activeHooks"] = 0
         saved = save_module_state(state_path, state)
+        ipc_resp = self.ipc_client.push_toggle(sock_path, want)
+        delivered = "file" if ipc_resp is None else ("socket" if ipc_resp.get("ok") is True else "socket-rejected")
+        runtime = self._query_live_state(mod_dir, mid, saved)
         return {
             "id": mid,
             "enabled": saved["enabled"],
-            "state": saved["state"],
+            "state": runtime["state"],
             "deliveredVia": delivered,
             "ipcResponse": ipc_resp,
-            "runtimeState": saved,
+            "runtimeState": runtime,
         }
 
     def module_config(self, module_id, set_config=None, replace=False):
@@ -465,7 +480,7 @@ class ModuleRegistry:
         state["lastConfigPushAt"] = utc_now()
         sock_path = state.get("socketPath") or str(default_ipc_socket_path(mid, mod_dir))
         ipc_resp = self.ipc_client.push_config(sock_path, validated)
-        delivered = "socket" if (ipc_resp and ipc_resp.get("ok") is True) else "file"
+        delivered = "file" if ipc_resp is None else ("socket" if ipc_resp.get("ok") is True else "socket-rejected")
         state["lastConfigDeliveredVia"] = delivered
         saved_state = save_module_state(state_path, state)
         return {
@@ -509,9 +524,10 @@ class ModuleRegistry:
             "allTargetsApproved": approval["allTargetsApproved"],
             "gate1EnvOptIn": approval["gate1EnvOptIn"],
             "admission": approval["perTarget"],
-            "enabled": bool(runtime_state.get("enabled", state["enabled"])),
+            "enabled": state["enabled"],
             "config": config,
             "runtimeState": runtime_state,
+            "instances": runtime_state.get("instances", []),
         }
 
     def uninstall_module(self, module_id):
@@ -519,25 +535,11 @@ class ModuleRegistry:
         mod_dir = self.module_dir(mid)
         if not mod_dir.is_dir():
             raise FileNotFoundError(f"Module {mid!r} is not installed in {self.modules_dir}")
-        state_path = mod_dir / "state.json"
-        sock_candidates = [default_ipc_socket_path(mid, mod_dir)]
-        if state_path.is_file():
-            try:
-                st = load_module_state(state_path, mid)
-                if st.get("socketPath"):
-                    sock_candidates.append(Path(st["socketPath"]))
-            except IPCCorruptionError:
-                pass
-        for sp in sock_candidates:
-            self.ipc_client.push_toggle(str(sp), False)
+        response = self.toggle_module(mid, enabled=False)["ipcResponse"]
+        if response is not None and response.get("ok") is not True:
+            raise ValidationError(response.get("error") or "Host refused module teardown")
         rev = self.admission_store.revoke_module(mid, all_targets=True, note=f"ewctl uninstall-module {mid}")
         shutil.rmtree(mod_dir)
-        for sp in sock_candidates:
-            if sp.exists():
-                try:
-                    sp.unlink()
-                except OSError:
-                    pass
         return {
             "id": mid,
             "uninstalled": True,

@@ -1,0 +1,199 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+import SwiftUI
+
+struct EcosystemCatalogView: View {
+    let nativeModules: [ModuleDescriptor]
+    let repoRoot: URL?
+    var canInstall = true
+    let onInstall: (URL) async -> Void
+
+    @State private var entries: [CatalogEntry] = []
+    @State private var packages: [NativeCatalogPackage] = []
+    @State private var licenses: [String] = []
+    @State private var filter = CatalogFilter()
+    @State private var errorMessage: String?
+    @State private var pending: NativeCatalogPackage?
+    @State private var importing = false
+
+    var body: some View {
+        let visible = entries.filter(filter.matches)
+        let native = packages.filter { filter.matches($0.entry) }
+        VStack(spacing: 10) {
+            filters
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+            }
+            HStack(alignment: .top, spacing: 16) {
+                column("Historical index", symbol: "books.vertical", count: visible.count,
+                       note: "Research records only · No legacy downloads") {
+                    ForEach(visible) { entry in
+                        HistoricalEntryCard(entry: entry)
+                    }
+                }
+                Divider()
+                column("Native remakes", symbol: "shippingbox", count: native.count,
+                       note: repoRoot == nil ? "Repository unavailable" : "Local MPL-2.0 · Installed does not mean running") {
+                    ForEach(native) { package in nativeCard(package) }
+                }
+            }
+        }
+        .padding(14)
+        .task(id: repoRoot) { refresh() }
+        .alert(item: $pending) { package in
+            Alert(title: Text("Install \(package.manifest.name)?"),
+                  message: Text("\(package.id) · \(package.manifest.version)\nThis imports the local package disabled. Approval is separate."),
+                  primaryButton: .default(Text("Install")) { Task { await install(package) } },
+                  secondaryButton: .cancel())
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("catalog.browser")
+    }
+
+    private var filters: some View {
+        VStack(spacing: 8) {
+            HStack {
+                TextField("Search name, alias, ID, feature or version", text: $filter.query)
+                    .accessibilityIdentifier("catalog.search")
+                Toggle("Include excluded", isOn: $filter.showExcluded)
+                Button("Reset") { filter = CatalogFilter() }.disabled(filter == CatalogFilter())
+                Button { refresh() } label: { Label("Refresh local packages", systemImage: "arrow.clockwise") }
+                    .labelStyle(.iconOnly).disabled(importing)
+            }
+            HStack {
+                TextField("Host or target ID", text: $filter.host).accessibilityIdentifier("catalog.host")
+                TextField("Source repository", text: $filter.source).accessibilityIdentifier("catalog.source")
+                Picker("Priority", selection: $filter.priority) {
+                    Text("All priorities").tag("")
+                    ForEach(["P0", "P1", "P2"], id: \.self) { Text($0).tag($0) }
+                }.labelsHidden().frame(width: 124).accessibilityIdentifier("catalog.priority")
+                Picker("Upstream license", selection: $filter.license) {
+                    Text("All licenses").tag("")
+                    ForEach(licenses, id: \.self) { Text($0).tag($0) }
+                }.labelsHidden().frame(width: 156).accessibilityIdentifier("catalog.license")
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+    }
+
+    private func column<Content: View>(_ title: String, symbol: String, count: Int,
+                                       note: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(title, systemImage: symbol).font(.headline)
+                Spacer()
+                Text(String(count)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Text(note).font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if count == 0 {
+                        Text("No matching records").foregroundStyle(.secondary).padding(.top)
+                    }
+                    content()
+                }.padding(.trailing, 4)
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func nativeCard(_ package: NativeCatalogPackage) -> some View {
+        let installed = nativeModules.first { $0.id == package.id && $0.installedPath != nil }
+        let hosts = package.directSDKHosts
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(package.manifest.name).font(.headline)
+                Text(package.id).font(.caption.monospaced()).textSelection(.enabled)
+                Text("\(package.manifest.version) · MPL-2.0 · Based on \(package.entry.name)")
+                if let description = package.manifest.description, !description.isEmpty {
+                    Text(description)
+                }
+                Label(hosts.isEmpty ? package.status.rawValue : "Local build · Direct SDK checks passed",
+                      systemImage: package.status == .verified ? "checkmark.seal" : "info.circle")
+                    .fontWeight(.medium)
+                if !hosts.isEmpty {
+                    ForEach(hosts, id: \.bundleId) { host in
+                        Text("\(host.bundleId) · \(host.steps) steps" +
+                             (host.proxyHiddenAtBaseline ? " · Icon already hidden at baseline" : ""))
+                    }
+                    Text("Bounded SDK checks only, not one-click Manager verification.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let proof = package.entry.native?.verification, package.status == .verified {
+                    Text("Fixture: \(proof.host)").textSelection(.enabled)
+                }
+                Text("Declared, not verified for every target: " + package.manifest.targets.map(\.bundleId).joined(separator: ", "))
+                    .foregroundStyle(.secondary).textSelection(.enabled)
+                if let installed {
+                    Label("Installed · \(installed.version)", systemImage: "shippingbox")
+                } else if package.status == .verified {
+                    Button("Install local package…") { pending = package }
+                        .buttonStyle(.borderedProminent).disabled(!canInstall || importing)
+                        .accessibilityIdentifier("catalog.install.\(package.id)")
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+        }.font(.callout)
+    }
+
+    private func refresh() {
+        do {
+            let catalog = try EcosystemCatalog.load()
+            entries = catalog.entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            licenses = Set(entries.map(\.upstreamLicense)).sorted()
+            packages = repoRoot.map { root in
+                entries.compactMap { NativeCatalogPackage.resolve($0, repoRoot: root) }
+            } ?? []
+            errorMessage = nil
+        } catch {
+            entries = []
+            packages = []
+            errorMessage = "Cannot load the historical index: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor private func install(_ package: NativeCatalogPackage) async {
+        guard canInstall, !importing, let repoRoot else { return }
+        importing = true
+        defer { importing = false }
+        if !(await package.install(repoRoot: repoRoot, onInstall: onInstall)) {
+            refresh()
+            errorMessage = "The local package changed. Review the refreshed catalog before installing."
+        }
+    }
+}
+
+private struct HistoricalEntryCard: View {
+    let entry: CatalogEntry
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(entry.name).font(.headline)
+                    Spacer()
+                    Text(entry.kind == .excluded ? "Excluded" : entry.priority ?? "Unranked")
+                        .font(.caption.bold()).foregroundStyle(.secondary)
+                }
+                Text(entry.feature)
+                Label(entry.host, systemImage: "macwindow").foregroundStyle(.secondary)
+                Text("Upstream: \(entry.upstreamLicense)").font(.caption)
+                if let url = entry.sourceURLs.first {
+                    Link(entry.repositories.first ?? url.absoluteString, destination: url)
+                }
+                DisclosureGroup("History & evidence") {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if !entry.aliases.isEmpty { Text("Aliases: " + entry.aliases.joined(separator: ", ")) }
+                        if entry.packages.isEmpty { Text(entry.bundleIds.first ?? "Unknown bundle ID") }
+                        ForEach(entry.packages, id: \.bundleId) { record in
+                            Text(record.bundleId + (record.historicalOnly ? " · Historical only" : ""))
+                            Text("Versions: " + (record.versions.isEmpty ? "Unknown" : record.versions.joined(separator: ", ")))
+                        }
+                        Text(entry.reason)
+                        ForEach(entry.evidenceGaps, id: \.self) { Text($0).foregroundStyle(.secondary) }
+                        ForEach(Array(entry.sourceURLs.dropFirst()), id: \.self) { url in
+                            Link(url.absoluteString, destination: url).lineLimit(1).truncationMode(.middle)
+                        }
+                    }.font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+        }.font(.callout)
+    }
+}

@@ -13,6 +13,7 @@ APP_CONTENTS := $(APP_BUNDLE)/Contents
 APP_EXE := $(APP_CONTENTS)/MacOS/MacFoundry
 APP_PLIST := $(APP_CONTENTS)/Info.plist
 APP_SEAL := $(APP_CONTENTS)/_CodeSignature/CodeResources
+APP_CATALOG := $(APP_CONTENTS)/Resources/EcosystemCatalog.json
 
 ARCH ?= $(shell uname -m)
 MIN_MACOS ?= 14.0
@@ -21,6 +22,9 @@ SWIFT_FLAGS := -swift-version 5 -target $(ARCH)-apple-macosx$(MIN_MACOS) -O
 
 SOURCES := \
 	$(APP_DIR)/Sources/Models.swift \
+	$(APP_DIR)/Sources/CatalogModels.swift \
+	$(APP_DIR)/Sources/EcosystemCatalogView.swift \
+	$(APP_DIR)/Sources/ModuleInstancesView.swift \
 	$(APP_DIR)/Sources/EwctlBridge.swift \
 	$(APP_DIR)/Sources/WorkbenchStore.swift \
 	$(APP_DIR)/Sources/EnvironmentView.swift \
@@ -39,11 +43,15 @@ $(APP_PLIST): $(APP_DIR)/Resources/Info.plist
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
+$(APP_CATALOG): $(APP_DIR)/Resources/EcosystemCatalog.json
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
 $(APP_EXE): $(SOURCES)
 	@mkdir -p "$(@D)"
 	$(SWIFTC) $(SWIFT_FLAGS) $(SOURCES) -framework SwiftUI -framework AppKit -framework Foundation -o "$@"
 
-$(APP_SEAL): $(APP_EXE) $(APP_PLIST)
+$(APP_SEAL): $(APP_EXE) $(APP_PLIST) $(APP_CATALOG)
 	/usr/bin/codesign --force --sign - --timestamp=none --identifier com.macfoundry.Manager "$(APP_BUNDLE)"
 
 verify-sign: app

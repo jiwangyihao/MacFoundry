@@ -30,6 +30,7 @@ final class WorkbenchStore: ObservableObject {
     @Published var safeModeTriggered: Bool = false
 
     @Published var pendingApprovalModule: ModuleDescriptor? = nil
+    @Published var pendingApprovalTarget: String? = nil
     @Published var pendingConfigModule: ModuleDescriptor? = nil
 
     var onStateChanged: (() -> Void)?
@@ -93,9 +94,7 @@ final class WorkbenchStore: ObservableObject {
             self.modules = merged
         case .failed(let msg):
             self.supportsModuleSubcommands = false
-            if self.modules.isEmpty {
-                self.modules = EwctlBridge.synthesizeLegacyModules(doctor: self.doctor, status: self.status, policy: self.policy)
-            }
+            self.modules = bridge.scanInstalledModuleManifests()
             if !silent { errors.append("list-modules: \(msg)") }
         }
 
@@ -188,38 +187,58 @@ final class WorkbenchStore: ObservableObject {
         await refreshAll(silent: true)
     }
 
-    func approveModule(_ mod: ModuleDescriptor) async {
+    func importModule(directory: URL) async {
+        guard supportsModuleSubcommands else { return }
         isPerformingAction = true
         defer { isPerformingAction = false }
-        if supportsModuleSubcommands {
-            let res = await bridge.approveModule(id: mod.id, target: mod.targets.first?.bundleId)
-            handleCLIActionResult(res, successTitle: "Module Approved", failTitle: "Approve Failed", detail: "Approved \(mod.id) for explicit target.")
-        } else {
-            let res = await bridge.enableService(note: "approve \(mod.id) via MacFoundry.app")
-            handleCLIActionResult(res, successTitle: "Built-in Module Approved", failTitle: "Approval Failed", detail: "Approved SHA-256 and enabled \(mod.id).")
-        }
+        let res = await bridge.installModule(directory: directory)
+        handleCLIActionResult(res, successTitle: "Module Installed — Disabled",
+                              failTitle: "Install Failed",
+                              detail: "Review the installed SHA-256 and approve each intended target. Import does not enable code.")
         await refreshAll(silent: true)
     }
 
-    func revokeModule(_ mod: ModuleDescriptor) async {
+    func approveModule(_ mod: ModuleDescriptor, target: String) async -> Bool {
+        guard supportsModuleSubcommands || mod.isDockModule else { return false }
         isPerformingAction = true
         defer { isPerformingAction = false }
+        let res: CLIExecutionResult
         if supportsModuleSubcommands {
-            let res = await bridge.revokeModule(id: mod.id)
-            handleCLIActionResult(res, successTitle: "Module Revoked", failTitle: "Revoke Failed", detail: "Revoked \(mod.id) approval (fail-closed).")
+            guard let digest = mod.fullSHA256 else { return false }
+            res = await bridge.approveModule(id: mod.id, target: target, sha256: digest)
         } else {
-            let res = await bridge.disableService(note: "revoke \(mod.id) via MacFoundry.app")
-            handleCLIActionResult(res, successTitle: "Service Disabled (Fail-Closed)", failTitle: "Disable Failed", detail: "Disabled Gate 1 and unloaded \(mod.id).")
+            res = await bridge.enableService(note: "approve known legacy Dock module via MacFoundry.app")
         }
+        handleCLIActionResult(res, successTitle: "Target Approved", failTitle: "Approve Failed",
+                              detail: "Approved reviewed SHA-256 of \(mod.id) for \(target) only.")
         await refreshAll(silent: true)
+        return res.exitCode == 0
+    }
+
+    func revokeModule(_ mod: ModuleDescriptor, target: String) async -> Bool {
+        guard supportsModuleSubcommands || mod.isDockModule else { return false }
+        isPerformingAction = true
+        defer { isPerformingAction = false }
+        let res: CLIExecutionResult
+        if supportsModuleSubcommands {
+            res = await bridge.revokeModule(id: mod.id, target: target)
+        } else {
+            res = await bridge.disableService(note: "revoke known legacy Dock module via MacFoundry.app")
+        }
+        handleCLIActionResult(res, successTitle: "Target Approval Revoked", failTitle: "Revoke Failed",
+                              detail: "Revoked \(target); module disabled. See live state for host acknowledgement.")
+        await refreshAll(silent: true)
+        return res.exitCode == 0
     }
 
     func toggleModule(_ mod: ModuleDescriptor, enabled: Bool) async {
+        guard supportsModuleSubcommands || mod.isDockModule else { return }
         isPerformingAction = true
         defer { isPerformingAction = false }
         if supportsModuleSubcommands {
             let res = await bridge.toggleModule(id: mod.id, on: enabled)
-            handleCLIActionResult(res, successTitle: enabled ? "Module Enabled" : "Module Disabled", failTitle: "Toggle Failed", detail: "\(mod.id) -> \(enabled ? "on" : "off").")
+            handleCLIActionResult(res, successTitle: "Module Intent Saved", failTitle: "Toggle Failed",
+                                  detail: "\(mod.id) -> \(enabled ? "on" : "off"). Execution requires a live host acknowledgement.")
         } else {
             let res = enabled ? await bridge.enableService(note: "toggle \(mod.id) on") : await bridge.disableService(note: "toggle \(mod.id) off")
             handleCLIActionResult(res, successTitle: enabled ? "Enabled" : "Disabled", failTitle: "Toggle Failed", detail: "Updated \(mod.id) via MacFoundry CLI.")
@@ -251,12 +270,14 @@ final class WorkbenchStore: ObservableObject {
         await refreshAll(silent: true)
     }
 
-    func saveModuleConfig(_ mod: ModuleDescriptor, configJSON: String) async {
+    func saveModuleConfig(_ mod: ModuleDescriptor, configJSON: String) async -> Bool {
         isPerformingAction = true
         defer { isPerformingAction = false }
         let res = await bridge.setModuleConfig(id: mod.id, configJSON: configJSON)
-        handleCLIActionResult(res, successTitle: "Module Config Saved", failTitle: "Config Save Failed", detail: "Updated configuration for \(mod.id).")
+        handleCLIActionResult(res, successTitle: "Module Config Saved", failTitle: "Config Save Failed",
+                              detail: "Saved configuration for \(mod.id). Disk delivery alone does not prove a running host applied it.")
         await refreshAll(silent: true)
+        return res.exitCode == 0
     }
 
     private func handleCLIActionResult(_ res: CLIExecutionResult, successTitle: String, failTitle: String, detail: String) {

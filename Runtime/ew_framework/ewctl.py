@@ -825,8 +825,9 @@ class EwctlController:
             **res,
         }
 
-    def approve_module(self, module_id, target_bundle_id=None, note=None):
-        res = self.registry.approve_module(module_id, target_bundle_id=target_bundle_id, note=note)
+    def approve_module(self, module_id, target_bundle_id=None, note=None, expected_sha256=None):
+        res = self.registry.approve_module(module_id, target_bundle_id=target_bundle_id, note=note,
+                                           expected_sha256=expected_sha256)
         return {
             "schemaVersion": 1,
             "command": "approve",
@@ -1130,7 +1131,8 @@ def format_human(payload):
             tgts = ",".join(t["bundleId"] for t in m.get("targets") or [])
             lines.append(
                 f"  - {m['id']} v{m['version']} approved={m['approved']} enabled={m['enabled']} "
-                f"targets=[{tgts}] sha256={str(m.get('dylibSha256') or '')[:12]}"
+                f"state={m['runtimeState']} targets=[{tgts}] approvedTargets={m['approvedTargets']} "
+                f"sha256={str(m.get('dylibSha256') or '')[:12]}"
             )
         return "\n".join(lines)
     if cmd == "toggle-module":
@@ -1142,7 +1144,7 @@ def format_human(payload):
     if cmd == "module-config":
         lines.append(
             f"MacFoundry Module Config ({payload.get('action')}) — id={payload.get('id')} "
-            f"config={json.dumps(payload.get('config'), sort_keys=True)}"
+            f"via={payload.get('deliveredVia', 'disk')} config={json.dumps(payload.get('config'), sort_keys=True)}"
         )
         return "\n".join(lines)
     if cmd == "module-status":
@@ -1151,10 +1153,20 @@ def format_human(payload):
             f"MacFoundry Module Status — id={payload.get('id')} v{payload.get('version')} "
             f"approved={payload.get('approved')} enabled={payload.get('enabled')} state={rt.get('state')}"
         )
+        if rt.get("reason"):
+            lines.append(f"  {rt['reason']}")
         lines.append(
             f"  Hooks={rt.get('activeHooks')} Faults={rt.get('faultCount')} "
             f"IPC={rt.get('ipcConnected')} SHA-256={payload.get('dylibSha256')}"
         )
+        for instance in payload.get("instances") or []:
+            lines.append(
+                f"  {instance['bundleId']}: pid={instance.get('pid')} processStart={instance.get('processStart')} "
+                f"state={instance['state']} approved={instance['approved']} hooks={instance['activeHooks']} "
+                f"configVersion={instance.get('configVersion')}"
+            )
+            if instance.get("lastError"):
+                lines.append(f"    {instance['lastError']}")
         return "\n".join(lines)
     if cmd == "uninstall-module":
         lines.append(
@@ -1256,7 +1268,8 @@ def build_ewctl_parser(prog=None):
     p_app = sub.add_parser("approve", help="Approve an installed module using its live on-disk SHA-256")
     _add_common_flags(p_app, suppress_defaults=True)
     p_app.add_argument("module_id", help="Installed module identifier")
-    p_app.add_argument("--target", default=None, dest="target_bundle_id", help="Specific declared target bundle ID (default: all declared targets)")
+    p_app.add_argument("--target", default=None, dest="target_bundle_id", help="Declared target bundle ID (required for multi-target modules)")
+    p_app.add_argument("--sha256", help="Require the exact reviewed installed digest")
     p_app.add_argument("--note", default=None)
 
     p_rev = sub.add_parser("revoke", help="Revoke an installed module approval and disable it")
@@ -1366,7 +1379,8 @@ def run_ewctl(argv=None, controller_factory=None):
         elif cmd == "install-module":
             res = ctrl.install_module(args.module_dir, force=args.force)
         elif cmd == "approve":
-            res = ctrl.approve_module(args.module_id, target_bundle_id=args.target_bundle_id, note=args.note)
+            res = ctrl.approve_module(args.module_id, target_bundle_id=args.target_bundle_id, note=args.note,
+                                      expected_sha256=args.sha256)
         elif cmd == "revoke":
             res = ctrl.revoke_module(args.module_id, target_bundle_id=args.target_bundle_id, note=args.note)
         elif cmd == "list-modules":
@@ -1381,6 +1395,12 @@ def run_ewctl(argv=None, controller_factory=None):
             res = ctrl.uninstall_module(args.module_id)
         else:
             return 2
+        reply = res.get("ipcResponse")
+        if reply is not None and reply.get("ok") is not True:
+            res["exitCode"] = 1
+            res["error"] = reply.get("error") or "Host did not confirm the requested change"
+            if not args.json:
+                sys.stderr.write(f"Host error: {res['error']}\n")
         if args.json:
             print(json.dumps(res, indent=2, sort_keys=True), flush=True)
         else:

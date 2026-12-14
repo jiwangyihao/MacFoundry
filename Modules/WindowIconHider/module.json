@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.window-icon-hider",
+  "name": "MacFoundry Window Icon Hider",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Hide the document proxy button without changing the represented URL.",
+  "abiVersion": 1,
+  "entryDylib": "libWindowIconHider.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.fixture",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "hideIcon": {
+        "type": "boolean",
+        "default": true,
+        "description": "Hide the document proxy button without changing the represented URL."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "hideIcon": true
+  }
+}

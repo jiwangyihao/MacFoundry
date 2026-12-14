@@ -97,6 +97,7 @@ enum JSONValue: Codable, Equatable, Hashable, Sendable {
 enum WorkbenchTab: String, CaseIterable, Identifiable {
     case environment = "Environment"
     case modules = "Modules"
+    case ecosystem = "Ecosystem"
     case activity = "Activity & Logs"
 
     var id: String { rawValue }
@@ -105,6 +106,7 @@ enum WorkbenchTab: String, CaseIterable, Identifiable {
         switch self {
         case .environment: return "stethoscope"
         case .modules: return "puzzlepiece.extension"
+        case .ecosystem: return "square.grid.2x2"
         case .activity: return "waveform.path.ecg"
         }
     }
@@ -113,6 +115,7 @@ enum WorkbenchTab: String, CaseIterable, Identifiable {
         switch self {
         case .environment: return "环境诊断引导"
         case .modules: return "模块审批与配置"
+        case .ecosystem: return "历史索引与原生包"
         case .activity: return "实时状态与日志"
         }
     }
@@ -420,10 +423,27 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
     let config: [String: JSONValue]
     let runtimeState: String?
     let source: String
+    var approvedTargets: [String] = []
+    var runtimeDetails: [String: JSONValue] = [:]
+    var instances: [ModuleInstanceStatus] = []
+
+    var isDockModule: Bool {
+        id == "com.macfoundry.dock-zero-slot" ||
+        (source == "legacy-fallback" && targets.map(\.bundleId) == ["com.apple.dock"])
+    }
+
+    var runtimeReason: String? { runtimeDetails["reason"]?.stringValue }
+
+    var fullSHA256: String? {
+        guard let digest = dylibSha256, digest.utf8.count == 64,
+              digest.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return digest
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, name, version, license, targets, capabilities
         case dylibSha256, approved, enabled, installedPath, config, runtimeState, source
+        case approvedTargets, runtimeDetails, instances
     }
 
     init(
@@ -476,6 +496,10 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
         } else {
             runtimeState = nil
         }
+        approvedTargets = (try c.decodeIfPresent([String].self, forKey: .approvedTargets)) ?? []
+        runtimeDetails = (try c.decodeIfPresent([String: JSONValue].self, forKey: .runtimeDetails)) ??
+            ((try? c.decodeIfPresent([String: JSONValue].self, forKey: .runtimeState)) ?? [:])
+        instances = (try c.decodeIfPresent([ModuleInstanceStatus].self, forKey: .instances)) ?? []
         source = (try c.decodeIfPresent(String.self, forKey: .source)) ?? "ewctl"
     }
 

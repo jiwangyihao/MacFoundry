@@ -19,6 +19,10 @@ struct MainWorkbenchView: View {
                     EnvironmentView(store: store)
                 case .modules:
                     ModulesView(store: store)
+                case .ecosystem:
+                    EcosystemCatalogView(nativeModules: store.modules, repoRoot: store.bridge.repoRoot,
+                        canInstall: store.supportsModuleSubcommands && !store.isPerformingAction,
+                        onInstall: { directory in await store.importModule(directory: directory) })
                 case .activity:
                     ActivityLogsView(store: store)
                 }
@@ -28,6 +32,7 @@ struct MainWorkbenchView: View {
             footerBar
         }
         .frame(minWidth: 820, minHeight: 560)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ew.mainWindow")
         .confirmationDialog(
             "MacFoundry Safe Mode & Emergency Rollback / 一键安全模式与应急回滚",
@@ -47,7 +52,7 @@ struct MainWorkbenchView: View {
             }
         }
         .sheet(item: $store.pendingApprovalModule) { mod in
-            ModuleApprovalSheet(store: store, module: mod)
+            ModuleApprovalSheet(store: store, module: mod, initialTarget: store.pendingApprovalTarget)
         }
         .sheet(item: $store.pendingConfigModule) { mod in
             ModuleConfigSheet(store: store, module: mod)

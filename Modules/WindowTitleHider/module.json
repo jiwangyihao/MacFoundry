@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.window-title-hider",
+  "name": "MacFoundry Window Title Hider",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Hide standard window titles and document proxy icons without changing document metadata.",
+  "abiVersion": 1,
+  "entryDylib": "libWindowTitleHider.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.fixture",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "hideTitle": {
+        "type": "boolean",
+        "default": true,
+        "description": "Hide the standard title and document proxy icon together."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "hideTitle": true
+  }
+}

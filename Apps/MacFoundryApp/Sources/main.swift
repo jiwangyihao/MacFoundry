@@ -7,7 +7,7 @@ private func printUsage() {
       --background                  Start menu bar agent without opening main window
       --smoke-snapshot <png_path>   Non-activating launch, refresh via CLI, render own window PNG, and exit
       --smoke-report <json_path>    Optional JSON smoke report output path
-      --smoke-tab <tab>             Tab to render in smoke mode: environment | modules | activity
+      --smoke-tab <tab>             Tab to render in smoke mode: environment | modules | ecosystem | activity
       --smoke-hold-seconds <sec>    Keep live non-activating window open N seconds for external AX checks
       --selftest-parse <json_path>  Offline Codable/bridge parser self-test against a JSON fixture (no GUI)
       --selftest-resolve            Print resolved CLI and repo paths for current MF_*/EW_* environment (no GUI)
@@ -119,6 +119,7 @@ while i < args.count {
         switch args[i].lowercased() {
         case "environment", "env": smokeOptions.smokeTab = .environment
         case "modules", "mod": smokeOptions.smokeTab = .modules
+        case "ecosystem", "catalog": smokeOptions.smokeTab = .ecosystem
         case "activity", "logs": smokeOptions.smokeTab = .activity
         default: fputs("Unknown --smoke-tab value\n", stderr); exit(2)
         }

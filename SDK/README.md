@@ -13,13 +13,94 @@ Standalone C, Objective-C, and Swift ABI v1 SDK (`SDK/include/MacFoundrySDK.h`, 
 # 2. Compile arm64e dylib, ad-hoc sign, and verify zero ObjC class sections
 ./Scripts/macfoundry build-module ./my-mod
 
-# 3. Install (fail-closed), approve exact SHA-256, and enable
+# 3. Install disabled, review status, then pin the reviewed digest and ONE target
 ./Scripts/macfoundry install-module ./my-mod
-./Scripts/macfoundry approve org.example.my_mod
+./Scripts/macfoundry module-status org.example.my_mod --json
+./Scripts/macfoundry approve org.example.my_mod --target com.apple.TextEdit --sha256 "$REVIEWED_SHA256"
 ./Scripts/macfoundry toggle-module org.example.my_mod --on
 ```
 
-> **Clean `dlclose()` rule:** Avoid Objective-C `@interface`/`@implementation` class definitions in native dylibs so macOS `dyld` can fully unmap the image (`RTLD_NOLOAD == NULL`) on unload. Use `objc_msgSend` and `ew_hook_objc_swizzle` instead.
+> **Clean unload:** Lifecycle restoration and image unmapping are separate checks. Avoid Objective-C class definitions in unloadable modules. Images containing other Objective-C metadata can also remain mapped as `MH_DYLIB`; the classic window packages use `MH_BUNDLE` (with the existing `.dylib` entry filename). Do not infer clean unload from an absent `__objc_classlist` or a successful `dlclose()` alone: verify restored effects and `RTLD_NOLOAD == NULL`.
+
+## Installation, Approval, and Runtime Status
+
+In the Manager's **Modules** tab, **Import Module…** selects a local directory containing
+`module.json` and its built, signed dylib. Import does not build arbitrary source,
+run installer scripts, approve targets, replace an existing package, or enable code.
+Review the digest in **Target Approvals…**, select one declared bundle ID, and approve.
+Each target is independent; a changed digest requires review again. CLI approval of a
+multi-target module requires `--target`. `--sha256` rejects a stale review if the file changes.
+
+### Offline Ecosystem Browser
+
+The **Ecosystem** tab separates historical research entries from local native MPL-2.0
+remakes. The historical snapshot contains 174 work entries and 42 exclusions, not
+174 unique, supported plugins. Source, aliases, licenses, host declarations and evidence
+gaps remain visible. Legacy URLs are references, not download/install grants.
+A native entry's source availability, packaged artifact and matching fixture evidence
+are separate states; declared targets are not a compatibility guarantee.
+**Install local package…** uses the same disabled-first import and explicit approval
+workflow, never a blanket approval or installation of an upstream legacy ZIP.
+
+Runtime instance rows show the backend's concrete target, PID plus process-start
+identity, per-target approval, hooks, config version and error. Missing reports remain
+unknown; PID/state must not be synthesized from installed metadata or enabled intent.
+**Review approval…** opens the normal digest review with that target selected.
+
+The switch records **requested enabled intent**, not execution. `runtimeState=active`
+requires a fresh host response. `waiting_for_host` means no live host response;
+`error` includes a host rejection or SDK failure. `module-status --json` exposes the
+reason, host PID and target when a live host supplies them. A disconnected host never
+retains cached active hooks. A file-delivered config is saved for reconciliation;
+only `deliveredVia=socket` with a successful host acknowledgement confirms live delivery.
+A live rejection returns nonzero from CLI. Revocation disables intent and requests
+teardown; an unavailable host is not proof of successful teardown.
+
+Ordinary modules use their own JSON configuration. Their Manager configuration sheet
+does not write Dock policy. Existing Dock controls retain their separate workflow.
+
+### Owned SDK Host Verification (Not TextEdit/Preview Support)
+
+`Verification/ModuleHost` builds an opt-in host with the independent identity
+`com.macfoundry.ecosystem.fixture`, its own Info.plist, a build-only fixture source copy,
+and an explicit socket beside its isolated admission store. The old Dock fixture is not
+modified or launched under the same ID. No third-party process is attached, and no
+LaunchAgent is installed. Explicit `MF_HOST_MODULE_IDS`, `MF_MODULES_DIR`, and
+`MF_STATE_PATH` select isolated installed packages and approvals.
+The host calls ABI v1 init/enable/configure/status/disable/unload on the main thread,
+serves real per-module IPC, and rechecks digest/target/environment admission before
+reconciliation. Multiple modules share this owned process, not one enabled registry flag.
+The reusable verification host accepts a compile-time `MF_HOST_BUNDLE_ID` string for
+each independently built fixture; its Info.plist and manifest allowlist must match.
+A separate source copy, profile, socket and document are still required per fixture.
+The default first-batch identity is unchanged; this does not enable external App loading.
+
+Build and verify the classic module packages in `build/classic-window-modules/` on macOS:
+
+```sh
+python3 Verification/ClassicWindowModules/run.py --arch all
+make -f Verification/ModuleHost/Makefile
+python3 Verification/ModuleHost/verify.py --report build/module-host/acceptance.json
+make -f Apps/MacFoundryApp/Makefile verify-sign
+make -f Verification/ModuleHost/Makefile ui-probe
+python3 Verification/ModuleHost/verify_manager.py
+```
+
+The CLI test creates only its own window, document and store, then tests coexistence,
+independent disable, configuration, revocation, digest drift, host absence and restart.
+The UI test imports packages through the native file selector, approves one target at
+a time, retains a `waiting_for_host` negative case, then uses native `env-enable` on
+the **same isolated profile** and starts the dedicated host. It checks three real active
+states, individual disable/re-enable and hot configuration against live SDK/IPC receipts.
+Its service label is `com.macfoundry.ecosystem.verification`; no Dock service is started.
+`manager-ui-acceptance.json` records the negative and positive states separately from
+`acceptance.json`. The window-only screenshots are `manager-offline.png` and
+`manager-active.png`. These are owned-host results, not TextEdit or Preview acceptance.
+
+The UI probe requires normal Accessibility and event-posting permissions. It refuses
+input when the foreground changes away from its own Manager. `MF_SERVICE_LABEL`
+(`EW_SERVICE_LABEL` fallback) selects an explicit service label for isolated Manager
+status queries; leave it unset for the normal installed Dock workflow.
 
 ## Lifecycle & Hook Primitives (ABI v1)
 
