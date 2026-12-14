@@ -1,9 +1,8 @@
-[README](../README.md) | [中文说明](../README.zh-CN.md) | [Architecture](../docs/ARCHITECTURE.md) | [Security](../docs/SECURITY.md)
+[README](../README.md) | [中文说明](../README.zh-CN.md) | [Architecture](../docs/ARCHITECTURE.md) | [Security](../docs/SECURITY.md) | [GitHub (MacFoundry)](https://github.com/jiwangyihao/MacFoundry)
 
-# ExtensionWorkbench Third-Party Module SDK (v1, MPL-2.0)
+# MacFoundry Third-Party Module SDK (v1, MPL-2.0)
 
-Standalone C ABI header (`SDK/include/ew_module_sdk.h`) with **zero dependency** on internal ExtensionWorkbench sources.
-
+Standalone C/ObjC/Swift ABI v1 SDK (`SDK/include/MacFoundrySDK.h`, `ew_module_sdk.h`, `ew_hooks.h`, `ew_swift_bridge.h`) with **zero dependency** on internal host sources and 100% backward-compatible `ew_module_*` / `ew_hook_*` / `EW_*` C ABI symbols.
 ## 3-Step Quickstart
 
 ### Step 1 — Implement the 4 C ABI v1 Entry Points
@@ -61,11 +60,24 @@ PYTHONPATH=Runtime python3 -m ew_framework module-revoke \
 
 ## ABI v1 Reference
 
-- **Header:** `SDK/include/ew_module_sdk.h` (`EW_MODULE_SDK_ABI_VERSION = 1u`)
+- **Headers & Modulemap:**
+  - `SDK/include/MacFoundrySDK.h` (umbrella header including `ew_module_sdk.h`, `ew_hooks.h`, `ew_swift_bridge.h`)
+  - `SDK/include/ew_module_sdk.h` (`EW_MODULE_SDK_ABI_VERSION = 1u`, lifecycle exports + `ew_crash_guard_run_v1`)
+  - `SDK/include/ew_hooks.h` (`ew_hook_registry_*`, `ew_hook_objc_swizzle`, `ew_hook_c_rebind`, LIFO `ew_hook_revert` / `ew_hooks_revert_all`)
+  - `SDK/include/ew_swift_bridge.h` + `SDK/include/module.modulemap` (exports `MacFoundrySDK` and legacy alias `ExtensionWorkbenchSDK`)
+  - `SDK/src/ew_hooks.c`
+  - `SDK/src/ew_crash_guard.c`
+- **Lifecycle exports:** `ew_module_descriptor_v1`, `ew_module_init_v1`, `ew_module_enable_v1`, `ew_module_disable_v1`, `ew_module_configure_v1`, `ew_module_status_v1`, `ew_module_probe_v1`, `ew_module_unload_v1` (`ew_module_shutdown_v1` alias).
 - **Capability flags** (`ew_module_manifest_v1_t.capabilities`):
   - `EW_CAP_NONE` (`0ULL`)
-  - `EW_CAP_OBSERVE` (`1ULL << 0`): read-only observation
-  - `EW_CAP_HOOK_READONLY` (`1ULL << 1`): read-only interception without argument/return mutation
-  - `EW_CAP_HOOK_LAYOUT` (`1ULL << 2`): host layout adaptation
-- **Status codes:** `EW_OK` (`0`), `EW_ERR_INVALID_ARG` (`-1`), `EW_ERR_BUFFER_TOO_SMALL` (`-2`), `EW_ERR_RUNTIME` (`-3`), `EW_ERR_ABI_MISMATCH` (`-4`), `EW_ERR_ALREADY_INITIALIZED` (`-5`), `EW_ERR_NOT_INITIALIZED` (`-6`), `EW_ERR_CAPABILITY_DENIED` (`-7`)
-- **Structs:** `ew_module_manifest_v1_t` and `ew_host_context_v1_t`
+  - `EW_CAP_OBSERVE` (`1ULL << 0`)
+  - `EW_CAP_HOOK_READONLY` (`1ULL << 1`)
+  - `EW_CAP_HOOK_LAYOUT` (`1ULL << 2`)
+  - `EW_CAP_HOOK_WINDOW` (`1ULL << 3`)
+  - `EW_CAP_CONFIG_IPC` (`1ULL << 4`)
+- **Status codes:** `EW_OK` (`0`), `EW_ERR_INVALID_ARG` (`-1`), `EW_ERR_BUFFER_TOO_SMALL` (`-2`), `EW_ERR_RUNTIME` (`-3`), `EW_ERR_ABI_MISMATCH` (`-4`), `EW_ERR_ALREADY_INITIALIZED` (`-5`), `EW_ERR_NOT_INITIALIZED` (`-6`), `EW_ERR_CAPABILITY_DENIED` (`-7`), `EW_ERR_NOT_FOUND` (`-8`), `EW_ERR_ALREADY_ENABLED` (`-9`), `EW_ERR_FAULT_ISOLATED` (`-10`), `EW_ERR_NOT_SUPPORTED` (`-11`).
+- **Reference modules & examples:**
+  - `SDK/examples/minimal_observer/` (minimal C observer, 4-symbol subset)
+  - `SDK/examples/swift_observer/` (`com.macfoundry.example.swift-observer`, Swift `@_cdecl` arm64e module using `import MacFoundrySDK`)
+  - `Modules/DockZeroSlot/` (`com.macfoundry.dock-zero-slot`, MacFoundry Dock Zero-Slot module on SDK v1)
+  - `Modules/WindowEnhancer/` (`com.macfoundry.window-enhancer`, MacFoundry Window Enhancer reference non-Dock module on SDK v1)

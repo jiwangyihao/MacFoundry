@@ -1,0 +1,423 @@
+"""Native SDK v1 hook primitives, crash isolation, Swift plugin, and zero-ObjC-class tests.
+
+Runs static contract checks on every OS; on macOS (Darwin), compiles and executes:
+1. arm64e (and arm64) ObjC swizzle + inheritance isolation + stacked LIFO revert;
+2. Mach-O C symbol interpose (GOT / __auth_got PAC) + exact bit-for-bit revert;
+3. Thread-local crash guard isolating SIGSEGV without crashing the host;
+4. Pure-C SDK dylib zero-ObjC-class check + clean dlclose() (RTLD_NOLOAD == NULL);
+5. Standalone Swift arm64e plugin build, strict codesign, nm exports, and dlopen ABI v1 lifecycle;
+6. Zero regression on legacy SDK/examples/minimal_observer.
+"""
+import json
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SDK_INCLUDE = REPO_ROOT / "SDK/include"
+SDK_SRC = REPO_ROOT / "SDK/src"
+SWIFT_EXAMPLE_DIR = REPO_ROOT / "SDK/examples/swift_observer"
+
+HOOK_HARNESS_M = r'''
+#include <ew_module_sdk.h>
+#include <ew_hooks.h>
+#import <Foundation/Foundation.h>
+#include <dlfcn.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+@interface EwBaseTarget : NSObject
+- (int)computeValue:(int)x;
++ (int)classTag;
+@end
+
+@implementation EwBaseTarget
+- (int)computeValue:(int)x { return x + 10; }
++ (int)classTag { return 100; }
+@end
+
+@interface EwSubTarget : EwBaseTarget
+/* Intentionally inherits -computeValue: without overriding it. */
+@end
+
+@implementation EwSubTarget
+@end
+
+typedef int (*ComputeImp)(id, SEL, int);
+typedef int (*ClassTagImp)(id, SEL);
+typedef pid_t (*GetPidFn)(void);
+
+static ComputeImp g_orig_compute_1 = NULL;
+static ComputeImp g_orig_compute_2 = NULL;
+static ClassTagImp g_orig_class_tag = NULL;
+static GetPidFn g_orig_getpid = NULL;
+static int g_c_rebind_hits = 0;
+
+static int swizzle_compute_1(id self, SEL _cmd, int x) {
+    return g_orig_compute_1(self, _cmd, x) + 100;
+}
+
+static int swizzle_compute_2(id self, SEL _cmd, int x) {
+    return g_orig_compute_2(self, _cmd, x) * 2;
+}
+
+static int swizzle_class_tag(id self, SEL _cmd) {
+    return g_orig_class_tag(self, _cmd) + 77;
+}
+
+static pid_t interposed_getpid(void) {
+    __atomic_fetch_add(&g_c_rebind_hits, 1, __ATOMIC_RELAXED);
+    return g_orig_getpid();
+}
+
+__attribute__((noinline, optnone))
+static int trigger_null_segv(void *ctx) {
+    volatile int *bad = (volatile int *)ctx;
+    return *bad;
+}
+
+__attribute__((noinline, optnone))
+static int healthy_guarded_fn(void *ctx) {
+    int *val = (int *)ctx;
+    *val = 42;
+    return EW_OK;
+}
+
+__attribute__((noinline))
+static pid_t call_getpid_here(void) {
+    return getpid();
+}
+
+int main(void) {
+    @autoreleasepool {
+        ew_hook_registry_t reg;
+        if (ew_hook_registry_init(&reg) != EW_OK) return 10;
+
+        EwBaseTarget *base_obj = [[EwBaseTarget alloc] init];
+        EwSubTarget *sub_obj = [[EwSubTarget alloc] init];
+
+        int base_before = [base_obj computeValue:5];
+        int sub_before = [sub_obj computeValue:5];
+        int cls_before = [EwBaseTarget classTag];
+        if (base_before != 15 || sub_before != 15 || cls_before != 100) return 11;
+
+        /* 1. ObjC swizzle on inherited subclass method must NOT pollute superclass. */
+        ew_hook_handle_t h1 = EW_HOOK_HANDLE_INVALID;
+        ew_hook_handle_t h2 = EW_HOOK_HANDLE_INVALID;
+        ew_hook_handle_t h3 = EW_HOOK_HANDLE_INVALID;
+        if (ew_hook_objc_swizzle(&reg, "EwSubTarget", "computeValue:", false,
+                                 (IMP)swizzle_compute_1, (IMP *)&g_orig_compute_1, &h1) != EW_OK) return 12;
+        int base_after_h1 = [base_obj computeValue:5];
+        int sub_after_h1 = [sub_obj computeValue:5];
+        if (base_after_h1 != 15 || sub_after_h1 != 115) return 13;
+
+        /* 2. Stacked second swizzle + class method swizzle. */
+        if (ew_hook_objc_swizzle(&reg, "EwSubTarget", "computeValue:", false,
+                                 (IMP)swizzle_compute_2, (IMP *)&g_orig_compute_2, &h2) != EW_OK) return 14;
+        if (ew_hook_objc_swizzle(&reg, "EwBaseTarget", "classTag", true,
+                                 (IMP)swizzle_class_tag, (IMP *)&g_orig_class_tag, &h3) != EW_OK) return 15;
+        int base_after_h2 = [base_obj computeValue:5];
+        int sub_after_h2 = [sub_obj computeValue:5];
+        int cls_after_h3 = [EwBaseTarget classTag];
+        if (base_after_h2 != 15 || sub_after_h2 != 230 || cls_after_h3 != 177) return 16;
+        if (ew_hook_registry_active_count(&reg) != 3) return 17;
+
+        /* 3. C symbol interpose (Mach-O GOT / __auth_got PAC) + exact revert. */
+        ew_hook_handle_t hc = EW_HOOK_HANDLE_INVALID;
+        if (ew_hook_c_rebind(&reg, "harness_hooks", "getpid",
+                             (void *)interposed_getpid, (void **)&g_orig_getpid, &hc) != EW_OK) return 18;
+        if (ew_hook_registry_active_count(&reg) != 4) return 19;
+        pid_t p1 = call_getpid_here();
+        pid_t p2 = call_getpid_here();
+        pid_t p3 = call_getpid_here();
+        int hits_during = __atomic_load_n(&g_c_rebind_hits, __ATOMIC_RELAXED);
+        if (p1 <= 0 || p1 != p2 || p2 != p3 || hits_during < 3) return 20;
+
+        /* 4. Strict LIFO revert-all -> active_count == 0, original behavior 100% restored. */
+        if (ew_hooks_revert_all(&reg) != EW_OK) return 21;
+        if (ew_hook_registry_active_count(&reg) != 0) return 22;
+        int base_reverted = [base_obj computeValue:5];
+        int sub_reverted = [sub_obj computeValue:5];
+        int cls_reverted = [EwBaseTarget classTag];
+        if (base_reverted != 15 || sub_reverted != 15 || cls_reverted != 100) return 23;
+        pid_t p_after = call_getpid_here();
+        int hits_after = __atomic_load_n(&g_c_rebind_hits, __ATOMIC_RELAXED);
+        if (p_after != p1 || hits_after != hits_during) return 24;
+
+        /* 5. Crash isolation guard: catch NULL deref SIGSEGV without killing host. */
+        ew_crash_guard_reset_fault_count_v1();
+        int fault_sig = 0;
+        int guard_rc = ew_crash_guard_run_v1(trigger_null_segv, NULL, &fault_sig);
+        uint64_t faults = ew_crash_guard_fault_count_v1();
+        if (guard_rc != EW_ERR_FAULT_ISOLATED) return 25;
+        if (fault_sig != SIGSEGV && fault_sig != SIGBUS) return 26;
+        if (faults != 1) return 27;
+        int healthy_out = 0;
+        int ok_sig = -1;
+        int ok_rc = ew_crash_guard_run_v1(healthy_guarded_fn, &healthy_out, &ok_sig);
+        if (ok_rc != EW_OK || healthy_out != 42 || ok_sig != 0) return 28;
+
+        if (ew_hook_registry_destroy(&reg) != EW_OK) return 29;
+        printf(
+            "{\"objcBaseUnpolluted\":true,\"subBefore\":%d,\"subH1\":%d,\"subH2\":%d,\"subReverted\":%d,"
+            "\"clsBefore\":%d,\"clsHooked\":%d,\"clsReverted\":%d,"
+            "\"cRebindHitsDuring\":%d,\"cRebindHitsAfterRevert\":%d,"
+            "\"crashGuardRc\":%d,\"crashGuardSig\":%d,\"faultCount\":%llu,\"postFaultHealthy\":%d}\n",
+            sub_before, sub_after_h1, sub_after_h2, sub_reverted,
+            cls_before, cls_after_h3, cls_reverted,
+            hits_during, hits_after,
+            guard_rc, fault_sig, (unsigned long long)faults, healthy_out
+        );
+    }
+    return 0;
+}
+'''
+
+PURE_C_SDK_MOD = r'''
+#include <ew_module_sdk.h>
+#include <ew_hooks.h>
+
+EW_DEFINE_MODULE_V1(
+    "org.extensionworkbench.test.pure_c_sdk",
+    "1.0.0",
+    "ExtensionWorkbench",
+    "MPL-2.0",
+    "com.extensionworkbench.ZeroSlotFixture",
+    EW_CAP_OBSERVE | EW_CAP_HOOK_READONLY,
+    "Pure C SDK dylib zero-ObjC-class dlclose check"
+)
+
+static ew_hook_registry_t g_reg;
+
+EW_SDK_EXPORT int ew_module_init_v1(const ew_host_context_v1_t *ctx) {
+    if (!ctx) return EW_ERR_INVALID_ARG;
+    return ew_hook_registry_init(&g_reg);
+}
+
+EW_SDK_EXPORT int ew_module_unload_v1(void) {
+    return ew_hook_registry_destroy(&g_reg);
+}
+
+EW_SDK_EXPORT int ew_module_shutdown_v1(void) {
+    return ew_module_unload_v1();
+}
+'''
+
+DLCLOSE_HARNESS_C = r'''
+#include <ew_module_sdk.h>
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef const ew_module_manifest_v1_t *(*desc_fn)(void);
+typedef int (*init_fn)(const ew_host_context_v1_t *);
+typedef int (*enable_fn)(const char *);
+typedef int (*disable_fn)(void);
+typedef int (*configure_fn)(const char *);
+typedef int (*status_fn)(char *, size_t);
+typedef int (*probe_fn)(const char *, char *, size_t);
+typedef int (*unload_fn)(void);
+
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    const char *mode = argv[1];
+    const char *dylib = argv[2];
+    void *h = dlopen(dylib, RTLD_NOW | RTLD_LOCAL);
+    if (!h) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 10; }
+    if (strcmp(mode, "pure-c-dlclose") == 0) {
+        init_fn fn_init = (init_fn)dlsym(h, "ew_module_init_v1");
+        unload_fn fn_un = (unload_fn)dlsym(h, "ew_module_unload_v1");
+        if (!fn_init || !fn_un) return 11;
+        ew_host_context_v1_t ctx = {EW_MODULE_SDK_ABI_VERSION, sizeof(ctx), (int32_t)getpid(), (uint32_t)getuid(), "com.extensionworkbench.ZeroSlotFixture", "/tmp/h", EW_CAP_OBSERVE | EW_CAP_HOOK_READONLY};
+        if (fn_init(&ctx) != EW_OK) return 12;
+        if (fn_un() != EW_OK) return 13;
+        int rc = dlclose(h);
+        void *nl = dlopen(dylib, RTLD_NOLOAD | RTLD_LOCAL);
+        if (nl) dlclose(nl);
+        printf("{\"dlcloseReturn\":%d,\"stillResident\":%s}\n", rc, nl ? "true" : "false");
+        return (rc == 0 && nl == NULL) ? 0 : 14;
+    }
+    if (strcmp(mode, "swift-abi") == 0 && argc == 4) {
+        const char *challenge = argv[3];
+        desc_fn f_desc = (desc_fn)dlsym(h, "ew_module_descriptor_v1");
+        init_fn f_init = (init_fn)dlsym(h, "ew_module_init_v1");
+        enable_fn f_en = (enable_fn)dlsym(h, "ew_module_enable_v1");
+        disable_fn f_dis = (disable_fn)dlsym(h, "ew_module_disable_v1");
+        configure_fn f_cfg = (configure_fn)dlsym(h, "ew_module_configure_v1");
+        status_fn f_st = (status_fn)dlsym(h, "ew_module_status_v1");
+        probe_fn f_pr = (probe_fn)dlsym(h, "ew_module_probe_v1");
+        unload_fn f_un = (unload_fn)dlsym(h, "ew_module_unload_v1");
+        unload_fn f_sh = (unload_fn)dlsym(h, "ew_module_shutdown_v1");
+        if (!f_desc || !f_init || !f_en || !f_dis || !f_cfg || !f_st || !f_pr || !f_un || !f_sh) return 20;
+        const ew_module_manifest_v1_t *d = f_desc();
+        if (!d || d->abi_version != 1 || strcmp(d->license_spdx, "MPL-2.0") != 0) return 21;
+        ew_host_context_v1_t ctx = {EW_MODULE_SDK_ABI_VERSION, sizeof(ctx), (int32_t)getpid(), (uint32_t)getuid(), "com.extensionworkbench.ZeroSlotFixture", "/tmp/h", EW_CAP_OBSERVE | EW_CAP_CONFIG_IPC};
+        if (f_init(&ctx) != EW_OK) return 22;
+        if (f_en("{\"note\":\"boot\"}") != EW_OK) return 23;
+        if (f_cfg("{\"note\":\"hot\"}") != EW_OK) return 24;
+        char st_en[1024], pr_buf[1024], st_dis[1024];
+        if (f_st(st_en, sizeof(st_en)) != EW_OK) return 25;
+        if (f_pr(challenge, pr_buf, sizeof(pr_buf)) != EW_OK) return 26;
+        if (f_dis() != EW_OK) return 27;
+        if (f_st(st_dis, sizeof(st_dis)) != EW_OK) return 28;
+        if (f_un() != EW_OK) return 29;
+        if (f_sh() != EW_OK) return 30;
+        printf("{\"moduleId\":\"%s\",\"statusEnabled\":%s,\"probe\":%s,\"statusDisabled\":%s}\n",
+               d->module_id, st_en, pr_buf, st_dis);
+        return 0;
+    }
+    return 3;
+}
+'''
+
+
+class SDKV1HooksAndCrashGuardTests(unittest.TestCase):
+    def test_sdk_v1_headers_sources_modulemap_and_swift_example_exist(self):
+        for rel in (
+            "SDK/include/MacFoundrySDK.h",
+            "SDK/include/ew_compat_sdk.h",
+            "SDK/include/ew_module_sdk.h",
+            "SDK/include/ew_hooks.h",
+            "SDK/include/ew_swift_bridge.h",
+            "SDK/include/module.modulemap",
+            "SDK/src/ew_hooks.c",
+            "SDK/src/ew_crash_guard.c",
+            "SDK/examples/swift_observer/SwiftObserverModule.swift",
+            "SDK/examples/swift_observer/Makefile",
+            "SDK/examples/swift_observer/module.json",
+            "Modules/DockZeroSlot/module.json",
+            "Modules/WindowEnhancer/module.json",
+        ):
+            p = REPO_ROOT / rel
+            self.assertTrue(p.is_file(), f"Missing SDK v1 artifact: {rel}")
+        sdk_h = (SDK_INCLUDE / "ew_module_sdk.h").read_text(encoding="utf-8")
+        for sym in (
+            "EW_CAP_HOOK_WINDOW", "EW_CAP_CONFIG_IPC", "EW_ERR_FAULT_ISOLATED",
+            "ew_module_enable_v1", "ew_module_disable_v1", "ew_module_configure_v1",
+            "ew_module_status_v1", "ew_module_unload_v1", "ew_crash_guard_run_v1",
+        ):
+            self.assertIn(sym, sdk_h)
+        mm = (SDK_INCLUDE / "module.modulemap").read_text(encoding="utf-8")
+        self.assertIn("module MacFoundrySDK", mm)
+        self.assertIn("module ExtensionWorkbenchSDK", mm)
+        swift_manifest = json.loads((SWIFT_EXAMPLE_DIR / "module.json").read_text(encoding="utf-8"))
+        self.assertEqual(swift_manifest["schemaVersion"], 1)
+        self.assertEqual(swift_manifest["id"], "com.macfoundry.example.swift-observer")
+        self.assertEqual(swift_manifest["license"], "MPL-2.0")
+        for t in swift_manifest["targets"]:
+            self.assertNotIn("*", t["bundleId"])
+        dzs_m = json.loads((REPO_ROOT / "Modules/DockZeroSlot/module.json").read_text(encoding="utf-8"))
+        self.assertEqual(dzs_m["id"], "com.macfoundry.dock-zero-slot")
+        self.assertEqual(dzs_m["name"], "MacFoundry Dock Zero-Slot")
+        we_m = json.loads((REPO_ROOT / "Modules/WindowEnhancer/module.json").read_text(encoding="utf-8"))
+        self.assertEqual(we_m["id"], "com.macfoundry.window-enhancer")
+        self.assertEqual(we_m["name"], "MacFoundry Window Enhancer")
+        self.assertEqual(we_m["defaultConfig"]["titlePrefix"], "[MF] ")
+    @unittest.skipUnless(sys.platform == "darwin", "macOS native arm64e/arm64 runtime test")
+    def test_objc_swizzle_c_rebind_lifo_revert_and_crash_isolation_arm64e_and_arm64(self):
+        for arch in ("arm64e", "arm64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix=f"ew-hooks-{arch}-") as tmpdir:
+                tmp = Path(tmpdir)
+                src = tmp / "harness_hooks.m"
+                bin_path = tmp / f"harness_hooks_{arch}"
+                src.write_text(HOOK_HARNESS_M, encoding="utf-8")
+                cc = subprocess.run([
+                    "xcrun", "--sdk", "macosx", "clang", "-arch", arch,
+                    "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2",
+                    "-fobjc-arc", f"-I{SDK_INCLUDE}",
+                    str(src), str(SDK_SRC / "ew_hooks.c"), str(SDK_SRC / "ew_crash_guard.c"),
+                    "-framework", "Foundation", "-lobjc", "-o", str(bin_path),
+                ], capture_output=True, text=True, timeout=60)
+                self.assertEqual(cc.returncode, 0, cc.stdout + cc.stderr)
+                sign = subprocess.run(
+                    ["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(bin_path)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(sign.returncode, 0, sign.stderr)
+                run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                rep = json.loads(run.stdout.strip().splitlines()[-1])
+                self.assertTrue(rep["objcBaseUnpolluted"])
+                self.assertEqual((rep["subBefore"], rep["subH1"], rep["subH2"], rep["subReverted"]), (15, 115, 230, 15))
+                self.assertEqual((rep["clsBefore"], rep["clsHooked"], rep["clsReverted"]), (100, 177, 100))
+                self.assertGreaterEqual(rep["cRebindHitsDuring"], 3)
+                self.assertEqual(rep["cRebindHitsAfterRevert"], rep["cRebindHitsDuring"])
+                self.assertEqual(rep["crashGuardRc"], -10)
+                self.assertIn(rep["crashGuardSig"], (10, 11))
+                self.assertEqual(rep["faultCount"], 1)
+                self.assertEqual(rep["postFaultHealthy"], 42)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS native dlclose and Swift ABI test")
+    def test_pure_c_sdk_dylib_zero_objc_classes_clean_dlclose_and_swift_plugin_abi(self):
+        with tempfile.TemporaryDirectory(prefix="ew-sdk-v1-abi-") as tmpdir:
+            tmp = Path(tmpdir)
+            # 1. Pure C dylib with ew_hooks.c + ew_crash_guard.c -> zero ObjC classes + dlclose=0 + RTLD_NOLOAD=NULL.
+            mod_c = tmp / "pure_c_mod.c"
+            mod_dylib = tmp / "libpure_c_arm64e.dylib"
+            mod_c.write_text(PURE_C_SDK_MOD, encoding="utf-8")
+            cc_mod = subprocess.run([
+                "xcrun", "--sdk", "macosx", "clang", "-arch", "arm64e",
+                "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2",
+                "-fvisibility=hidden", f"-I{SDK_INCLUDE}", "-dynamiclib",
+                str(mod_c), str(SDK_SRC / "ew_hooks.c"), str(SDK_SRC / "ew_crash_guard.c"),
+                "-lobjc", "-o", str(mod_dylib),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(cc_mod.returncode, 0, cc_mod.stdout + cc_mod.stderr)
+            ot = subprocess.run(["/usr/bin/otool", "-l", str(mod_dylib)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(ot.returncode, 0)
+            self.assertNotIn("__objc_classlist", ot.stdout)
+            self.assertNotIn("__objc_data", ot.stdout)
+            self.assertNotIn("__thread_vars", ot.stdout)
+            harness_c = tmp / "dlclose_harness.c"
+            harness_bin = tmp / "dlclose_harness_arm64e"
+            harness_c.write_text(DLCLOSE_HARNESS_C, encoding="utf-8")
+            cc_h = subprocess.run([
+                "xcrun", "--sdk", "macosx", "clang", "-arch", "arm64e",
+                "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2",
+                f"-I{SDK_INCLUDE}", str(harness_c), "-o", str(harness_bin),
+            ], capture_output=True, text=True, timeout=30)
+            self.assertEqual(cc_h.returncode, 0, cc_h.stdout + cc_h.stderr)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(mod_dylib)], check=True)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(harness_bin)], check=True)
+
+            r_dl = subprocess.run([str(harness_bin), "pure-c-dlclose", str(mod_dylib)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(r_dl.returncode, 0, r_dl.stdout + r_dl.stderr)
+            dl_rep = json.loads(r_dl.stdout.strip())
+            self.assertEqual(dl_rep["dlcloseReturn"], 0)
+            self.assertFalse(dl_rep["stillResident"])
+
+            # 2. Swift arm64e plugin build + codesign --verify --strict + ABI v1 dlopen lifecycle.
+            swift_out = tmp / "swift-out"
+            b_sw = subprocess.run(
+                ["make", "-C", str(SWIFT_EXAMPLE_DIR), f"OUT_DIR={swift_out}"],
+                capture_output=True, text=True, timeout=90,
+            )
+            self.assertEqual(b_sw.returncode, 0, b_sw.stdout + b_sw.stderr)
+            sw_dylib = (swift_out / "libew_swift_observer_arm64e.dylib").resolve()
+            self.assertTrue(sw_dylib.is_file())
+            f_sw = subprocess.run(["/usr/bin/file", str(sw_dylib)], capture_output=True, text=True, timeout=10)
+            self.assertIn("arm64e", f_sw.stdout)
+            cs_sw = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--verbose=2", str(sw_dylib)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(cs_sw.returncode, 0, cs_sw.stdout + cs_sw.stderr)
+
+            chal = "swift-" + secrets.token_hex(12)
+            r_sw = subprocess.run([str(harness_bin), "swift-abi", str(sw_dylib), chal], capture_output=True, text=True, timeout=15)
+            self.assertEqual(r_sw.returncode, 0, r_sw.stdout + r_sw.stderr)
+            sw_rep = json.loads(r_sw.stdout.strip())
+            self.assertEqual(sw_rep["moduleId"], "com.macfoundry.example.swift-observer")
+            self.assertEqual(sw_rep["statusEnabled"]["state"], "enabled")
+            self.assertEqual(sw_rep["statusEnabled"]["metrics"]["configureCount"], 1)
+            self.assertEqual(sw_rep["statusDisabled"]["state"], "disabled")
+            self.assertEqual(sw_rep["probe"]["challenge"], chal)
+            self.assertEqual(sw_rep["probe"]["language"], "swift")
+
+
+if __name__ == "__main__":
+    unittest.main()

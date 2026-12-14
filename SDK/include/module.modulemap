@@ -1,0 +1,12 @@
+module MacFoundrySDK {
+    header "MacFoundrySDK.h"
+    header "ew_module_sdk.h"
+    header "ew_hooks.h"
+    header "ew_swift_bridge.h"
+    export *
+}
+
+module ExtensionWorkbenchSDK {
+    header "ew_compat_sdk.h"
+    export MacFoundrySDK
+}
