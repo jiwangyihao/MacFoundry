@@ -1,8 +1,8 @@
-[README](../README.md) | [中文说明](../README.zh-CN.md) | [Security](SECURITY.md) | [SDK](../SDK/README.md)
+[README](../README.md) | [简体中文](../README.zh-CN.md) | [Security](SECURITY.md) | [SDK](../SDK/README.md)
 
 # MacFoundry Architecture
 
-**MacFoundry** (modern Apple Silicon successor to MacForge; originally prototyped as *ExtensionWorkbench*, <https://github.com/jiwangyihao/MacFoundry>) separates **native UI**, **policy & admission**, **declarative module registry & IPC**, **SDK v1 universal hook & crash-isolation primitives**, **read-only window observation**, **process-level lifecycle orchestration**, and **host-specific native modules** into cleanly isolated layers.
+**MacFoundry** (<https://github.com/jiwangyihao/MacFoundry>, modern Apple Silicon successor to MacForge) separates **native UI**, **policy & admission**, **declarative module registry & IPC**, **SDK v1 universal hook & crash-isolation primitives**, **read-only window observation**, **process-level lifecycle orchestration**, and **host-specific native modules** into cleanly isolated layers.
 
 ## System Overview
 
@@ -60,7 +60,7 @@ No module or target is admitted by default. Every load requires two independent 
 
 ## 5. Built-in SDK v1 Reference Modules & Window Observer
 
-- **DockZeroSlot (`Modules/DockZeroSlot/`)**: refactored onto SDK v1 + `ew_hooks` + `ew_crash_guard` (`DockZeroSlotModule.c`, `DockZeroSlotProbe.js`, `module.json`). Pure-C `arm64e` dylib with zero ObjC class sections (`stillResidentAfterDlclose == false`), executing tile collapse/restoration synchronously on `DockAnimationThread` via `[dockBar accessingLockedEventQueue:]`.
+- **DockZeroSlot (`Modules/DockZeroSlot/`)**: built on SDK v1 + `ew_hooks` + `ew_crash_guard` (`DockZeroSlotModule.c`, `DockZeroSlotProbe.js`, `module.json`). Pure-C `arm64e` dylib with zero ObjC class sections (`stillResidentAfterDlclose == false`), executing tile collapse/restoration synchronously on `DockAnimationThread` via `[dockBar accessingLockedEventQueue:]`.
 - **WindowEnhancer (`Modules/WindowEnhancer/`)**: non-Dock universal `arm64 + arm64e` Cocoa reference plugin (`WindowEnhancerModule.c`, `WindowEnhancerProbe.js`, `verify_window_enhancer.py`, `module.json`) demonstrating `-[NSWindow setTitle:]` swizzling, read-only `getpid` C symbol interposing, hot prefix configuration, crash-guard fault isolation self-test, and 100% clean title restoration + `dlclose` on disable/unload.
 - **Current-Space Window Observer (`Modules/DockSpaceObserver/`)**: read-only C++/ObjC++ `space-observer` supporting ordinary (`type == 0`) and native fullscreen (`type == 4`) single-display Spaces with AX primary observation and automatic WindowServer fallback under `launchd`.
 
