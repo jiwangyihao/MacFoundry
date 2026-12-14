@@ -133,11 +133,14 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         [str(p) for p in (managed_dir / "Runtime" / "ew_framework").glob("*.py")]
         + [
             str(managed_dir / "Scripts" / "mac_regression.py"),
+            str(managed_dir / "Scripts" / "package_release.py"),
             str(managed_dir / "Tests" / "test_runtime_admission.py"),
             str(managed_dir / "Tests" / "test_runtime_daemon.py"),
             str(managed_dir / "Tests" / "test_sdk_contract.py"),
             str(managed_dir / "Tests" / "test_launchagent_and_policy.py"),
             str(managed_dir / "Tests" / "test_ewctl_and_debounce.py"),
+            str(managed_dir / "Tests" / "test_module_toolchain.py"),
+            str(managed_dir / "Tests" / "test_packaging.py"),
             str(managed_dir / "Tests" / "test_oss_hygiene.py"),
         ]
         + [str(p) for p in (managed_dir / "Verification" / "Frida").glob("*.py")]
@@ -195,13 +198,23 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         cwd=managed_dir, env=runtime_env, timeout=60,
     ))
     steps.append(run_step(
+        "module-toolchain-tests",
+        [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_module_toolchain.py", "-v"],
+        cwd=managed_dir, env=runtime_env, timeout=180,
+    ))
+    steps.append(run_step(
+        "release-packaging-tests",
+        [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_packaging.py", "-v"],
+        cwd=managed_dir, timeout=180,
+    ))
+    steps.append(run_step(
         "oss-hygiene-guard-tests",
         [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_oss_hygiene.py", "-v"],
         cwd=managed_dir, timeout=30,
     ))
     steps.append(run_step(
         "ewctl-and-service-wrapper-check",
-        ["/bin/sh", "-c", "bash -n Scripts/ewctl && bash Scripts/ewctl --help >/dev/null && bash -n Scripts/ew-dock-service.sh && bash Scripts/ew-dock-service.sh --help >/dev/null"],
+        ["/bin/sh", "-c", "test -L Scripts/ewctl && bash -n Scripts/macfoundry && bash Scripts/macfoundry --help >/dev/null && bash -n Scripts/ewctl && bash Scripts/ewctl --help >/dev/null && bash -n Scripts/ew-dock-service.sh && bash Scripts/ew-dock-service.sh --help >/dev/null"],
         cwd=managed_dir, timeout=15,
     ))
     steps.append(run_step(

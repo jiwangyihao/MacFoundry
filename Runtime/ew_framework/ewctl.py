@@ -1,10 +1,14 @@
-"""End-user one-click CLI (ewctl) for ExtensionWorkbench.
+"""End-user & developer CLI (ewctl) for ExtensionWorkbench.
 
-Provides 8 user-facing commands with human-readable output and --json:
+Core service commands (100% backward compatible):
   doctor, install, enable, disable, status, rollback, uninstall, policy
 
+Declarative SDK v1 module toolchain commands:
+  new-module, build-module, install-module, approve, revoke, list-modules,
+  toggle-module, module-config, module-status, uninstall-module
+
 Strictly ordinary-user (no sudo, no root daemon), preserves Authenticated Root,
-and keeps install fail-closed (never injects until explicit `ewctl enable`).
+and keeps install / install-module fail-closed.
 """
 import argparse
 from datetime import datetime, timezone
@@ -33,6 +37,10 @@ from .policy import (
     ZeroSlotPolicyStore,
 )
 from .probes import DOCK_ZERO_SLOT
+from .ipc import IPCCorruptionError
+from .manifest import ALLOWED_CONFLICT_POLICIES, ManifestConflictError, ManifestValidationError
+from .registry import ModuleRegistry
+from .scaffold import ALLOWED_LANGUAGES, DEFAULT_MODULE_TARGET, build_module_dir, scaffold_module
 
 
 def _utc_now():
@@ -106,6 +114,8 @@ class EwctlController:
         platform_name=None,
         machine_name=None,
         uid_fn=None,
+        modules_dir=None,
+        registry=None,
     ):
         self.cfg = config.resolved()
         self._run = run_cmd_fn or _default_run_cmd
@@ -113,6 +123,17 @@ class EwctlController:
         self._machine = machine_name if machine_name is not None else platform.machine()
         self._uid = uid_fn or os.getuid
         self.mgr = manager if manager is not None else LaunchAgentManager(self.cfg, uid_fn=self._uid)
+        self._modules_dir = Path(modules_dir) if modules_dir is not None else None
+        self.registry = (
+            registry
+            if registry is not None
+            else ModuleRegistry(
+                modules_dir=self._modules_dir,
+                admission_store=AdmissionStore(self.cfg.store_path),
+                run_cmd_fn=self._run,
+                platform_name=self._platform,
+            )
+        )
 
     def _core_artifacts(self):
         root = self.cfg.repo_root
@@ -645,12 +666,147 @@ class EwctlController:
         st["exitCode"] = 4 if st["corrupt"] else 0
         return st
 
+    def new_module(
+        self,
+        module_id,
+        output_dir,
+        lang="c",
+        target_bundle_id=DEFAULT_MODULE_TARGET,
+        name=None,
+        conflict_policy="allow_coexist",
+        capabilities=None,
+        force=False,
+    ):
+        sdk_inc = self.cfg.repo_root / "SDK" / "include"
+        res = scaffold_module(
+            module_id,
+            output_dir,
+            lang=lang,
+            target_bundle_id=target_bundle_id,
+            name=name,
+            conflict_policy=conflict_policy,
+            capabilities=capabilities,
+            sdk_include_path=sdk_inc if sdk_inc.is_dir() else None,
+            force=force,
+        )
+        return {
+            "schemaVersion": 1,
+            "command": "new-module",
+            "createdAtUTC": _utc_now(),
+            "exitCode": 0,
+            **res,
+        }
+
+    def build_module(self, module_dir, sdk_include=None):
+        res = build_module_dir(
+            module_dir,
+            sdk_include=sdk_include,
+            repo_root=self.cfg.repo_root,
+            run_cmd_fn=self._run,
+            platform_name=self._platform,
+        )
+        return {
+            "schemaVersion": 1,
+            "command": "build-module",
+            "builtAtUTC": _utc_now(),
+            **res,
+        }
+
+    def install_module(self, module_dir, force=False, verify_codesign=None):
+        if self._uid() == 0:
+            raise RuntimeError("Refusing to run ewctl install-module as root; run as ordinary user (no sudo).")
+        res = self.registry.install_module(module_dir, verify_codesign=verify_codesign, force=force)
+        return {
+            "schemaVersion": 1,
+            "command": "install-module",
+            "installedAtUTC": _utc_now(),
+            "installed": True,
+            "exitCode": 0,
+            **res,
+        }
+
+    def approve_module(self, module_id, target_bundle_id=None, note=None):
+        res = self.registry.approve_module(module_id, target_bundle_id=target_bundle_id, note=note)
+        return {
+            "schemaVersion": 1,
+            "command": "approve",
+            "approvedAtUTC": _utc_now(),
+            "exitCode": 0,
+            **res,
+        }
+
+    def revoke_module(self, module_id, target_bundle_id=None, note=None):
+        res = self.registry.revoke_module(module_id, target_bundle_id=target_bundle_id, note=note)
+        return {
+            "schemaVersion": 1,
+            "command": "revoke",
+            "revokedAtUTC": _utc_now(),
+            "exitCode": 0 if res["revokedCount"] > 0 else 1,
+            **res,
+        }
+
+    def list_modules(self):
+        modules = self.registry.list_modules()
+        return {
+            "schemaVersion": 1,
+            "command": "list-modules",
+            "modulesDir": str(self.registry.modules_dir),
+            "count": len(modules),
+            "modules": modules,
+            "exitCode": 0,
+        }
+
+    def toggle_module(self, module_id, enabled):
+        res = self.registry.toggle_module(module_id, enabled=enabled)
+        return {
+            "schemaVersion": 1,
+            "command": "toggle-module",
+            "updatedAtUTC": _utc_now(),
+            "exitCode": 0,
+            **res,
+        }
+
+    def module_config(self, module_id, set_json=None, replace=False):
+        parsed = None
+        if set_json is not None:
+            try:
+                parsed = json.loads(set_json)
+            except json.JSONDecodeError as exc:
+                raise ValidationError(f"Invalid --set-json payload: {exc}") from exc
+        res = self.registry.module_config(module_id, set_config=parsed, replace=replace)
+        return {
+            "schemaVersion": 1,
+            "command": "module-config",
+            "exitCode": 0,
+            **res,
+        }
+
+    def module_status(self, module_id):
+        res = self.registry.module_status(module_id)
+        return {
+            "schemaVersion": 1,
+            "command": "module-status",
+            "checkedAtUTC": _utc_now(),
+            "exitCode": 0,
+            **res,
+        }
+
+    def uninstall_module(self, module_id):
+        res = self.registry.uninstall_module(module_id)
+        return {
+            "schemaVersion": 1,
+            "command": "uninstall-module",
+            "uninstalledAtUTC": _utc_now(),
+            "exitCode": 0,
+            **res,
+        }
+
 
 def format_human(payload):
     cmd = payload.get("command")
     lines = []
     if cmd == "doctor":
-        lines.append(f"ExtensionWorkbench Doctor — ready={payload['ready']} (env={payload['environmentReady']})")
+        lines.append(f"MacFoundry Doctor — ready={payload['ready']} (env={payload['environmentReady']})")
         for c in payload.get("checks", []):
             tag = "[OK]  " if c["ok"] else "[FAIL]"
             lines.append(f"  {tag} {c['name']}: {c['summary']}")
@@ -664,7 +820,7 @@ def format_human(payload):
         dm = payload.get("daemon") or {}
         ad = payload.get("admission") or {}
         po = payload.get("policy") or {}
-        lines.append(f"ExtensionWorkbench Status ({payload.get('label')} @ {payload.get('domain')})")
+        lines.append(f"MacFoundry Status ({payload.get('label')} @ {payload.get('domain')})")
         lines.append(f"  LaunchAgent: loaded={lc.get('loaded')} state={lc.get('state')} pid={lc.get('pid')} plistExists={payload.get('plistExists')}")
         lines.append(
             f"  Daemon:      loaded={dm.get('loaded')} dockPid={dm.get('watchedDockPid')} "
@@ -684,7 +840,7 @@ def format_human(payload):
         )
         return "\n".join(lines)
     if cmd == "install":
-        lines.append(f"ExtensionWorkbench Install — installed={payload.get('installed')} (injected={payload.get('injected')})")
+        lines.append(f"MacFoundry Install — installed={payload.get('installed')} (injected={payload.get('injected')})")
         la = payload.get("launchAgent") or {}
         po = payload.get("policy") or {}
         lines.append(f"  LaunchAgent plist: {la.get('plistPath')} (plutil exit={la.get('plutilLintExitCode')})")
@@ -696,7 +852,7 @@ def format_human(payload):
             lines.append(f"  Next: {payload['nextStep']}")
         return "\n".join(lines)
     if cmd == "enable":
-        lines.append(f"ExtensionWorkbench Enable — enabled={payload.get('enabled')} target={payload.get('target')}")
+        lines.append(f"MacFoundry Enable — enabled={payload.get('enabled')} target={payload.get('target')}")
         if payload.get("probeSha256"):
             lines.append(f"  Probe SHA-256: {payload['probeSha256']}")
             lines.append(f"  Dylib SHA-256: {payload['dylibSha256']}")
@@ -705,30 +861,107 @@ def format_human(payload):
         return "\n".join(lines)
     if cmd == "disable":
         lines.append(
-            f"ExtensionWorkbench Disable — disabled={payload.get('disabled')} "
+            f"MacFoundry Disable — disabled={payload.get('disabled')} "
             f"env_opt_in={payload.get('envOptInAfter')} plistPreserved={payload.get('plistPreserved')}"
         )
         return "\n".join(lines)
     if cmd == "rollback":
         lines.append(
-            f"ExtensionWorkbench Rollback — rolledBack={payload.get('rolledBack')} "
+            f"MacFoundry Rollback — rolledBack={payload.get('rolledBack')} "
             f"plistRemoved={payload.get('plistRemoved')} dockPid={payload.get('dockPid')}"
         )
         return "\n".join(lines)
     if cmd == "uninstall":
         lines.append(
-            f"ExtensionWorkbench Uninstall — uninstalled={payload.get('uninstalled')} "
+            f"MacFoundry Uninstall — uninstalled={payload.get('uninstalled')} "
             f"plistRemoved={payload.get('plistRemoved')} purged={len(payload.get('purgedRuntimeFiles') or [])}"
         )
         return "\n".join(lines)
     if cmd == "policy":
         lines.append(
-            f"ExtensionWorkbench Policy ({payload.get('action')}) — mode={payload.get('mode')} "
+            f"MacFoundry Policy ({payload.get('action')}) — mode={payload.get('mode')} "
             f"protect_defaults={payload.get('protect_defaults')} hide_debounce_ms={payload.get('hide_debounce_ms')}ms"
         )
         lines.append(f"  User excludes: {payload.get('exclude_bundles')}")
         lines.append(f"  User includes: {payload.get('include_bundles')}")
         lines.append(f"  Effective excludes ({len(payload.get('effective_exclude_bundles') or [])}): {payload.get('effective_exclude_bundles')}")
+        return "\n".join(lines)
+    if cmd == "new-module":
+        lines.append(
+            f"MacFoundry New Module — id={payload.get('id')} lang={payload.get('lang')} "
+            f"target={payload.get('target')} dir={payload.get('moduleDir')}"
+        )
+        for f in payload.get("files") or []:
+            lines.append(f"  + {f}")
+        return "\n".join(lines)
+    if cmd == "build-module":
+        lines.append(
+            f"MacFoundry Build Module — id={payload.get('id')} built={payload.get('built')} "
+            f"sha256={payload.get('dylibSha256')}"
+        )
+        if payload.get("dylibPath"):
+            lines.append(f"  Dylib: {payload['dylibPath']} (codesign={payload.get('codesignVerified')})")
+        if payload.get("reason"):
+            lines.append(f"  Reason: {payload['reason']}")
+        return "\n".join(lines)
+    if cmd == "install-module":
+        lines.append(
+            f"MacFoundry Install Module — id={payload.get('id')} installed={payload.get('installed')} "
+            f"approved={payload.get('approved')} enabled={payload.get('enabled')}"
+        )
+        lines.append(f"  Path: {payload.get('installedPath')}")
+        lines.append(f"  SHA-256: {payload.get('dylibSha256')}")
+        return "\n".join(lines)
+    if cmd == "approve":
+        lines.append(
+            f"MacFoundry Approve — id={payload.get('id')} targets={payload.get('approvedTargets')} "
+            f"sha256={payload.get('dylibSha256')}"
+        )
+        return "\n".join(lines)
+    if cmd == "revoke":
+        lines.append(
+            f"MacFoundry Revoke — id={payload.get('id')} revokedCount={payload.get('revokedCount')} "
+            f"disabledAfterRevoke={payload.get('disabledAfterRevoke')}"
+        )
+        return "\n".join(lines)
+    if cmd == "list-modules":
+        mods = payload.get("modules") or []
+        lines.append(f"MacFoundry Modules ({len(mods)}) @ {payload.get('modulesDir')}")
+        for m in mods:
+            tgts = ",".join(t["bundleId"] for t in m.get("targets") or [])
+            lines.append(
+                f"  - {m['id']} v{m['version']} approved={m['approved']} enabled={m['enabled']} "
+                f"targets=[{tgts}] sha256={str(m.get('dylibSha256') or '')[:12]}"
+            )
+        return "\n".join(lines)
+    if cmd == "toggle-module":
+        lines.append(
+            f"MacFoundry Toggle Module — id={payload.get('id')} enabled={payload.get('enabled')} "
+            f"state={payload.get('state')} via={payload.get('deliveredVia')}"
+        )
+        return "\n".join(lines)
+    if cmd == "module-config":
+        lines.append(
+            f"MacFoundry Module Config ({payload.get('action')}) — id={payload.get('id')} "
+            f"config={json.dumps(payload.get('config'), sort_keys=True)}"
+        )
+        return "\n".join(lines)
+    if cmd == "module-status":
+        rt = payload.get("runtimeState") or {}
+        lines.append(
+            f"MacFoundry Module Status — id={payload.get('id')} v{payload.get('version')} "
+            f"approved={payload.get('approved')} enabled={payload.get('enabled')} state={rt.get('state')}"
+        )
+        lines.append(
+            f"  Hooks={rt.get('activeHooks')} Faults={rt.get('faultCount')} "
+            f"IPC={rt.get('ipcConnected')} SHA-256={payload.get('dylibSha256')}"
+        )
+        return "\n".join(lines)
+    if cmd == "uninstall-module":
+        lines.append(
+            f"MacFoundry Uninstall Module — id={payload.get('id')} "
+            f"uninstalled={payload.get('uninstalled')} revokedCount={payload.get('revokedCount')}"
+        )
         return "\n".join(lines)
     return json.dumps(payload, indent=2, sort_keys=True)
 
@@ -746,12 +979,14 @@ def _add_common_flags(parser, suppress_defaults=False):
     parser.add_argument("--state-dir", type=Path, default=_d(None))
     parser.add_argument("--store", type=Path, default=_d(None), help="Admission store path")
     parser.add_argument("--policy-file", type=Path, default=_d(None), help="Zero-Slot policy store path")
+    parser.add_argument("--modules-dir", type=Path, default=_d(None), help="Installed modules directory (overrides MF_MODULES_DIR / EW_MODULES_DIR)")
 
 
-def build_ewctl_parser(prog="ewctl"):
+def build_ewctl_parser(prog=None):
+    cli_prog = prog if prog is not None else (os.environ.get("MF_CLI_NAME", "").strip() or "macfoundry")
     parser = argparse.ArgumentParser(
-        prog=prog,
-        description="ExtensionWorkbench ordinary-user CLI (no sudo; Authenticated Root stays enabled).",
+        prog=cli_prog,
+        description="MacFoundry ordinary-user CLI (modern MacForge successor; no sudo; Authenticated Root stays enabled).",
     )
     _add_common_flags(parser, suppress_defaults=False)
     sub = parser.add_subparsers(dest="ewctl_command", required=True)
@@ -798,6 +1033,63 @@ def build_ewctl_parser(prog="ewctl"):
     p_pol.add_argument("--remove-include", action="append", default=[])
     p_pol.add_argument("--reset", action="store_true")
 
+    p_new = sub.add_parser("new-module", help="Scaffold a standalone SDK v1 module (C, Objective-C, or Swift)")
+    _add_common_flags(p_new, suppress_defaults=True)
+    p_new.add_argument("module_id", help="Reverse-DNS module identifier (e.g. org.example.my_module)")
+    p_new.add_argument("--dir", required=True, type=Path, dest="module_dir", help="Output directory for scaffold")
+    p_new.add_argument("--lang", choices=ALLOWED_LANGUAGES, default="c", help="Implementation language (c, objc, swift)")
+    p_new.add_argument("--target", default=DEFAULT_MODULE_TARGET, dest="target_bundle_id", help="Explicit target bundle ID (no wildcards)")
+    p_new.add_argument("--name", default=None, help="Human-readable module display name")
+    p_new.add_argument("--conflict-policy", choices=ALLOWED_CONFLICT_POLICIES, default="allow_coexist")
+    p_new.add_argument("--capability", action="append", dest="capabilities", default=None)
+    p_new.add_argument("--force", action="store_true")
+
+    p_bld = sub.add_parser("build-module", help="Build and ad-hoc sign an arm64e module dylib from module.json")
+    _add_common_flags(p_bld, suppress_defaults=True)
+    p_bld.add_argument("module_dir", type=Path, help="Module project directory containing module.json")
+    p_bld.add_argument("--sdk-include", type=Path, default=None, help="Override SDK/include directory")
+
+    p_imod = sub.add_parser("install-module", help="Validate manifest, codesign, and conflicts, then install module (fail-closed)")
+    _add_common_flags(p_imod, suppress_defaults=True)
+    p_imod.add_argument("module_dir", type=Path, help="Built module directory containing module.json and entryDylib")
+    p_imod.add_argument("--force", action="store_true", help="Replace an already-installed module with the same id")
+
+    p_app = sub.add_parser("approve", help="Approve an installed module using its live on-disk SHA-256")
+    _add_common_flags(p_app, suppress_defaults=True)
+    p_app.add_argument("module_id", help="Installed module identifier")
+    p_app.add_argument("--target", default=None, dest="target_bundle_id", help="Specific declared target bundle ID (default: all declared targets)")
+    p_app.add_argument("--note", default=None)
+
+    p_rev = sub.add_parser("revoke", help="Revoke an installed module approval and disable it")
+    _add_common_flags(p_rev, suppress_defaults=True)
+    p_rev.add_argument("module_id", help="Module identifier")
+    p_rev.add_argument("--target", default=None, dest="target_bundle_id", help="Revoke only a single target bundle ID")
+    p_rev.add_argument("--note", default=None)
+
+    p_lm = sub.add_parser("list-modules", help="List installed modules with approval, enabled, SHA-256, and runtime state")
+    _add_common_flags(p_lm, suppress_defaults=True)
+
+    p_tog = sub.add_parser("toggle-module", help="Enable or disable an installed module (--on requires active approval)")
+    _add_common_flags(p_tog, suppress_defaults=True)
+    p_tog.add_argument("module_id", help="Installed module identifier")
+    tog_grp = p_tog.add_mutually_exclusive_group(required=True)
+    tog_grp.add_argument("--on", action="store_true", dest="toggle_on")
+    tog_grp.add_argument("--off", action="store_true", dest="toggle_off")
+
+    p_mcfg = sub.add_parser("module-config", help="Show or hot-update an installed module's validated config.json")
+    _add_common_flags(p_mcfg, suppress_defaults=True)
+    p_mcfg.add_argument("module_id", help="Installed module identifier")
+    p_mcfg.add_argument("--set-json", default=None, help="JSON object merged (or replaced with --replace) into config.json")
+    p_mcfg.add_argument("--replace", action="store_true", help="Replace full config instead of patching keys")
+
+    p_mst = sub.add_parser("module-status", help="Inspect installed module approval, config, and live IPC runtime status")
+    _add_common_flags(p_mst, suppress_defaults=True)
+    p_mst.add_argument("module_id", help="Installed module identifier")
+
+    p_umod = sub.add_parser("uninstall-module", help="Revoke approvals and remove an installed module from the registry")
+    _add_common_flags(p_umod, suppress_defaults=True)
+    p_umod.add_argument("module_id", help="Installed module identifier")
+
     return parser
 
 
@@ -822,6 +1114,7 @@ def _controller_from_args(args, manager=None, run_cmd_fn=None, platform_name=Non
         platform_name=platform_name,
         machine_name=machine_name,
         uid_fn=uid_fn,
+        modules_dir=getattr(args, "modules_dir", None),
     )
 
 
@@ -858,6 +1151,35 @@ def run_ewctl(argv=None, controller_factory=None):
                 remove_include=args.remove_include,
                 reset=args.reset,
             )
+        elif cmd == "new-module":
+            res = ctrl.new_module(
+                args.module_id,
+                args.module_dir,
+                lang=args.lang,
+                target_bundle_id=args.target_bundle_id,
+                name=args.name,
+                conflict_policy=args.conflict_policy,
+                capabilities=args.capabilities,
+                force=args.force,
+            )
+        elif cmd == "build-module":
+            res = ctrl.build_module(args.module_dir, sdk_include=args.sdk_include)
+        elif cmd == "install-module":
+            res = ctrl.install_module(args.module_dir, force=args.force)
+        elif cmd == "approve":
+            res = ctrl.approve_module(args.module_id, target_bundle_id=args.target_bundle_id, note=args.note)
+        elif cmd == "revoke":
+            res = ctrl.revoke_module(args.module_id, target_bundle_id=args.target_bundle_id, note=args.note)
+        elif cmd == "list-modules":
+            res = ctrl.list_modules()
+        elif cmd == "toggle-module":
+            res = ctrl.toggle_module(args.module_id, enabled=bool(args.toggle_on))
+        elif cmd == "module-config":
+            res = ctrl.module_config(args.module_id, set_json=args.set_json, replace=args.replace)
+        elif cmd == "module-status":
+            res = ctrl.module_status(args.module_id)
+        elif cmd == "uninstall-module":
+            res = ctrl.uninstall_module(args.module_id)
         else:
             return 2
         if args.json:
@@ -865,13 +1187,19 @@ def run_ewctl(argv=None, controller_factory=None):
         else:
             print(format_human(res), flush=True)
         return int(res.get("exitCode", 0))
+    except ManifestConflictError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"error": str(exc), "kind": "conflict_error", "conflicts": exc.conflicts, "exitCode": 3}, indent=2, sort_keys=True), flush=True)
+        else:
+            sys.stderr.write(f"ewctl conflict error: {exc}\n")
+        return 3
     except ValidationError as exc:
         if getattr(args, "json", False):
             print(json.dumps({"error": str(exc), "kind": "validation_error", "exitCode": 2}, indent=2, sort_keys=True), flush=True)
         else:
             sys.stderr.write(f"ewctl validation error: {exc}\n")
         return 2
-    except (StoreCorruptionError, PolicyCorruptionError) as exc:
+    except (StoreCorruptionError, PolicyCorruptionError, IPCCorruptionError) as exc:
         if getattr(args, "json", False):
             print(json.dumps({"error": str(exc), "kind": "store_corruption", "exitCode": 4}, indent=2, sort_keys=True), flush=True)
         else:

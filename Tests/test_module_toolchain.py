@@ -1,0 +1,466 @@
+"""Comprehensive unit & live-build tests for the MacFoundry declarative module.json toolchain.
+
+Covers:
+- Manifest v1 validation: schemaVersion, abiVersion, wildcard/empty target rejection,
+  capability allowlist, conflictPolicy (allow_coexist, exclusive_per_target,
+  exclusive_capability), and configSchema (integer/boolean/string/array/min/max/default,
+  rejecting booleans for integer fields and unknown keys).
+- ModuleRegistry + atomic 0600 config.json/state.json + live AF_UNIX ModuleIPCServer
+  hot-config delivery and status query + MF_*/EW_* env variable fallback.
+- Full Scripts/macfoundry (+ Scripts/ewctl symlink) CLI JSON contract:
+  new-module -> build-module -> install-module -> list-modules -> approve ->
+  toggle-module --on/--off -> module-config -> module-status -> revoke -> uninstall-module.
+- Real macOS arm64e C/ObjC compilation, strict codesign verification, zero ObjC class
+  sections check, and full CLI lifecycle when running on darwin.
+"""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_DIR = REPO_ROOT / "Runtime"
+if str(RUNTIME_DIR) not in sys.path:
+    sys.path.insert(0, str(RUNTIME_DIR))
+
+from ew_framework.admission import AdmissionStore, ValidationError, default_store_path
+from ew_framework.ewctl import EwctlController, run_ewctl
+from ew_framework.ipc import ModuleIPCServer, default_ipc_socket_path
+from ew_framework.launchagent import ServiceConfig
+from ew_framework.manifest import (
+    ManifestConflictError,
+    ManifestValidationError,
+    assert_no_manifest_conflicts,
+    capabilities_bitmask,
+    check_manifest_conflicts,
+    validate_config,
+    validate_manifest,
+)
+from ew_framework.registry import default_modules_dir
+
+
+def _sample_manifest(
+    module_id="org.example.sample_mod",
+    targets=None,
+    capabilities=None,
+    conflict_policy="allow_coexist",
+    entry_dylib="build/libew_sample_arm64e.dylib",
+):
+    return {
+        "schemaVersion": 1,
+        "id": module_id,
+        "name": "Sample Module",
+        "version": "0.1.0",
+        "license": "MPL-2.0",
+        "abiVersion": 1,
+        "entryDylib": entry_dylib,
+        "targets": targets if targets is not None else [{"bundleId": "com.apple.TextEdit", "minOsVersion": "14.0"}],
+        "capabilities": capabilities if capabilities is not None else ["observe", "config_ipc"],
+        "conflictPolicy": conflict_policy,
+        "configSchema": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean", "default": True},
+                "debounceMs": {"type": "integer", "min": 0, "max": 5000, "default": 250},
+                "label": {"type": "string", "minLength": 1, "maxLength": 32, "default": "std"},
+                "excludes": {"type": "array", "items": {"type": "string"}, "default": []},
+            },
+            "additionalProperties": False,
+        },
+        "defaultConfig": {"enabled": True, "debounceMs": 250, "label": "std", "excludes": []},
+    }
+
+
+def _run_ewctl_json(argv, controller_factory=None):
+    buf = io.StringIO()
+    err = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+        rc = run_ewctl(argv, controller_factory=controller_factory)
+    raw = buf.getvalue().strip()
+    parsed = json.loads(raw) if raw else {}
+    return rc, parsed, err.getvalue()
+
+
+class ManifestValidationTests(unittest.TestCase):
+    def test_valid_manifest_and_capability_aliases(self):
+        mf = _sample_manifest(capabilities=["EW_CAP_OBSERVE", "hook_window", "config_ipc"])
+        norm = validate_manifest(mf)
+        self.assertEqual(norm["capabilities"], ["observe", "hook_window", "config_ipc"])
+        self.assertEqual(norm["capabilitiesBitmask"], (1 << 0) | (1 << 3) | (1 << 4))
+        self.assertEqual(capabilities_bitmask(norm["capabilities"]), norm["capabilitiesBitmask"])
+
+    def test_rejects_wildcard_and_empty_targets(self):
+        for bad_targets in (
+            [],
+            [{"bundleId": "*", "minOsVersion": "14.0"}],
+            [{"bundleId": "com.apple.*", "minOsVersion": "14.0"}],
+            [{"bundleId": "", "minOsVersion": "14.0"}],
+            [{"bundleId": "nodot", "minOsVersion": "14.0"}],
+            [{"bundleId": "com.apple.dock", "minOsVersion": "bad"}],
+        ):
+            with self.assertRaises(ValidationError):
+                validate_manifest(_sample_manifest(targets=bad_targets))
+
+    def test_rejects_bad_schema_abi_capabilities_and_path_traversal(self):
+        bad_ver = _sample_manifest()
+        bad_ver["schemaVersion"] = 2
+        with self.assertRaises(ManifestValidationError):
+            validate_manifest(bad_ver)
+
+        bad_abi = _sample_manifest()
+        bad_abi["abiVersion"] = 2
+        with self.assertRaises(ManifestValidationError):
+            validate_manifest(bad_abi)
+
+        with self.assertRaises(ManifestValidationError):
+            validate_manifest(_sample_manifest(capabilities=["kernel_root"]))
+
+        with self.assertRaises(ManifestValidationError):
+            validate_manifest(_sample_manifest(entry_dylib="../escape.dylib"))
+
+        with self.assertRaises(ManifestValidationError):
+            validate_manifest(_sample_manifest(entry_dylib="/tmp/abs.dylib"))
+
+    def test_config_schema_strict_types_bounds_and_unknown_keys(self):
+        schema = _sample_manifest()["configSchema"]
+        ok = validate_config({"debounceMs": 400, "excludes": ["com.apple.finder"]}, schema)
+        self.assertEqual(ok["debounceMs"], 400)
+        self.assertEqual(ok["enabled"], True)
+        self.assertEqual(ok["excludes"], ["com.apple.finder"])
+
+        with self.assertRaises(ManifestValidationError):
+            validate_config({"debounceMs": True}, schema)
+        with self.assertRaises(ManifestValidationError):
+            validate_config({"debounceMs": -1}, schema)
+        with self.assertRaises(ManifestValidationError):
+            validate_config({"debounceMs": 5001}, schema)
+        with self.assertRaises(ManifestValidationError):
+            validate_config({"enabled": "true"}, schema)
+        with self.assertRaises(ManifestValidationError):
+            validate_config({"excludes": [123]}, schema)
+        with self.assertRaises(ManifestValidationError):
+            validate_config({"unknownKey": 1}, schema)
+
+    def test_conflict_policy_matrix(self):
+        m_coexist = _sample_manifest("org.example.a", capabilities=["observe"], conflict_policy="allow_coexist")
+        m_coexist2 = _sample_manifest("org.example.b", capabilities=["observe"], conflict_policy="allow_coexist")
+        self.assertEqual(check_manifest_conflicts(m_coexist2, [m_coexist]), [])
+
+        m_excl_target = _sample_manifest("org.example.c", capabilities=["hook_window"], conflict_policy="exclusive_per_target")
+        conflicts = check_manifest_conflicts(m_excl_target, [m_coexist])
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(conflicts[0]["code"], "exclusive_per_target")
+        with self.assertRaises(ManifestConflictError):
+            assert_no_manifest_conflicts(m_excl_target, [m_coexist])
+
+        m_cap_layout = _sample_manifest("org.example.layout", capabilities=["hook_layout"], conflict_policy="exclusive_capability")
+        m_cap_window = _sample_manifest("org.example.win", capabilities=["hook_window"], conflict_policy="exclusive_capability")
+        self.assertEqual(check_manifest_conflicts(m_cap_window, [m_cap_layout]), [])
+        m_cap_layout2 = _sample_manifest("org.example.layout2", capabilities=["hook_layout", "observe"], conflict_policy="allow_coexist")
+        c2 = check_manifest_conflicts(m_cap_layout2, [m_cap_layout])
+        self.assertEqual(len(c2), 1)
+        self.assertEqual(c2[0]["code"], "exclusive_capability")
+        self.assertEqual(c2[0]["sharedCapabilities"], ["hook_layout"])
+
+        m_other_app = _sample_manifest(
+            "org.example.dock_only",
+            targets=[{"bundleId": "com.apple.dock", "minOsVersion": "14.0"}],
+            capabilities=["hook_layout"],
+            conflict_policy="exclusive_per_target",
+        )
+        self.assertEqual(check_manifest_conflicts(m_other_app, [m_excl_target]), [])
+
+
+class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
+    def _make_fake_runner(self, *, codesign_ok=True):
+        def _runner(argv, cwd=None, timeout=60.0):
+            cmd = [str(a) for a in argv]
+            if cmd[0] == "make" and cwd:
+                mf = json.loads((Path(cwd) / "module.json").read_text(encoding="utf-8"))
+                dylib = Path(cwd) / mf["entryDylib"]
+                dylib.parent.mkdir(parents=True, exist_ok=True)
+                dylib.write_bytes(b"FAKE_ARM64E_MACH_O_DYLIB_" + mf["id"].encode("utf-8"))
+                return 0, "built fake dylib", ""
+            if cmd[0] == "/usr/bin/codesign":
+                return (0, "", "valid on disk") if codesign_ok else (1, "", "code object is not signed at all")
+            if cmd[0] == "/usr/bin/file":
+                return 0, "Mach-O 64-bit dynamically linked shared library arm64e", ""
+            if cmd[0] == "/usr/bin/otool":
+                return 0, "Load command 0\n  sectname __text\n", ""
+            return 0, "", ""
+        return _runner
+
+    def _controller_factory(self, tmp, runner, platform_name="darwin"):
+        store_path = tmp / "state" / "admission.json"
+        policy_path = tmp / "state" / "policy.json"
+        modules_dir = tmp / "modules"
+
+        def _factory(args):
+            cfg = ServiceConfig(
+                repo_root=REPO_ROOT,
+                launch_agents_dir=tmp / "LaunchAgents",
+                log_dir=tmp / "logs",
+                state_dir=tmp / "state",
+                store_path=store_path,
+                policy_path=policy_path,
+            )
+            return EwctlController(
+                cfg,
+                run_cmd_fn=runner,
+                platform_name=platform_name,
+                machine_name="arm64",
+                uid_fn=lambda: 501,
+                modules_dir=modules_dir,
+            )
+        return _factory, store_path, modules_dir
+
+    def test_macfoundry_primary_cli_ewctl_symlink_and_mf_env_fallback(self):
+        mf_bin = REPO_ROOT / "Scripts" / "macfoundry"
+        ew_link = REPO_ROOT / "Scripts" / "ewctl"
+        self.assertTrue(mf_bin.is_file())
+        self.assertTrue(os.access(mf_bin, os.X_OK))
+        self.assertTrue(ew_link.is_symlink())
+        self.assertEqual(os.readlink(ew_link), "macfoundry")
+
+        r_mf = subprocess.run([str(mf_bin), "--help"], capture_output=True, text=True, timeout=15)
+        self.assertEqual(r_mf.returncode, 0, r_mf.stderr)
+        self.assertIn("MacFoundry", r_mf.stdout)
+        self.assertIn("new-module", r_mf.stdout)
+
+        r_ew = subprocess.run([str(ew_link), "--help"], capture_output=True, text=True, timeout=15)
+        self.assertEqual(r_ew.returncode, 0, r_ew.stderr)
+        self.assertIn("new-module", r_ew.stdout)
+
+        old_env = {k: os.environ.get(k) for k in ("MF_MODULES_DIR", "EW_MODULES_DIR", "MF_STATE_PATH", "EW_STATE_PATH")}
+        try:
+            os.environ["EW_MODULES_DIR"] = "/tmp/ew-mods-fallback"
+            os.environ.pop("MF_MODULES_DIR", None)
+            self.assertEqual(str(default_modules_dir()), "/tmp/ew-mods-fallback")
+            os.environ["MF_MODULES_DIR"] = "/tmp/mf-mods-primary"
+            self.assertEqual(str(default_modules_dir()), "/tmp/mf-mods-primary")
+
+            os.environ["EW_STATE_PATH"] = "/tmp/ew-state.json"
+            os.environ.pop("MF_STATE_PATH", None)
+            self.assertEqual(str(default_store_path()), "/tmp/ew-state.json")
+            os.environ["MF_STATE_PATH"] = "/tmp/mf-state.json"
+            self.assertEqual(str(default_store_path()), "/tmp/mf-state.json")
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_full_cli_lifecycle_with_unix_ipc_and_fail_closed_gates(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            factory, store_path, modules_dir = self._controller_factory(tmp, self._make_fake_runner())
+            mod_src = tmp / "my_mod_src"
+            mid = "org.example.demo_obs"
+
+            rc, out, _ = _run_ewctl_json(
+                ["new-module", mid, "--dir", str(mod_src), "--lang", "c", "--target", "com.apple.TextEdit", "--json"],
+                controller_factory=factory,
+            )
+            self.assertEqual(rc, 0, out)
+            self.assertTrue((mod_src / "module.json").is_file())
+            self.assertTrue((mod_src / "src" / "module.c").is_file())
+            self.assertTrue((mod_src / "Makefile").is_file())
+            self.assertTrue((mod_src / "README.md").is_file())
+            self.assertIn("MacFoundry", (mod_src / "README.md").read_text(encoding="utf-8"))
+
+            for lang, expected_rel in (("objc", "src/module.m"), ("swift", "src/module.swift")):
+                sub_dir = tmp / f"scaffold_{lang}"
+                rc_s, out_s, _ = _run_ewctl_json(
+                    ["new-module", f"org.example.demo_{lang}", "--dir", str(sub_dir), "--lang", lang, "--json"],
+                    controller_factory=factory,
+                )
+                self.assertEqual(rc_s, 0, out_s)
+                self.assertTrue((sub_dir / expected_rel).is_file())
+
+            rc, out, _ = _run_ewctl_json(["build-module", str(mod_src), "--json"], controller_factory=factory)
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(out["built"])
+            self.assertTrue(out["codesignVerified"])
+            self.assertTrue(out["zeroObjCClassSections"])
+            built_sha = out["dylibSha256"]
+            self.assertEqual(len(built_sha), 64)
+
+            rc, out, _ = _run_ewctl_json(["install-module", str(mod_src), "--json"], controller_factory=factory)
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(out["installed"])
+            self.assertFalse(out["approved"])
+            self.assertFalse(out["enabled"])
+            self.assertEqual(out["dylibSha256"], built_sha)
+            cfg_mode = stat.S_IMODE((modules_dir / mid / "config.json").stat().st_mode)
+            self.assertEqual(cfg_mode, 0o600)
+
+            rc, out, _ = _run_ewctl_json(["toggle-module", mid, "--on", "--json"], controller_factory=factory)
+            self.assertEqual(rc, 2, out)
+            self.assertEqual(out["kind"], "validation_error")
+
+            rc, out, _ = _run_ewctl_json(["list-modules", "--json"], controller_factory=factory)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(out["count"], 1)
+            item = out["modules"][0]
+            for key in ("id", "name", "version", "targets", "capabilities", "dylibSha256", "approved", "enabled", "installedPath", "config", "runtimeState"):
+                self.assertIn(key, item)
+            self.assertFalse(item["approved"])
+            self.assertFalse(item["enabled"])
+
+            rc, out, _ = _run_ewctl_json(["approve", mid, "--target", "com.apple.TextEdit", "--json"], controller_factory=factory)
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(out["approved"])
+            self.assertEqual(out["dylibSha256"], built_sha)
+            self.assertEqual(AdmissionStore(store_path).status()["approvals"][0]["code_sha256"], built_sha)
+
+            sock_path = default_ipc_socket_path(mid, modules_dir / mid)
+            with ModuleIPCServer(mid, sock_path) as ipc_srv:
+                ipc_srv.active_hooks = 2
+                ipc_srv.metrics = {"events": 42}
+                rc, out, _ = _run_ewctl_json(["toggle-module", mid, "--on", "--json"], controller_factory=factory)
+                self.assertEqual(rc, 0, out)
+                self.assertTrue(out["enabled"])
+                self.assertEqual(out["deliveredVia"], "socket")
+
+                rc, out, _ = _run_ewctl_json(
+                    ["module-config", mid, "--set-json", '{"pollIntervalMs": 500, "tag": "hot"}', "--json"],
+                    controller_factory=factory,
+                )
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(out["deliveredVia"], "socket")
+                self.assertEqual(out["config"]["pollIntervalMs"], 500)
+                self.assertEqual(ipc_srv.config["tag"], "hot")
+
+                rc_bad, out_bad, _ = _run_ewctl_json(
+                    ["module-config", mid, "--set-json", '{"pollIntervalMs": true}', "--json"],
+                    controller_factory=factory,
+                )
+                self.assertEqual(rc_bad, 2, out_bad)
+
+                rc, st, _ = _run_ewctl_json(["module-status", mid, "--json"], controller_factory=factory)
+                self.assertEqual(rc, 0, st)
+                self.assertTrue(st["approved"])
+                self.assertTrue(st["enabled"])
+                self.assertTrue(st["runtimeState"]["ipcConnected"])
+                self.assertEqual(st["runtimeState"]["activeHooks"], 2)
+                self.assertEqual(st["runtimeState"]["metrics"]["events"], 42)
+
+            rc, out, _ = _run_ewctl_json(["revoke", mid, "--json"], controller_factory=factory)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(out["revokedCount"], 1)
+            self.assertTrue(out["disabledAfterRevoke"])
+            rc, st, _ = _run_ewctl_json(["module-status", mid, "--json"], controller_factory=factory)
+            self.assertFalse(st["approved"])
+            self.assertFalse(st["enabled"])
+
+            rc, out, _ = _run_ewctl_json(["uninstall-module", mid, "--json"], controller_factory=factory)
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(out["uninstalled"])
+            self.assertFalse((modules_dir / mid).exists())
+            rc, lm, _ = _run_ewctl_json(["list-modules", "--json"], controller_factory=factory)
+            self.assertEqual(lm["count"], 0)
+
+    def test_install_rejects_bad_codesign_and_exclusive_conflict(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bad_factory, _, _ = self._controller_factory(tmp, self._make_fake_runner(codesign_ok=False))
+            mod_a = tmp / "mod_a"
+            _run_ewctl_json(["new-module", "org.example.mod_a", "--dir", str(mod_a), "--json"], controller_factory=bad_factory)
+            mf_a = json.loads((mod_a / "module.json").read_text(encoding="utf-8"))
+            (mod_a / mf_a["entryDylib"]).parent.mkdir(parents=True, exist_ok=True)
+            (mod_a / mf_a["entryDylib"]).write_bytes(b"UNSIGNED_DYLIB")
+            rc, out, _ = _run_ewctl_json(["install-module", str(mod_a), "--json"], controller_factory=bad_factory)
+            self.assertEqual(rc, 2, out)
+            self.assertIn("codesign", out["error"].lower())
+
+            ok_factory, _, _ = self._controller_factory(tmp, self._make_fake_runner(codesign_ok=True))
+            mod_excl = tmp / "mod_excl"
+            mod_other = tmp / "mod_other"
+            _run_ewctl_json(
+                ["new-module", "org.example.excl", "--dir", str(mod_excl), "--conflict-policy", "exclusive_per_target", "--json"],
+                controller_factory=ok_factory,
+            )
+            _run_ewctl_json(["build-module", str(mod_excl), "--json"], controller_factory=ok_factory)
+            rc1, out1, _ = _run_ewctl_json(["install-module", str(mod_excl), "--json"], controller_factory=ok_factory)
+            self.assertEqual(rc1, 0, out1)
+
+            _run_ewctl_json(
+                ["new-module", "org.example.second", "--dir", str(mod_other), "--conflict-policy", "allow_coexist", "--json"],
+                controller_factory=ok_factory,
+            )
+            _run_ewctl_json(["build-module", str(mod_other), "--json"], controller_factory=ok_factory)
+            rc2, out2, _ = _run_ewctl_json(["install-module", str(mod_other), "--json"], controller_factory=ok_factory)
+            self.assertEqual(rc2, 3, out2)
+            self.assertEqual(out2["kind"], "conflict_error")
+            self.assertEqual(out2["conflicts"][0]["code"], "exclusive_per_target")
+
+
+@unittest.skipUnless(sys.platform == "darwin", "Real arm64e clang/codesign toolchain verification runs on macOS")
+class MacRealModuleToolchainTests(unittest.TestCase):
+    def test_real_c_objc_swift_scaffold_build_sign_install_approve_uninstall(self):
+        cli_bin = str(REPO_ROOT / "Scripts" / "macfoundry")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            store = tmp / "admission.json"
+            mods = tmp / "modules"
+            common = ["--store", str(store), "--modules-dir", str(mods), "--json"]
+
+            def _cli(*args):
+                proc = subprocess.run([cli_bin, *args, *common], capture_output=True, text=True, timeout=120)
+                payload = json.loads(proc.stdout) if proc.stdout.strip() else {}
+                return proc.returncode, payload, proc.stderr
+
+            for lang in ("c", "objc", "swift"):
+                mid = f"org.macfoundry.test.live_{lang}"
+                mdir = tmp / f"src_{lang}"
+                rc, out, err = _cli("new-module", mid, "--dir", str(mdir), "--lang", lang, "--target", "com.apple.TextEdit")
+                self.assertEqual(rc, 0, (out, err))
+
+                rc, out, err = _cli("build-module", str(mdir))
+                self.assertEqual(rc, 0, (out, err))
+                self.assertTrue(out["built"])
+                self.assertTrue(out["codesignVerified"])
+                self.assertTrue(out["zeroObjCClassSections"])
+                self.assertIn("arm64e", out["fileInfo"] or "")
+                sha = out["dylibSha256"]
+
+                rc, out, err = _cli("install-module", str(mdir))
+                self.assertEqual(rc, 0, (out, err))
+                self.assertFalse(out["approved"])
+                self.assertFalse(out["enabled"])
+
+                rc, out, err = _cli("approve", mid)
+                self.assertEqual(rc, 0, (out, err))
+                self.assertEqual(out["dylibSha256"], sha)
+
+                rc, out, err = _cli("toggle-module", mid, "--on")
+                self.assertEqual(rc, 0, (out, err))
+                self.assertTrue(out["enabled"])
+
+                rc, out, err = _cli("module-config", mid, "--set-json", '{"pollIntervalMs": 333}')
+                self.assertEqual(rc, 0, (out, err))
+                self.assertEqual(out["config"]["pollIntervalMs"], 333)
+
+                rc, out, err = _cli("module-status", mid)
+                self.assertEqual(rc, 0, (out, err))
+                self.assertTrue(out["approved"])
+                self.assertTrue(out["enabled"])
+
+                rc, out, err = _cli("revoke", mid)
+                self.assertEqual(rc, 0, (out, err))
+                self.assertEqual(out["revokedCount"], 1)
+
+                rc, out, err = _cli("uninstall-module", mid)
+                self.assertEqual(rc, 0, (out, err))
+                self.assertTrue(out["uninstalled"])
+
+
+if __name__ == "__main__":
+    unittest.main()

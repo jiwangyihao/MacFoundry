@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# MacFoundry ordinary-user CLI (modern MacForge successor; no sudo).
+# Service: doctor | install | enable | disable | status | rollback | uninstall | policy
+# Modules: new-module | build-module | install-module | approve | revoke | list-modules | toggle-module | module-config | module-status | uninstall-module
+# Scripts/ewctl is a backward-compatible symlink to this executable.
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+INVOKED_NAME="$(basename "$SOURCE")"
+while [[ -L "$SOURCE" ]]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  [[ "$TARGET" != /* ]] && TARGET="$DIR/$TARGET"
+  SOURCE="$TARGET"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+PYTHON_BIN="${MF_VENV_PYTHON:-${EW_VENV_PYTHON:-}}"
+VENV_DIR="${MF_VENV:-${EW_VENV:-}}"
+if [[ -z "$PYTHON_BIN" ]]; then
+  if [[ -n "$VENV_DIR" && -x "${VENV_DIR}/bin/python" ]]; then
+    PYTHON_BIN="${VENV_DIR}/bin/python"
+  elif [[ -x "$REPO_ROOT/build/frida-verify-venv/bin/python" ]]; then
+    PYTHON_BIN="$REPO_ROOT/build/frida-verify-venv/bin/python"
+  else
+    PYTHON_BIN="$(command -v python3)"
+  fi
+fi
+
+export MF_CLI_NAME="$INVOKED_NAME"
+export PYTHONPATH="$REPO_ROOT/Runtime${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PYTHON_BIN" -m ew_framework ewctl --repo-root "$REPO_ROOT" "$@"

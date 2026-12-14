@@ -15,6 +15,7 @@ import re
 import tempfile
 
 SCHEMA_VERSION = 1
+PRIMARY_STORE_ENV = "MF_STATE_PATH"
 DEFAULT_STORE_ENV = "EW_STATE_PATH"
 DEFAULT_STORE_PATH = Path.home() / ".config" / "ExtensionWorkbench" / "admission.json"
 ALLOWED_MODULE_KINDS = ("identity_probe", "read_only_hook_probe", "native_dylib_probe", "dock_zero_slot")
@@ -37,7 +38,7 @@ def utc_now():
 
 
 def default_store_path():
-    override = os.environ.get(DEFAULT_STORE_ENV, "").strip()
+    override = os.environ.get(PRIMARY_STORE_ENV, "").strip() or os.environ.get(DEFAULT_STORE_ENV, "").strip()
     return Path(override) if override else DEFAULT_STORE_PATH
 
 

@@ -80,3 +80,42 @@ from .probes import (
     verify_post_unload_rpc,
     verify_uninstall_result,
 )
+from .ipc import (
+    IPCCorruptionError,
+    ModuleIPCClient,
+    ModuleIPCServer,
+    STATE_SCHEMA_VERSION,
+    atomic_write_json,
+    default_ipc_socket_path,
+    default_module_state,
+    load_module_state,
+    save_module_state,
+)
+from .manifest import (
+    ALLOWED_CAPABILITIES,
+    ALLOWED_CONFLICT_POLICIES,
+    CAPABILITY_BITS,
+    MANIFEST_SCHEMA_VERSION,
+    ManifestConflictError,
+    ManifestValidationError,
+    SUPPORTED_ABI_VERSION,
+    assert_no_manifest_conflicts,
+    capabilities_bitmask,
+    check_manifest_conflicts,
+    load_manifest_file,
+    validate_config,
+    validate_config_schema,
+    validate_manifest,
+)
+from .registry import (
+    DEFAULT_MODULES_DIR,
+    DEFAULT_MODULES_ENV,
+    ModuleRegistry,
+    default_modules_dir,
+)
+from .scaffold import (
+    ALLOWED_LANGUAGES,
+    DEFAULT_MODULE_TARGET,
+    build_module_dir,
+    scaffold_module,
+)
