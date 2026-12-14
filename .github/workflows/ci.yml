@@ -30,7 +30,7 @@ jobs:
 
       - name: Syntax-check Python runtime and shell entry points
         run: |
-          python3 -m py_compile Runtime/ew_framework/*.py Scripts/mac_regression.py Scripts/package_release.py Tests/test_*.py
+          python3 -m py_compile Runtime/ew_framework/*.py Scripts/mac_regression.py Scripts/package_release.py Modules/WindowEnhancer/verify_window_enhancer.py Tests/test_*.py
           bash -n Scripts/macfoundry
           bash -n Scripts/ewctl
           bash -n Scripts/ew-dock-service.sh
@@ -44,6 +44,8 @@ jobs:
           python3 -m unittest discover -s Tests -p test_launchagent_and_policy.py -v
           python3 -m unittest discover -s Tests -p test_ewctl_and_debounce.py -v
           python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
+          python3 -m unittest discover -s Tests -p test_sdk_v1_hooks.py -v
+          python3 -m unittest discover -s Tests -p test_menubar_app.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
 
       - name: Verify macfoundry CLI and ewctl compatibility symlink
@@ -53,7 +55,7 @@ jobs:
           ./Scripts/ewctl --help >/dev/null
 
   macos-arm64-offline:
-    name: macOS arm64 Offline Toolchain & Packaging
+    name: macOS arm64 Offline SDK, App, Toolchain & Packaging
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -62,10 +64,18 @@ jobs:
       - name: Verify open-source hygiene
         run: python3 -m unittest discover -s Tests -p test_oss_hygiene.py -v
 
-      - name: Run macOS module toolchain and DMG packaging tests
+      - name: Build offline native modules and MacFoundry.app
+        run: |
+          make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer verify-manager-app
+          make -C Modules/DockZeroSlot verify
+          make -C Modules/WindowEnhancer verify
+
+      - name: Run macOS SDK v1 hooks, SwiftUI app, module toolchain, and DMG packaging tests
         env:
           PYTHONPATH: ${{ github.workspace }}/Runtime
         run: |
+          python3 -m unittest discover -s Tests -p test_sdk_v1_hooks.py -v
+          python3 -m unittest discover -s Tests -p test_menubar_app.py -v
           python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
           ruby -c Packaging/homebrew/macfoundry.rb

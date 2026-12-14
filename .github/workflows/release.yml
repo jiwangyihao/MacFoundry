@@ -40,19 +40,20 @@ jobs:
           python3 -m unittest discover -s Tests -p test_runtime_admission.py -v
           python3 -m unittest discover -s Tests -p test_launchagent_and_policy.py -v
           python3 -m unittest discover -s Tests -p test_ewctl_and_debounce.py -v
+          python3 -m unittest discover -s Tests -p test_sdk_v1_hooks.py -v
+          python3 -m unittest discover -s Tests -p test_menubar_app.py -v
           python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
 
-      - name: Build offline core macOS binaries
-        run: make catalog preflight dock-observer sdk-example dock-zero-slot
+      - name: Build offline core macOS binaries and MacFoundry.app
+        run: |
+          make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer verify-manager-app
 
       - name: Package deterministic MacFoundry tarball, DMG, SHA256SUMS, and Homebrew formula
         run: |
           APP_ARG=()
-          if [ -d "build/MacFoundry.app" ]; then
-            APP_ARG=(--include-app "build/MacFoundry.app")
-          elif [ -d "build/ExtensionWorkbench.app" ]; then
-            APP_ARG=(--include-app "build/ExtensionWorkbench.app")
+          if [ -d "build/manager-app/MacFoundry.app" ]; then
+            APP_ARG=(--include-app "build/manager-app/MacFoundry.app")
           fi
           python3 Scripts/package_release.py \
             --version "${{ steps.ver.outputs.version }}" \

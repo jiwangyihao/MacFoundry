@@ -134,9 +134,12 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         + [
             str(managed_dir / "Scripts" / "mac_regression.py"),
             str(managed_dir / "Scripts" / "package_release.py"),
+            str(managed_dir / "Modules" / "WindowEnhancer" / "verify_window_enhancer.py"),
             str(managed_dir / "Tests" / "test_runtime_admission.py"),
             str(managed_dir / "Tests" / "test_runtime_daemon.py"),
             str(managed_dir / "Tests" / "test_sdk_contract.py"),
+            str(managed_dir / "Tests" / "test_sdk_v1_hooks.py"),
+            str(managed_dir / "Tests" / "test_menubar_app.py"),
             str(managed_dir / "Tests" / "test_launchagent_and_policy.py"),
             str(managed_dir / "Tests" / "test_ewctl_and_debounce.py"),
             str(managed_dir / "Tests" / "test_module_toolchain.py"),
@@ -158,6 +161,11 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         cwd=managed_dir, timeout=90,
     ))
     steps.append(run_step(
+        "sdk-v1-hooks-tests",
+        [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_sdk_v1_hooks.py", "-v"],
+        cwd=managed_dir, timeout=180,
+    ))
+    steps.append(run_step(
         "zero-slot-fixture-build-and-codesign",
         [
             "/bin/sh", "-c",
@@ -177,6 +185,26 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         dzs_step["passed"] = False
         dzs_step["error"] = "Built DockZeroSlot dylib is not arm64e"
     steps.append(dzs_step)
+    steps.append(run_step(
+        "dock-zero-slot-module-verify",
+        ["/bin/sh", "-c", "make -C Modules/DockZeroSlot && make -C Modules/DockZeroSlot verify"],
+        cwd=managed_dir, timeout=90,
+    ))
+    steps.append(run_step(
+        "window-enhancer-build-and-verify",
+        ["/bin/sh", "-c", "make -C Modules/WindowEnhancer && make -C Modules/WindowEnhancer verify"],
+        cwd=managed_dir, timeout=90,
+    ))
+    steps.append(run_step(
+        "macfoundry-app-build-and-sign",
+        ["make", "-f", "Apps/MacFoundryApp/Makefile", "verify-sign"],
+        cwd=managed_dir, timeout=120,
+    ))
+    steps.append(run_step(
+        "menubar-app-tests",
+        [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_menubar_app.py", "-v"],
+        cwd=managed_dir, env=runtime_env, timeout=180,
+    ))
     steps.append(run_step(
         "runtime-admission-unit-tests",
         [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_runtime_admission.py", "-v"],
@@ -401,6 +429,9 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
     dylib_bin = managed_dir / "build/frida-verification/libew_identity_probe_arm64e.dylib"
     dzs_js = managed_dir / "Verification/DockZeroSlot/DockZeroSlotProbe.js"
     dzs_dylib = managed_dir / "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib"
+    dzs_sdk_js = managed_dir / "Modules/DockZeroSlot/DockZeroSlotProbe.js"
+    we_js = managed_dir / "Modules/WindowEnhancer/WindowEnhancerProbe.js"
+    we_dylib = managed_dir / "build/window-enhancer/libew_window_enhancer.dylib"
     ev_out = managed_dir / "build/framework-live-evidence"
     ev_out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ew-regression-store-") as tmp_dir:
@@ -427,6 +458,7 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
             ("live-framework-approve-dylib-binary", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-native-identity-dylib", "--target", DOCK_BUNDLE_ID, "--module-path", str(dylib_bin), "--kind", "native_dylib_probe"]),
             ("live-framework-approve-zero-slot-probe", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot"]),
             ("live-framework-approve-zero-slot-dylib", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-dylib", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_dylib), "--kind", "dock_zero_slot"]),
+            ("live-framework-approve-zero-slot-sdk-probe", [venv_python, "-m", "ew_framework", "module-approve", "--store", str(store_path), "--module-id", "dock-zero-slot-sdk-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_sdk_js), "--kind", "dock_zero_slot"]),
         ]
         setup_ok = True
         for label, cmd in setup_cmds:
@@ -443,6 +475,7 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
                 ("live-dock-readonly-hook", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-readonly-hook", "--target", DOCK_BUNDLE_ID, "--module-path", str(hook_js), "--kind", "read_only_hook_probe", "--timeout", str(timeout_sec), "--output-dir", str(ev_out)], timeout_sec + 30),
                 ("live-dock-native-dylib", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-native-dylib-loader", "--target", DOCK_BUNDLE_ID, "--module-path", str(dylib_js), "--kind", "native_dylib_probe", "--dylib-module-id", "dock-native-identity-dylib", "--dylib-path", str(dylib_bin), "--timeout", str(timeout_sec), "--output-dir", str(ev_out)], timeout_sec + 30),
                 ("live-dock-zero-slot", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-5-states", "--timeout", str(dzs_timeout), "--output-dir", str(ev_out)], dzs_timeout + 75),
+                ("live-dock-zero-slot-sdk-v1", [venv_python, "-m", "ew_framework", "run", "--store", str(store_path), "--repo-root", str(managed_dir), "--module-id", "dock-zero-slot-sdk-probe", "--target", DOCK_BUNDLE_ID, "--module-path", str(dzs_sdk_js), "--kind", "dock_zero_slot", "--dylib-module-id", "dock-zero-slot-dylib", "--dylib-path", str(dzs_dylib), "--dzs-mode", "verify-5-states", "--timeout", str(dzs_timeout), "--output-dir", str(ev_out)], dzs_timeout + 75),
             ]
             for label, cmd, step_timeout in runs:
                 st = run_step(label, cmd, cwd=managed_dir, env=runtime_env, timeout=step_timeout, parse_json=True)
@@ -508,6 +541,79 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
                 if everyday_step["json"].get("completed") is not True:
                     everyday_step["passed"] = False
             steps.append(everyday_step)
+            import hashlib as _hashlib
+            we_build = run_step(
+                "live-build-window-enhancer",
+                ["make", "-C", "Modules/WindowEnhancer"],
+                cwd=managed_dir, timeout=90,
+            )
+            steps.append(we_build)
+            if we_build["passed"] and we_dylib.is_file() and we_js.is_file():
+                we_probe_sha = _hashlib.sha256(we_js.read_bytes()).hexdigest()
+                we_dylib_sha = _hashlib.sha256(we_dylib.read_bytes()).hexdigest()
+                we_step = run_step(
+                    "live-window-enhancer",
+                    [
+                        venv_python, "Modules/WindowEnhancer/verify_window_enhancer.py",
+                        "--owner-opt-in",
+                        "--approve-probe-sha256", we_probe_sha,
+                        "--approve-dylib-sha256", we_dylib_sha,
+                    ],
+                    cwd=managed_dir, timeout=120, parse_json=True,
+                )
+                if we_step.get("json"):
+                    we_j = we_step["json"]
+                    we_step["summary"] = {
+                        "completed": we_j.get("completed"),
+                        "targetBundleId": we_j.get("targetBundleId"),
+                        "evidenceFile": we_j.get("evidenceFile"),
+                        "probeSHA256": we_j.get("probeSHA256"),
+                        "dylibSHA256": we_j.get("dylibSHA256"),
+                    }
+                    if we_j.get("completed") is not True:
+                        we_step["passed"] = False
+                steps.append(we_step)
+            app_build = run_step(
+                "live-build-macfoundry-app",
+                ["make", "-f", "Apps/MacFoundryApp/Makefile", "verify-sign"],
+                cwd=managed_dir, timeout=120,
+            )
+            steps.append(app_build)
+            if app_build["passed"]:
+                rel_dir = managed_dir / "build/release-v0.2.0"
+                pkg_step = run_step(
+                    "live-package-v0.2.0-with-app",
+                    [
+                        system_python, "Scripts/package_release.py",
+                        "--version", "v0.2.0",
+                        "--output-dir", str(rel_dir),
+                        "--include-app", str(managed_dir / "build/manager-app/MacFoundry.app"),
+                        "--json",
+                    ],
+                    cwd=managed_dir, timeout=180, parse_json=True,
+                )
+                if pkg_step.get("json"):
+                    pj = pkg_step["json"]
+                    dmg_j = pj.get("dmg") or {}
+                    pkg_step["summary"] = {
+                        "version": pj.get("version"),
+                        "tarballName": (pj.get("tarball") or {}).get("name"),
+                        "tarballSha256": (pj.get("tarball") or {}).get("sha256"),
+                        "dmgCreated": dmg_j.get("created"),
+                        "dmgVerified": dmg_j.get("verified"),
+                        "dmgSha256": dmg_j.get("sha256"),
+                        "includedApp": (pj.get("stage") or {}).get("includedApp"),
+                        "rubySyntaxOk": (pj.get("rubySyntaxCheck") or {}).get("ok"),
+                    }
+                    if not (dmg_j.get("created") and dmg_j.get("verified") and (pj.get("rubySyntaxCheck") or {}).get("ok")):
+                        pkg_step["passed"] = False
+                steps.append(pkg_step)
+                if pkg_step["passed"]:
+                    steps.append(run_step(
+                        "live-verify-v0.2.0-sha256sums",
+                        ["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS.txt"],
+                        cwd=rel_dir, timeout=30,
+                    ))
     post_step = run_step("live-preflight-after", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)
     steps.append(post_step)
     boot_after_step = run_step("live-bootargs-after", ["/usr/sbin/sysctl", "-n", "kern.bootargs"], cwd=managed_dir, timeout=10)

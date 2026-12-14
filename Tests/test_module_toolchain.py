@@ -401,6 +401,21 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
             self.assertEqual(out2["kind"], "conflict_error")
             self.assertEqual(out2["conflicts"][0]["code"], "exclusive_per_target")
 
+    def test_builtin_module_manifests_validate_cleanly(self):
+        from ew_framework.manifest import load_manifest_file
+
+        for rel in (
+            "Modules/DockZeroSlot/module.json",
+            "Modules/WindowEnhancer/module.json",
+            "SDK/examples/swift_observer/module.json",
+        ):
+            p = REPO_ROOT / rel
+            if p.is_file():
+                mf = load_manifest_file(p)
+                self.assertEqual(mf["schemaVersion"], 1)
+                self.assertEqual(mf["abiVersion"], 1)
+                self.assertEqual(mf["license"], "MPL-2.0")
+
 
 @unittest.skipUnless(sys.platform == "darwin", "Real arm64e clang/codesign toolchain verification runs on macOS")
 class MacRealModuleToolchainTests(unittest.TestCase):

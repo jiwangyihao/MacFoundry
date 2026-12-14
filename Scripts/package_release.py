@@ -35,8 +35,8 @@ INCLUDE_DIRS = (
     "SDK",
     "Modules",
     "Sources",
+    "Apps",
     "docs",
-    "Packaging",
 )
 
 INCLUDE_FILES = (
@@ -52,6 +52,7 @@ OPTIONAL_BUILD_ARTIFACTS = (
     "build/dock-space-observer/space-observer",
     "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib",
     "build/dock-zero-slot/mc-controls",
+    "build/window-enhancer/libew_window_enhancer.dylib",
     "build/frida-verification/DockHealthProbe",
 )
 

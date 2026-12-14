@@ -9,6 +9,7 @@ Strict fail-closed contract shared by ewctl, ModuleRegistry, and ExtensionWorkbe
 """
 from copy import deepcopy
 import json
+import math
 from pathlib import Path
 import re
 
@@ -39,8 +40,8 @@ ALLOWED_CONFLICT_POLICIES = (
     "exclusive_per_target",
     "exclusive_capability",
 )
-ALLOWED_CONFIG_TYPES = ("integer", "boolean", "string", "array")
-ALLOWED_ITEM_TYPES = ("integer", "boolean", "string")
+ALLOWED_CONFIG_TYPES = ("integer", "number", "boolean", "string", "array")
+ALLOWED_ITEM_TYPES = ("integer", "number", "boolean", "string")
 
 _SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 _OS_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){1,2}$")
@@ -92,7 +93,11 @@ def capabilities_bitmask(capabilities):
     return mask
 
 
-def _extract_bound(prop_schema, primary, alias, prop_name):
+def _is_finite_number(val):
+    return (type(val) is int or type(val) is float) and math.isfinite(val)
+
+
+def _extract_bound(prop_schema, primary, alias, prop_name, allow_float=False):
     has_p = primary in prop_schema
     has_a = alias in prop_schema
     if has_p and has_a and prop_schema[primary] != prop_schema[alias]:
@@ -100,10 +105,16 @@ def _extract_bound(prop_schema, primary, alias, prop_name):
             f"configSchema property {prop_name!r} specifies conflicting {primary} and {alias}"
         )
     val = prop_schema[primary] if has_p else (prop_schema[alias] if has_a else None)
-    if val is not None and type(val) is not int:
-        raise ManifestValidationError(
-            f"configSchema property {prop_name!r} bound {primary}/{alias} must be an integer, got {val!r}"
-        )
+    if val is not None:
+        if allow_float:
+            if not _is_finite_number(val):
+                raise ManifestValidationError(
+                    f"configSchema property {prop_name!r} bound {primary}/{alias} must be a finite number, got {val!r}"
+                )
+        elif type(val) is not int:
+            raise ManifestValidationError(
+                f"configSchema property {prop_name!r} bound {primary}/{alias} must be an integer, got {val!r}"
+            )
     return val
 
 
@@ -113,6 +124,17 @@ def _validate_value_against_prop(key, value, prop_schema):
         if type(value) is not int:
             raise ManifestValidationError(
                 f"Config key {key!r} must be an integer (booleans/floats rejected), got {type(value).__name__}"
+            )
+        lo = prop_schema.get("minimum")
+        hi = prop_schema.get("maximum")
+        if lo is not None and value < lo:
+            raise ManifestValidationError(f"Config key {key!r}={value} is below minimum {lo}")
+        if hi is not None and value > hi:
+            raise ManifestValidationError(f"Config key {key!r}={value} exceeds maximum {hi}")
+    elif ptype == "number":
+        if not _is_finite_number(value):
+            raise ManifestValidationError(
+                f"Config key {key!r} must be a finite number (booleans rejected), got {type(value).__name__}"
             )
         lo = prop_schema.get("minimum")
         hi = prop_schema.get("maximum")
@@ -148,6 +170,8 @@ def _validate_value_against_prop(key, value, prop_schema):
             for idx, item in enumerate(value):
                 if itype == "integer" and type(item) is not int:
                     raise ManifestValidationError(f"Config key {key!r}[{idx}] must be integer")
+                if itype == "number" and not _is_finite_number(item):
+                    raise ManifestValidationError(f"Config key {key!r}[{idx}] must be finite number")
                 if itype == "boolean" and type(item) is not bool:
                     raise ManifestValidationError(f"Config key {key!r}[{idx}] must be boolean")
                 if itype == "string" and not isinstance(item, str):
@@ -203,9 +227,10 @@ def validate_config_schema(raw_schema):
                 raise ManifestValidationError(f"configSchema property {key!r}.description must be a string")
             norm["description"] = spec["description"]
 
-        if ptype == "integer":
-            lo = _extract_bound(spec, "minimum", "min", key)
-            hi = _extract_bound(spec, "maximum", "max", key)
+        if ptype in ("integer", "number"):
+            allow_f = ptype == "number"
+            lo = _extract_bound(spec, "minimum", "min", key, allow_float=allow_f)
+            hi = _extract_bound(spec, "maximum", "max", key, allow_float=allow_f)
             if lo is not None and hi is not None and lo > hi:
                 raise ManifestValidationError(f"configSchema property {key!r} has min {lo} > max {hi}")
             if lo is not None:
