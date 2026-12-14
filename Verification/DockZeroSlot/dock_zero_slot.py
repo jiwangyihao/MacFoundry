@@ -787,6 +787,7 @@ def main():
     parser.add_argument("--owner-opt-in", action="store_true", help="Owner explicitly enables this DockZeroSlot run")
     parser.add_argument("--approve-probe-sha256", help="Approve exact DockZeroSlotProbe.js SHA-256")
     parser.add_argument("--approve-dylib-sha256", help="Approve exact libew_dock_zero_slot_arm64e.dylib SHA-256")
+    parser.add_argument("--probe-path", type=Path, default=PROBE)
     parser.add_argument("--dylib-path", type=Path, default=DEFAULT_DYLIB)
     parser.add_argument("--target-bundle-id", default=DEFAULT_FIXTURE_BUNDLE,
                         help="Scoped single-bundle target (legacy; used in verify-5-states or scoped mode)")
@@ -855,7 +856,8 @@ def main():
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     directory = Path(tempfile.mkdtemp(prefix=f"dock-zero-slot-{stamp}-", dir=output_dir))
 
-    source = PROBE.read_bytes()
+    probe_path = args.probe_path.resolve()
+    source = probe_path.read_bytes()
     probe_digest = hashlib.sha256(source).hexdigest()
     dylib_path = args.dylib_path.resolve()
     dylib_exists = dylib_path.is_file()
@@ -866,6 +868,7 @@ def main():
         "kind": "owner-approved-dock-zero-slot-verification",
         "mode": args.mode,
         "completed": False,
+        "probePath": str(probe_path),
         "probeSHA256": probe_digest,
         "dylibPath": str(dylib_path),
         "dylibSHA256": dylib_digest,

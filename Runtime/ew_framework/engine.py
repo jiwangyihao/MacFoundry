@@ -494,8 +494,11 @@ class FrameworkEngine:
                 require(sha256_file(spec.module_path) == primary_decision.actual_sha256, "DockZeroSlot probe SHA-256 drifted before execution")
                 require(sha256_file(spec.dylib_path) == dylib_decision.actual_sha256, "DockZeroSlot dylib SHA-256 drifted before execution")
                 if self._zero_slot_fn is None:
-                    canonical_probe = (self.repo_root / "Verification" / "DockZeroSlot" / "DockZeroSlotProbe.js").resolve()
-                    require(Path(spec.module_path).resolve() == canonical_probe, f"dock_zero_slot probe path must match canonical {canonical_probe}")
+                    canonical_probes = {
+                        (self.repo_root / "Verification" / "DockZeroSlot" / "DockZeroSlotProbe.js").resolve(),
+                        (self.repo_root / "Modules" / "DockZeroSlot" / "DockZeroSlotProbe.js").resolve(),
+                    }
+                    require(Path(spec.module_path).resolve() in canonical_probes, f"dock_zero_slot probe path must match a canonical probe: {sorted(str(p) for p in canonical_probes)}")
                 evidence["stage"] = "dock-zero-slot-delegated"
                 counters["workerSpawnAttempts"] += 1
                 dzs_rc, dzs_ev = self._execute_zero_slot(spec, primary_decision.actual_sha256, dylib_decision.actual_sha256, timeout, directory)
@@ -653,6 +656,7 @@ class FrameworkEngine:
             "--owner-opt-in",
             "--approve-probe-sha256", probe_sha,
             "--approve-dylib-sha256", dylib_sha,
+            "--probe-path", str(Path(spec.module_path).resolve()),
             "--dylib-path", str(Path(spec.dylib_path).resolve()),
             "--mode", str(dzs_mode),
             "--target-bundle-id", str(target_app),
