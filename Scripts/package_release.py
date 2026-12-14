@@ -35,6 +35,8 @@ INCLUDE_DIRS = (
     "SDK",
     "Modules",
     "Sources",
+    "Verification",
+    "Native",
     "Apps",
     "docs",
 )
@@ -54,6 +56,7 @@ OPTIONAL_BUILD_ARTIFACTS = (
     "build/dock-zero-slot/mc-controls",
     "build/window-enhancer/libew_window_enhancer.dylib",
     "build/frida-verification/DockHealthProbe",
+    "build/frida-verification/TaskPortProbe",
 )
 
 SKIP_DIR_NAMES = frozenset({"__pycache__", ".git", "build", ".build", ".venv", "node_modules", ".DS_Store"})
@@ -285,7 +288,7 @@ class Macfoundry < Formula
   depends_on "python@3.12"
 
   def install
-    libexec.install %w[Scripts Runtime SDK Modules Sources docs LICENSE README.md README.zh-CN.md Makefile]
+    libexec.install %w[Scripts Runtime SDK Modules Sources Verification Native Apps docs LICENSE README.md README.zh-CN.md Makefile]
     libexec.install "build" if Dir.exist?("build")
     (bin/"macfoundry").write_env_script libexec/"Scripts/macfoundry",
       MF_VENV_PYTHON: Formula["python@3.12"].opt_bin/"python3.12"
