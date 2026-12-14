@@ -1,0 +1,297 @@
+"""Verification tests for native macOS Menu Bar + SwiftUI app (Apps/MacFoundryApp/ -> MacFoundry.app).
+
+Cross-platform tests validate source hygiene, Info.plist schema, Makefile contract,
+and isolated Scripts/macfoundry / Scripts/ewctl CLI JSON compatibility. On macOS,
+builds MacFoundry.app, verifies strict ad-hoc codesign, verifies CLI discovery priority
+(Scripts/macfoundry & MF_* before Scripts/ewctl & EW_*), and exercises the compiled
+Swift Codable parser self-test against Milestone 6 and legacy payloads.
+"""
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+APP_DIR = REPO_ROOT / "Apps" / "MacFoundryApp"
+LEGACY_APP_DIR = REPO_ROOT / "Apps" / "ExtensionWorkbenchApp"
+
+
+def _resolve_cli():
+    for name in ("macfoundry", "ewctl"):
+        cand = REPO_ROOT / "Scripts" / name
+        if cand.is_file():
+            return cand
+    return REPO_ROOT / "Scripts" / "ewctl"
+
+
+EXPECTED_APP_FILES = (
+    "Makefile",
+    "Resources/Info.plist",
+    "Sources/Models.swift",
+    "Sources/EwctlBridge.swift",
+    "Sources/WorkbenchStore.swift",
+    "Sources/EnvironmentView.swift",
+    "Sources/ModulesView.swift",
+    "Sources/ActivityLogsView.swift",
+    "Sources/MainWorkbenchView.swift",
+    "Sources/AppDelegate.swift",
+    "Sources/main.swift",
+)
+
+FORBIDDEN_APP_SOURCE_PATTERNS = (
+    ("no_sudo_invocation", re.compile(r"\bsudo\b", re.I)),
+    ("no_killall_dock", re.compile(r"killall\s+Dock", re.I)),
+    ("no_task_for_pid", re.compile(r"\btask_for_pid\b")),
+    ("no_activate_ignoring_other_apps", re.compile(r"activateIgnoringOtherApps")),
+    ("no_direct_frida_attach", re.compile(r"frida\.attach")),
+)
+
+
+class MenubarAppContractTests(unittest.TestCase):
+    def test_required_app_files_present_and_legacy_dir_removed(self):
+        self.assertFalse(LEGACY_APP_DIR.exists(), f"Legacy app directory should be removed: {LEGACY_APP_DIR}")
+        for rel in EXPECTED_APP_FILES:
+            path = APP_DIR / rel
+            self.assertTrue(path.is_file(), f"Missing app source file: {path}")
+            self.assertGreater(path.stat().st_size, 100, f"Unexpectedly small file: {path}")
+
+    def test_info_plist_valid_and_matches_macfoundry_contract(self):
+        plist_path = APP_DIR / "Resources" / "Info.plist"
+        with plist_path.open("rb") as handle:
+            info = plistlib.load(handle)
+        self.assertEqual(info.get("CFBundleIdentifier"), "com.macfoundry.Manager")
+        self.assertEqual(info.get("CFBundleExecutable"), "MacFoundry")
+        self.assertEqual(info.get("CFBundleName"), "MacFoundry")
+        self.assertEqual(info.get("CFBundleDisplayName"), "MacFoundry")
+        self.assertEqual(info.get("CFBundlePackageType"), "APPL")
+        self.assertTrue(info.get("NSHighResolutionCapable"))
+        self.assertTrue(info.get("LSUIElement"))
+        min_ver = str(info.get("LSMinimumSystemVersion", "0"))
+        major = int(min_ver.split(".")[0])
+        self.assertGreaterEqual(major, 14)
+
+    def test_app_source_hygiene_and_safety_boundaries(self):
+        violations = []
+        for rel in EXPECTED_APP_FILES:
+            lines = (APP_DIR / rel).read_text(encoding="utf-8").splitlines()
+            code_only = "\n".join(ln for ln in lines if not ln.lstrip().startswith(("//", "#")))
+            for rule_name, rx in FORBIDDEN_APP_SOURCE_PATTERNS:
+                if rx.search(code_only):
+                    violations.append(f"{rel}: matched forbidden pattern {rule_name}")
+        self.assertEqual(violations, [], "Safety/hygiene violations: " + ", ".join(violations))
+
+    def test_isolated_cli_json_bridge_contract(self):
+        cli = _resolve_cli()
+        self.assertTrue(cli.is_file(), f"Missing CLI script at {cli}")
+        with tempfile.TemporaryDirectory(prefix="mf-app-cli-test-") as tmp:
+            td = Path(tmp)
+            store_path = td / "admission.json"
+            policy_path = td / "zero_slot_policy.json"
+            log_dir = td / "logs"
+            la_dir = td / "LaunchAgents"
+            common = [
+                "--json",
+                "--repo-root", str(REPO_ROOT),
+                "--store", str(store_path),
+                "--policy-file", str(policy_path),
+                "--state-dir", str(td),
+                "--log-dir", str(log_dir),
+                "--launch-agents-dir", str(la_dir),
+            ]
+            env = os.environ.copy()
+            env["EW_STATE_PATH"] = str(store_path)
+            env["EW_POLICY_PATH"] = str(policy_path)
+
+            proc_pol = subprocess.run([str(cli), "policy", "show"] + common, capture_output=True, text=True, env=env, timeout=15)
+            self.assertEqual(proc_pol.returncode, 0, proc_pol.stderr)
+            pol = json.loads(proc_pol.stdout)
+            self.assertEqual(pol["command"], "policy")
+            self.assertIn("hide_debounce_ms", pol)
+            self.assertIn("exclude_bundles", pol)
+            self.assertIn("protect_defaults", pol)
+
+            proc_doc = subprocess.run([str(cli), "doctor"] + common, capture_output=True, text=True, env=env, timeout=20)
+            self.assertIn(proc_doc.returncode, (0, 1), proc_doc.stderr)
+            doc = json.loads(proc_doc.stdout)
+            self.assertEqual(doc["command"], "doctor")
+            self.assertIsInstance(doc["checks"], list)
+            self.assertGreaterEqual(len(doc["checks"]), 8)
+            check_names = {c["name"] for c in doc["checks"]}
+            for required in ("sip_debugging", "authenticated_root", "boot_args", "clang", "frida_venv", "core_binaries", "dock_identity"):
+                self.assertIn(required, check_names)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS-only SwiftUI app build, codesign, and Swift parser tests")
+    def test_macos_build_codesign_resolve_and_parser_boundaries(self):
+        with tempfile.TemporaryDirectory(prefix="mf-app-build-") as tmp:
+            build_dir = Path(tmp) / "manager-app"
+            make_proc = subprocess.run(
+                ["make", "-f", str(APP_DIR / "Makefile"), f"BUILD_DIR={build_dir}", "verify-sign"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(make_proc.returncode, 0, f"Build/codesign failed:\n{make_proc.stdout}\n{make_proc.stderr}")
+            exe = build_dir / "MacFoundry.app" / "Contents" / "MacOS" / "MacFoundry"
+            self.assertTrue(exe.is_file(), "Built MacFoundry executable missing")
+
+            # 0. Verify CLI resolution priority: Scripts/macfoundry preferred over Scripts/ewctl.
+            fake_repo = Path(tmp) / "fake-repo"
+            scripts = fake_repo / "Scripts"
+            scripts.mkdir(parents=True)
+            ew_stub = scripts / "ewctl"
+            mf_stub = scripts / "macfoundry"
+            ew_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            ew_stub.chmod(ew_stub.stat().st_mode | stat.S_IXUSR)
+
+            env_ew = {k: v for k, v in os.environ.items() if not k.startswith(("MF_", "EW_"))}
+            env_ew["EW_REPO_ROOT"] = str(fake_repo)
+            r_ew = subprocess.run([str(exe), "--selftest-resolve"], capture_output=True, text=True, env=env_ew, timeout=15)
+            self.assertEqual(r_ew.returncode, 0, r_ew.stderr)
+            self.assertEqual(json.loads(r_ew.stdout)["cliName"], "ewctl")
+
+            mf_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            mf_stub.chmod(mf_stub.stat().st_mode | stat.S_IXUSR)
+            env_mf = {k: v for k, v in os.environ.items() if not k.startswith(("MF_", "EW_"))}
+            env_mf["MF_REPO_ROOT"] = str(fake_repo)
+            r_mf = subprocess.run([str(exe), "--selftest-resolve"], capture_output=True, text=True, env=env_mf, timeout=15)
+            self.assertEqual(r_mf.returncode, 0, r_mf.stderr)
+            self.assertEqual(json.loads(r_mf.stdout)["cliName"], "macfoundry")
+
+            # 1. Full Milestone 6 payload with object and string targets, active daemon, and rollback report.
+            m6_payload = {
+                "doctor": {
+                    "schemaVersion": 1,
+                    "command": "doctor",
+                    "checkedAtUTC": "2026-12-14T00:00:00Z",
+                    "environmentReady": True,
+                    "ready": True,
+                    "exitCode": 0,
+                    "checks": [
+                        {"name": "sip_debugging", "ok": True, "summary": "disabled"},
+                        {"name": "authenticated_root", "ok": True, "summary": "enabled"},
+                    ],
+                },
+                "status": {
+                    "schemaVersion": 1,
+                    "label": "com.extensionworkbench.dock-watch",
+                    "plistExists": True,
+                    "launchctl": {"loaded": True, "pid": 4242, "state": "running"},
+                    "daemon": {
+                        "loaded": True,
+                        "watchedDockPid": 719,
+                        "hiddenBundles": ["com.example.Windowless"],
+                        "hideDebounceMs": 250,
+                        "restartReadmissionCount": 1,
+                        "observerRestartCount": 2,
+                        "daemonRssKb": 14336,
+                    },
+                    "admission": {"corrupt": False, "env_opt_in": True, "approvalCount": 2},
+                    "policy": {"corrupt": False, "mode": "all_non_pinned", "protect_defaults": True, "hide_debounce_ms": 250},
+                },
+                "policy": {
+                    "corrupt": False,
+                    "mode": "all_non_pinned",
+                    "protect_defaults": True,
+                    "hide_debounce_ms": 300,
+                    "exclude_bundles": ["com.example.Keep"],
+                    "include_bundles": [],
+                    "effective_exclude_bundles": ["com.apple.finder", "com.example.Keep"],
+                    "default_protected_bundles": ["com.apple.finder"],
+                },
+                "listModules": {
+                    "modules": [
+                        {
+                            "id": "dock-zero-slot",
+                            "name": "Dock Zero-Slot",
+                            "version": "0.2.0",
+                            "targets": [{"bundleId": "com.apple.dock", "minOsVersion": "14.0"}],
+                            "capabilities": ["observe", "hook_layout", "config_ipc"],
+                            "dylibSha256": "a" * 64,
+                            "approved": True,
+                            "enabled": True,
+                            "config": {"hideDebounceMs": 250},
+                            "runtimeState": "active",
+                        },
+                        {
+                            "id": "sample-window-module",
+                            "name": "Sample Window Module",
+                            "version": "0.1.0",
+                            "targets": ["com.example.Target"],
+                            "capabilities": ["hook_window"],
+                            "dylibSha256": "b" * 64,
+                            "approved": False,
+                            "enabled": False,
+                            "config": {},
+                            "runtimeState": "disabled",
+                        },
+                    ]
+                },
+                "rollback": {
+                    "rolledBack": True,
+                    "envOptInAfter": False,
+                    "daemonExited": True,
+                    "plistRemoved": True,
+                    "dockPid": 719,
+                    "steps": [
+                        {"step": "env_disable", "ok": True},
+                        {"step": "stop_daemon", "ok": True},
+                        {"step": "dock_health_check", "ok": True, "dockPid": 719},
+                    ],
+                },
+            }
+            m6_file = Path(tmp) / "m6.json"
+            m6_file.write_text(json.dumps(m6_payload), encoding="utf-8")
+            p1 = subprocess.run([str(exe), "--selftest-parse", str(m6_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            r1 = json.loads(p1.stdout)
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["badgeState"], "Active")
+            self.assertEqual(r1["safeModeBadgeState"], "Safe Mode")
+            self.assertEqual(r1["moduleCount"], 2)
+            self.assertEqual(r1["policyHideDebounceMs"], 300)
+            self.assertTrue(r1["rollbackVerified"])
+            self.assertEqual(r1["rollbackStepCount"], 3)
+
+            # 2. Legacy pre-M6 payload.
+            legacy_payload = {
+                "doctor": {
+                    "environmentReady": False,
+                    "ready": False,
+                    "checks": [{"name": "sip_debugging", "ok": False, "summary": "enabled"}],
+                },
+                "status": {
+                    "launchctl": {"loaded": False, "state": "unloaded"},
+                    "daemon": {"loaded": False, "hiddenBundles": [], "restartReadmissionCount": 0, "observerRestartCount": 0},
+                    "admission": {"corrupt": False, "env_opt_in": False, "approvalCount": 0},
+                    "policy": {"corrupt": False, "mode": "all_non_pinned", "protect_defaults": True, "hide_debounce_ms": 250},
+                },
+                "policy": None,
+                "listModules": None,
+                "rollback": None,
+            }
+            leg_file = Path(tmp) / "legacy.json"
+            leg_file.write_text(json.dumps(legacy_payload), encoding="utf-8")
+            p2 = subprocess.run([str(exe), "--selftest-parse", str(leg_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            r2 = json.loads(p2.stdout)
+            self.assertTrue(r2["ok"])
+            self.assertEqual(r2["badgeState"], "Env Warning")
+            self.assertEqual(r2["moduleCount"], 0)
+            self.assertEqual(r2["synthesizedLegacyModuleCount"], 2)
+
+            # 3. Malformed JSON must fail closed cleanly.
+            bad_file = Path(tmp) / "bad.json"
+            bad_file.write_text("{not valid json", encoding="utf-8")
+            p3 = subprocess.run([str(exe), "--selftest-parse", str(bad_file)], capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(p3.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

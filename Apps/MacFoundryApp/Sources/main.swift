@@ -1,0 +1,159 @@
+import AppKit
+import Foundation
+
+private func printUsage() {
+    let text = """
+    Usage: MacFoundry [options]
+      --background                  Start menu bar agent without opening main window
+      --smoke-snapshot <png_path>   Non-activating launch, refresh via CLI, render own window PNG, and exit
+      --smoke-report <json_path>    Optional JSON smoke report output path
+      --smoke-tab <tab>             Tab to render in smoke mode: environment | modules | activity
+      --smoke-hold-seconds <sec>    Keep live non-activating window open N seconds for external AX checks
+      --selftest-parse <json_path>  Offline Codable/bridge parser self-test against a JSON fixture (no GUI)
+      --selftest-resolve            Print resolved CLI and repo paths for current MF_*/EW_* environment (no GUI)
+      --help, -h                    Show this help text
+    """
+    print(text)
+}
+
+private func runResolveSelfTest() -> Int32 {
+    let bridge = EwctlBridge()
+    let outObj: [String: Any] = [
+        "ok": bridge.cliPath != nil,
+        "cliPath": bridge.cliPath?.path ?? "",
+        "cliName": bridge.cliPath?.lastPathComponent ?? "",
+        "repoRoot": bridge.repoRoot?.path ?? "",
+        "isolated": bridge.isIsolatedStateMode,
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: outObj, options: [.sortedKeys]) {
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(Data([0x0a]))
+    }
+    return bridge.cliPath != nil ? 0 : 1
+}
+
+private func runParserSelfTest(path: String) -> Int32 {
+    let url = URL(fileURLWithPath: path)
+    do {
+        let data = try Data(contentsOf: url)
+        let input = try JSONDecoder().decode(ParserSelfTestInput.self, from: data)
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        var doctor: DoctorReport? = nil
+        if let v = input.doctor, v != .null {
+            doctor = try decoder.decode(DoctorReport.self, from: try encoder.encode(v))
+        }
+        var status: ServiceStatusReport? = nil
+        if let v = input.status, v != .null {
+            status = try decoder.decode(ServiceStatusReport.self, from: try encoder.encode(v))
+        }
+        var policy: PolicyReport? = nil
+        if let v = input.policy, v != .null {
+            policy = try decoder.decode(PolicyReport.self, from: try encoder.encode(v))
+        }
+        var moduleList: ModuleListReport? = nil
+        if let v = input.listModules, v != .null {
+            moduleList = try decoder.decode(ModuleListReport.self, from: try encoder.encode(v))
+        }
+        var rollback: RollbackReport? = nil
+        if let v = input.rollback, v != .null {
+            rollback = try decoder.decode(RollbackReport.self, from: try encoder.encode(v))
+        }
+
+        let synthesized = EwctlBridge.synthesizeLegacyModules(doctor: doctor, status: status, policy: policy)
+        let badgeNormal = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: false)
+        let badgeSafe = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: true)
+
+        let summary: [String: Any] = [
+            "ok": true,
+            "badgeState": badgeNormal.rawValue,
+            "safeModeBadgeState": badgeSafe.rawValue,
+            "doctorCheckCount": doctor?.checks.count ?? 0,
+            "doctorEnvironmentReady": doctor?.environmentReady ?? false,
+            "statusLoaded": status != nil,
+            "policyHideDebounceMs": policy?.hideDebounceMs ?? -1,
+            "moduleCount": moduleList?.modules.count ?? 0,
+            "synthesizedLegacyModuleCount": synthesized.count,
+            "rollbackVerified": rollback?.rolledBack ?? false,
+            "rollbackStepCount": rollback?.steps.count ?? 0,
+        ]
+        let out = try JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys])
+        FileHandle.standardOutput.write(out)
+        FileHandle.standardOutput.write(Data([0x0a]))
+        return 0
+    } catch {
+        let errObj: [String: Any] = ["ok": false, "error": error.localizedDescription]
+        if let out = try? JSONSerialization.data(withJSONObject: errObj, options: [.sortedKeys]) {
+            FileHandle.standardError.write(out)
+            FileHandle.standardError.write(Data([0x0a]))
+        }
+        return 1
+    }
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+var smokeOptions = SmokeOptions()
+var selfTestPath: String? = nil
+var selfTestResolve = false
+var i = 0
+while i < args.count {
+    let arg = args[i]
+    switch arg {
+    case "--help", "-h":
+        printUsage()
+        exit(0)
+    case "--background":
+        smokeOptions.backgroundOnly = true
+    case "--smoke-snapshot":
+        guard i + 1 < args.count else { fputs("Missing value for --smoke-snapshot\n", stderr); exit(2) }
+        i += 1
+        smokeOptions.smokeSnapshotPath = args[i]
+    case "--smoke-report":
+        guard i + 1 < args.count else { fputs("Missing value for --smoke-report\n", stderr); exit(2) }
+        i += 1
+        smokeOptions.smokeReportPath = args[i]
+    case "--smoke-tab":
+        guard i + 1 < args.count else { fputs("Missing value for --smoke-tab\n", stderr); exit(2) }
+        i += 1
+        switch args[i].lowercased() {
+        case "environment", "env": smokeOptions.smokeTab = .environment
+        case "modules", "mod": smokeOptions.smokeTab = .modules
+        case "activity", "logs": smokeOptions.smokeTab = .activity
+        default: fputs("Unknown --smoke-tab value\n", stderr); exit(2)
+        }
+    case "--smoke-hold-seconds":
+        guard i + 1 < args.count, let v = Double(args[i + 1]), v >= 0 else {
+            fputs("Invalid --smoke-hold-seconds value\n", stderr)
+            exit(2)
+        }
+        i += 1
+        smokeOptions.smokeHoldSeconds = v
+    case "--selftest-parse":
+        guard i + 1 < args.count else { fputs("Missing value for --selftest-parse\n", stderr); exit(2) }
+        i += 1
+        selfTestPath = args[i]
+    case "--selftest-resolve":
+        selfTestResolve = true
+    default:
+        break
+    }
+    i += 1
+}
+
+if selfTestResolve {
+    exit(runResolveSelfTest())
+}
+
+if let path = selfTestPath {
+    exit(runParserSelfTest(path: path))
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = WorkbenchAppDelegate(smokeOptions: smokeOptions)
+    app.delegate = delegate
+    withExtendedLifetime(delegate) {
+        app.run()
+    }
+}

@@ -1,0 +1,267 @@
+import SwiftUI
+
+struct MainWorkbenchView: View {
+    @ObservedObject var store: WorkbenchStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topBar
+            Divider()
+            if let banner = store.banner {
+                bannerStrip(banner)
+                Divider()
+            }
+            tabNavigationBar
+            Divider()
+            Group {
+                switch store.selectedTab {
+                case .environment:
+                    EnvironmentView(store: store)
+                case .modules:
+                    ModulesView(store: store)
+                case .activity:
+                    ActivityLogsView(store: store)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            footerBar
+        }
+        .frame(minWidth: 820, minHeight: 560)
+        .accessibilityIdentifier("ew.mainWindow")
+        .confirmationDialog(
+            "MacFoundry Safe Mode & Emergency Rollback / 一键安全模式与应急回滚",
+            isPresented: $store.showRollbackConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Run MacFoundry Emergency Rollback", role: .destructive) {
+                Task { await store.executeEmergencyRollback() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This disables Gate 1 (env_opt_in=false), unloads the LaunchAgent daemon, removes the LaunchAgent plist, restores all hidden Dock slots, and verifies native Apple Dock AX responsiveness.")
+        }
+        .sheet(isPresented: $store.showRollbackResult) {
+            if let report = store.lastRollbackReport {
+                RollbackAuditSheet(report: report)
+            }
+        }
+        .sheet(item: $store.pendingApprovalModule) { mod in
+            ModuleApprovalSheet(store: store, module: mod)
+        }
+        .sheet(item: $store.pendingConfigModule) { mod in
+            ModuleConfigSheet(store: store, module: mod)
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(badgeColor.opacity(0.16))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: store.badgeState.symbolName)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(badgeColor)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("MacFoundry")
+                        .font(.title3.weight(.semibold))
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(badgeColor)
+                            .frame(width: 8, height: 8)
+                        Text("\(store.badgeState.shortLabel) · \(store.badgeState.zhLabel) · Modern MacForge Successor")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Spacer()
+
+            let isActive = (store.badgeState == .active)
+            Button {
+                Task { await store.toggleService(enable: !isActive) }
+            } label: {
+                Label(isActive ? "Disable" : "Enable", systemImage: isActive ? "pause.circle" : "play.circle")
+            }
+            .buttonStyle(.bordered)
+            .disabled(store.isPerformingAction || store.isRefreshing)
+            .accessibilityIdentifier("ew.topbar.quickToggle")
+
+            Button {
+                Task { await store.refreshAll() }
+            } label: {
+                if store.isRefreshing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(store.isRefreshing)
+            .accessibilityIdentifier("ew.topbar.refresh")
+
+            Button {
+                store.showRollbackConfirm = true
+            } label: {
+                Label("Safe Mode & Rollback", systemImage: "shield.lefthalf.filled")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .disabled(store.isPerformingAction)
+            .accessibilityIdentifier("ew.topbar.rollback")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var tabNavigationBar: some View {
+        HStack(spacing: 8) {
+            ForEach(WorkbenchTab.allCases) { tab in
+                let selected = (store.selectedTab == tab)
+                Button {
+                    store.selectedTab = tab
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.symbolName)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(tab.rawValue)
+                                .font(.callout.weight(selected ? .semibold : .regular))
+                            Text(tab.subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Color.accentColor.opacity(0.16) : Color.clear))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Color.accentColor.opacity(0.5) : Color.clear, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("ew.nav.\(tab.rawValue)")
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+    }
+
+    private func bannerStrip(_ banner: BannerNotice) -> some View {
+        let color: Color = {
+            switch banner.severity {
+            case .success: return .green
+            case .warning: return .orange
+            case .error: return .red
+            case .info: return .blue
+            }
+        }()
+        return HStack(spacing: 10) {
+            Image(systemName: banner.severity == .error ? "xmark.octagon.fill" : (banner.severity == .warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"))
+                .foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(banner.title).font(.caption.weight(.semibold))
+                Text(banner.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer()
+            Button {
+                store.banner = nil
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(color.opacity(0.1))
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            Text(store.bridge.cliPath != nil ? "CLI: \(store.bridge.cliPath!.lastPathComponent)" : "CLI: not found")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+            if store.bridge.isIsolatedStateMode {
+                Text("Isolated State Mode")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.blue.opacity(0.14)))
+                    .foregroundStyle(.blue)
+            }
+            Spacer()
+            if let ts = store.lastUpdated {
+                Text("Updated \(ts.formatted(date: .omitted, time: .standard))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var badgeColor: Color {
+        switch store.badgeState {
+        case .active: return .green
+        case .disabled: return .secondary
+        case .safeMode: return .orange
+        case .envWarning: return .yellow
+        }
+    }
+}
+
+struct RollbackAuditSheet: View {
+    let report: RollbackReport
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: report.rolledBack ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(report.rolledBack ? Color.green : Color.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(report.rolledBack ? "Emergency Rollback Verified / 应急回滚已验证" : "Rollback Audit Warnings / 回滚存在警告")
+                        .font(.headline)
+                    Text("Gate 1 env_opt_in=\(report.envOptInAfter == false ? "false" : "unknown") · daemonExited=\(report.daemonExited == true ? "true" : "false") · plistRemoved=\(report.plistRemoved == true ? "true" : "false")")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(report.steps) { step in
+                    HStack {
+                        Image(systemName: step.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .foregroundStyle(step.ok ? Color.green : Color.red)
+                        Text(step.step)
+                            .font(.system(.caption, design: .monospaced, weight: .semibold))
+                        Spacer()
+                        if let pid = step.dockPid {
+                            Text("Dock PID \(pid)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        }
+                        if let err = step.error, !err.isEmpty {
+                            Text(err).font(.caption2).foregroundStyle(.red)
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 480)
+    }
+}

@@ -1,0 +1,528 @@
+import Foundation
+
+// MARK: - Generic JSON Value
+
+enum JSONValue: Codable, Equatable, Hashable, Sendable {
+    case string(String)
+    case int(Int)
+    case double(Double)
+    case bool(Bool)
+    case array([JSONValue])
+    case object([String: JSONValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let i = try? container.decode(Int.self) {
+            self = .int(i)
+        } else if let d = try? container.decode(Double.self) {
+            self = .double(d)
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
+        } else if let arr = try? container.decode([JSONValue].self) {
+            self = .array(arr)
+        } else if let obj = try? container.decode([String: JSONValue].self) {
+            self = .object(obj)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let v): try container.encode(v)
+        case .int(let v): try container.encode(v)
+        case .double(let v): try container.encode(v)
+        case .bool(let v): try container.encode(v)
+        case .array(let v): try container.encode(v)
+        case .object(let v): try container.encode(v)
+        case .null: try container.encodeNil()
+        }
+    }
+
+    var stringValue: String? {
+        if case .string(let s) = self { return s }
+        return nil
+    }
+
+    var intValue: Int? {
+        if case .int(let i) = self { return i }
+        if case .double(let d) = self { return Int(d) }
+        return nil
+    }
+
+    var doubleValue: Double? {
+        if case .double(let d) = self { return d }
+        if case .int(let i) = self { return Double(i) }
+        return nil
+    }
+
+    var boolValue: Bool? {
+        if case .bool(let b) = self { return b }
+        return nil
+    }
+
+    var objectValue: [String: JSONValue]? {
+        if case .object(let o) = self { return o }
+        return nil
+    }
+
+    var arrayValue: [JSONValue]? {
+        if case .array(let a) = self { return a }
+        return nil
+    }
+
+    var displayString: String {
+        switch self {
+        case .string(let s): return s
+        case .int(let i): return String(i)
+        case .double(let d): return String(format: "%.2f", d)
+        case .bool(let b): return b ? "true" : "false"
+        case .null: return "null"
+        case .array(let a): return "[\(a.map { $0.displayString }.joined(separator: ", "))]"
+        case .object(let o):
+            let pairs = o.keys.sorted().map { "\($0): \(o[$0]?.displayString ?? "null")" }
+            return "{\(pairs.joined(separator: ", "))}"
+        }
+    }
+}
+
+// MARK: - Navigation & Status Badges
+
+enum WorkbenchTab: String, CaseIterable, Identifiable {
+    case environment = "Environment"
+    case modules = "Modules"
+    case activity = "Activity & Logs"
+
+    var id: String { rawValue }
+
+    var symbolName: String {
+        switch self {
+        case .environment: return "stethoscope"
+        case .modules: return "puzzlepiece.extension"
+        case .activity: return "waveform.path.ecg"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .environment: return "环境诊断引导"
+        case .modules: return "模块审批与配置"
+        case .activity: return "实时状态与日志"
+        }
+    }
+}
+
+enum ManagerBadgeState: String, Codable, Sendable {
+    case active = "Active"
+    case disabled = "Disabled"
+    case safeMode = "Safe Mode"
+    case envWarning = "Env Warning"
+
+    var symbolName: String {
+        switch self {
+        case .active: return "puzzlepiece.extension.fill"
+        case .disabled: return "puzzlepiece.extension"
+        case .safeMode: return "shield.lefthalf.filled"
+        case .envWarning: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .active: return "Active"
+        case .disabled: return "Disabled"
+        case .safeMode: return "Safe Mode"
+        case .envWarning: return "Env Warning"
+        }
+    }
+
+    var zhLabel: String {
+        switch self {
+        case .active: return "运行中"
+        case .disabled: return "已停用"
+        case .safeMode: return "安全模式"
+        case .envWarning: return "环境未就绪"
+        }
+    }
+}
+
+// MARK: - ewctl doctor --json
+
+struct DoctorCheck: Codable, Identifiable, Equatable, Sendable {
+    let name: String
+    let ok: Bool
+    let summary: String
+    let details: [String: JSONValue]?
+    let remediation: String?
+
+    var id: String { name }
+}
+
+struct DoctorRemediation: Codable, Identifiable, Equatable, Sendable {
+    let check: String
+    let fix: String
+
+    var id: String { check }
+}
+
+struct DoctorReport: Codable, Equatable, Sendable {
+    let schemaVersion: Int?
+    let command: String?
+    let checkedAtUTC: String?
+    let repoRoot: String?
+    let environmentReady: Bool
+    let ready: Bool
+    let exitCode: Int?
+    let checks: [DoctorCheck]
+    let missing: [String]?
+    let remediation: [DoctorRemediation]?
+}
+
+// MARK: - ewctl status --json
+
+struct LaunchctlStatus: Codable, Equatable, Sendable {
+    let loaded: Bool
+    let pid: Int?
+    let lastExitCode: JSONValue?
+    let state: String?
+    let rawError: String?
+}
+
+struct DaemonStatus: Codable, Equatable, Sendable {
+    let statusFile: String?
+    let statusPresent: Bool?
+    let watchedDockPid: Int?
+    let loaded: Bool
+    let hiddenBundles: [String]
+    let hideDebounceMs: Int?
+    let restartReadmissionCount: Int
+    let observerRestartCount: Int
+    let daemonRssKb: Int?
+    let daemonCpuPercent: Double?
+    let lastAction: String?
+    let lastError: String?
+    let counters: [String: JSONValue]?
+
+    enum CodingKeys: String, CodingKey {
+        case statusFile, statusPresent, watchedDockPid, loaded, hiddenBundles
+        case hideDebounceMs, restartReadmissionCount, observerRestartCount
+        case daemonRssKb, daemonCpuPercent, lastAction, lastError, counters
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        statusFile = try c.decodeIfPresent(String.self, forKey: .statusFile)
+        statusPresent = try c.decodeIfPresent(Bool.self, forKey: .statusPresent)
+        watchedDockPid = try c.decodeIfPresent(Int.self, forKey: .watchedDockPid)
+        loaded = (try c.decodeIfPresent(Bool.self, forKey: .loaded)) ?? false
+        hiddenBundles = (try c.decodeIfPresent([String].self, forKey: .hiddenBundles)) ?? []
+        hideDebounceMs = try c.decodeIfPresent(Int.self, forKey: .hideDebounceMs)
+        restartReadmissionCount = (try c.decodeIfPresent(Int.self, forKey: .restartReadmissionCount)) ?? 0
+        observerRestartCount = (try c.decodeIfPresent(Int.self, forKey: .observerRestartCount)) ?? 0
+        daemonRssKb = try c.decodeIfPresent(Int.self, forKey: .daemonRssKb)
+        daemonCpuPercent = try c.decodeIfPresent(Double.self, forKey: .daemonCpuPercent)
+        lastAction = try c.decodeIfPresent(String.self, forKey: .lastAction)
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        counters = try c.decodeIfPresent([String: JSONValue].self, forKey: .counters)
+    }
+}
+
+struct AdmissionSummary: Codable, Equatable, Sendable {
+    let storePath: String?
+    let corrupt: Bool
+    let envOptIn: Bool
+    let approvalCount: Int
+    let probeAllowed: Bool?
+    let probeCode: String?
+    let dylibAllowed: Bool?
+    let dylibCode: String?
+
+    enum CodingKeys: String, CodingKey {
+        case storePath
+        case corrupt
+        case envOptIn = "env_opt_in"
+        case approvalCount
+        case probeAllowed
+        case probeCode
+        case dylibAllowed
+        case dylibCode
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        storePath = try c.decodeIfPresent(String.self, forKey: .storePath)
+        corrupt = (try c.decodeIfPresent(Bool.self, forKey: .corrupt)) ?? false
+        envOptIn = (try c.decodeIfPresent(Bool.self, forKey: .envOptIn)) ?? false
+        approvalCount = (try c.decodeIfPresent(Int.self, forKey: .approvalCount)) ?? 0
+        probeAllowed = try c.decodeIfPresent(Bool.self, forKey: .probeAllowed)
+        probeCode = try c.decodeIfPresent(String.self, forKey: .probeCode)
+        dylibAllowed = try c.decodeIfPresent(Bool.self, forKey: .dylibAllowed)
+        dylibCode = try c.decodeIfPresent(String.self, forKey: .dylibCode)
+    }
+}
+
+struct PolicySummary: Codable, Equatable, Sendable {
+    let policyPath: String?
+    let corrupt: Bool
+    let mode: String
+    let protectDefaults: Bool
+    let hideDebounceMs: Int
+    let excludeCount: Int?
+    let includeCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case policyPath
+        case corrupt
+        case mode
+        case protectDefaults = "protect_defaults"
+        case hideDebounceMs = "hide_debounce_ms"
+        case excludeCount
+        case includeCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        policyPath = try c.decodeIfPresent(String.self, forKey: .policyPath)
+        corrupt = (try c.decodeIfPresent(Bool.self, forKey: .corrupt)) ?? false
+        mode = (try c.decodeIfPresent(String.self, forKey: .mode)) ?? "all_non_pinned"
+        protectDefaults = (try c.decodeIfPresent(Bool.self, forKey: .protectDefaults)) ?? true
+        hideDebounceMs = (try c.decodeIfPresent(Int.self, forKey: .hideDebounceMs)) ?? 250
+        excludeCount = try c.decodeIfPresent(Int.self, forKey: .excludeCount)
+        includeCount = try c.decodeIfPresent(Int.self, forKey: .includeCount)
+    }
+}
+
+struct ServiceStatusReport: Codable, Equatable, Sendable {
+    let schemaVersion: Int?
+    let command: String?
+    let checkedAtUTC: String?
+    let label: String?
+    let domain: String?
+    let plistPath: String?
+    let plistExists: Bool?
+    let launchctl: LaunchctlStatus
+    let daemon: DaemonStatus
+    let admission: AdmissionSummary
+    let policy: PolicySummary
+    let exitCode: Int?
+}
+
+// MARK: - ewctl policy --json
+
+struct PolicyReport: Codable, Equatable, Sendable {
+    let policyPath: String?
+    let corrupt: Bool
+    let error: String?
+    let mode: String
+    let protectDefaults: Bool
+    let hideDebounceMs: Int
+    let excludeBundles: [String]
+    let includeBundles: [String]
+    let effectiveExcludeBundles: [String]
+    let defaultProtectedBundles: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case policyPath, corrupt, error, mode
+        case protectDefaults = "protect_defaults"
+        case hideDebounceMs = "hide_debounce_ms"
+        case excludeBundles = "exclude_bundles"
+        case includeBundles = "include_bundles"
+        case effectiveExcludeBundles = "effective_exclude_bundles"
+        case defaultProtectedBundles = "default_protected_bundles"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        policyPath = try c.decodeIfPresent(String.self, forKey: .policyPath)
+        corrupt = (try c.decodeIfPresent(Bool.self, forKey: .corrupt)) ?? false
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        mode = (try c.decodeIfPresent(String.self, forKey: .mode)) ?? "all_non_pinned"
+        protectDefaults = (try c.decodeIfPresent(Bool.self, forKey: .protectDefaults)) ?? true
+        hideDebounceMs = (try c.decodeIfPresent(Int.self, forKey: .hideDebounceMs)) ?? 250
+        excludeBundles = (try c.decodeIfPresent([String].self, forKey: .excludeBundles)) ?? []
+        includeBundles = (try c.decodeIfPresent([String].self, forKey: .includeBundles)) ?? []
+        effectiveExcludeBundles = (try c.decodeIfPresent([String].self, forKey: .effectiveExcludeBundles)) ?? []
+        defaultProtectedBundles = (try c.decodeIfPresent([String].self, forKey: .defaultProtectedBundles)) ?? []
+    }
+}
+
+// MARK: - ewctl rollback --json
+
+struct RollbackStep: Codable, Identifiable, Equatable, Sendable {
+    let step: String
+    let ok: Bool
+    let error: String?
+    let dockPid: Int?
+
+    var id: String { step }
+}
+
+struct RollbackReport: Codable, Equatable, Sendable {
+    let schemaVersion: Int?
+    let command: String?
+    let rolledBackAtUTC: String?
+    let rolledBack: Bool
+    let exitCode: Int?
+    let label: String?
+    let envOptInAfter: Bool?
+    let daemonExited: Bool?
+    let plistRemoved: Bool?
+    let dockPid: Int?
+    let dockRecoveryAttempted: Bool?
+    let fridaCacheLeftovers: [String]?
+    let steps: [RollbackStep]
+}
+
+// MARK: - Milestone 6 ewctl list-modules --json (with backward-compatible target decoding)
+
+struct ModuleTarget: Codable, Equatable, Hashable, Sendable {
+    let bundleId: String
+    let minOsVersion: String?
+
+    enum CodingKeys: String, CodingKey {
+        case bundleId, minOsVersion
+    }
+
+    init(bundleId: String, minOsVersion: String? = nil) {
+        self.bundleId = bundleId
+        self.minOsVersion = minOsVersion
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let s = try? single.decode(String.self) {
+            self.bundleId = s
+            self.minOsVersion = nil
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.bundleId = try c.decode(String.self, forKey: .bundleId)
+        self.minOsVersion = try c.decodeIfPresent(String.self, forKey: .minOsVersion)
+    }
+}
+
+struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let version: String
+    let license: String?
+    let targets: [ModuleTarget]
+    let capabilities: [String]
+    let dylibSha256: String?
+    let approved: Bool
+    let enabled: Bool
+    let installedPath: String?
+    let config: [String: JSONValue]
+    let runtimeState: String?
+    let source: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, version, license, targets, capabilities
+        case dylibSha256, approved, enabled, installedPath, config, runtimeState, source
+    }
+
+    init(
+        id: String,
+        name: String,
+        version: String,
+        license: String? = "MPL-2.0",
+        targets: [ModuleTarget],
+        capabilities: [String],
+        dylibSha256: String?,
+        approved: Bool,
+        enabled: Bool,
+        installedPath: String? = nil,
+        config: [String: JSONValue] = [:],
+        runtimeState: String? = nil,
+        source: String = "ewctl"
+    ) {
+        self.id = id
+        self.name = name
+        self.version = version
+        self.license = license
+        self.targets = targets
+        self.capabilities = capabilities
+        self.dylibSha256 = dylibSha256
+        self.approved = approved
+        self.enabled = enabled
+        self.installedPath = installedPath
+        self.config = config
+        self.runtimeState = runtimeState
+        self.source = source
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = (try c.decodeIfPresent(String.self, forKey: .name)) ?? id
+        version = (try c.decodeIfPresent(String.self, forKey: .version)) ?? "0.1.0"
+        license = try c.decodeIfPresent(String.self, forKey: .license)
+        targets = (try c.decodeIfPresent([ModuleTarget].self, forKey: .targets)) ?? []
+        capabilities = (try c.decodeIfPresent([String].self, forKey: .capabilities)) ?? []
+        dylibSha256 = try c.decodeIfPresent(String.self, forKey: .dylibSha256)
+        approved = (try c.decodeIfPresent(Bool.self, forKey: .approved)) ?? false
+        enabled = (try c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        installedPath = try c.decodeIfPresent(String.self, forKey: .installedPath)
+        config = (try c.decodeIfPresent([String: JSONValue].self, forKey: .config)) ?? [:]
+        runtimeState = try c.decodeIfPresent(String.self, forKey: .runtimeState)
+        source = (try c.decodeIfPresent(String.self, forKey: .source)) ?? "ewctl"
+    }
+
+    var shortSha256: String {
+        guard let sha = dylibSha256, !sha.isEmpty else { return "unavailable" }
+        if sha.count <= 16 { return sha }
+        return "\(sha.prefix(12))…\(sha.suffix(8))"
+    }
+}
+
+struct ModuleListReport: Codable, Equatable, Sendable {
+    let modules: [ModuleDescriptor]
+}
+
+// Declarative module.json manifest stored under ~/.local/share/ExtensionWorkbench/modules/<id>/
+struct DeclarativeModuleManifest: Codable, Equatable, Sendable {
+    let schemaVersion: Int?
+    let id: String
+    let name: String?
+    let version: String?
+    let license: String?
+    let abiVersion: Int?
+    let entryDylib: String?
+    let targets: [ModuleTarget]?
+    let capabilities: [String]?
+    let conflictPolicy: String?
+    let defaultConfig: [String: JSONValue]?
+}
+
+// MARK: - Activity Logs & UI Notices
+
+struct LogEntry: Identifiable, Equatable, Sendable {
+    let id: Int
+    let timestamp: String?
+    let level: String
+    let summary: String
+    let rawLine: String
+}
+
+struct BannerNotice: Identifiable, Equatable, Sendable {
+    enum Severity { case info, success, warning, error }
+    let id = UUID()
+    let severity: Severity
+    let title: String
+    let detail: String
+}
+
+// MARK: - Self-Test Input/Output Payloads
+
+struct ParserSelfTestInput: Codable {
+    let doctor: JSONValue?
+    let status: JSONValue?
+    let policy: JSONValue?
+    let listModules: JSONValue?
+    let rollback: JSONValue?
+}
