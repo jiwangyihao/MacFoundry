@@ -257,6 +257,58 @@ class AsymmetricDebounceAndObserverRestartTests(unittest.TestCase):
         backend._apply_observer_record({"bundle": bundle, "decision": "show", "reason": "normal_on_current_desktop"}, handle, self.policy)
         self.assertNotIn(bundle, handle["hidden_set"])
 
+    def test_exited_stashed_bundle_is_pruned_and_relaunch_is_rehidden(self):
+        self.policy.update(hide_debounce_ms=0)
+        backend = FridaPersistentBackend(REPO_ROOT, policy_store=self.policy)
+        handle = _make_fake_handle()
+        bundle = "com.example.RelaunchApp"
+        stashed = []
+
+        def fake_apply(bid, dec, reason=""):
+            handle["script"].exports_sync.calls.append(("apply_decision", bid, dec, reason))
+            if dec == "hide":
+                if bid not in stashed:
+                    stashed.append(bid)
+                return {"returnCode": 0, "data": {"action": "hidden", "bundleId": bid}}
+            if bid in stashed:
+                stashed.remove(bid)
+            return {"returnCode": 0, "data": {"action": "restored", "bundleId": bid}}
+
+        def fake_status():
+            handle["script"].exports_sync.calls.append(("status",))
+            return {"returnCode": 0, "data": {"stashedBundles": list(stashed)}}
+
+        handle["script"].exports_sync.apply_decision = fake_apply
+        handle["script"].exports_sync.status = fake_status
+
+        # Hide initial process.
+        backend._apply_observer_record({"bundle": bundle, "decision": "hide", "reason": "no_current_windows"}, handle, self.policy)
+        self.assertIn(bundle, handle["hidden_set"])
+        self.assertEqual(len([c for c in handle["script"].exports_sync.calls if c[:3] == ("apply_decision", bundle, "hide")]), 1)
+
+        # Process exits cleanly via no_running_instance -> immediately removed from hidden_set.
+        stashed.clear()
+        backend._apply_observer_record({"bundle": bundle, "decision": "hide", "reason": "no_running_instance"}, handle, self.policy)
+        self.assertNotIn(bundle, handle["hidden_set"])
+        self.assertNotIn(bundle, handle["desired_decisions"])
+
+        # Hide again, then simulate process dying while stashed before no_running_instance arrives.
+        backend._apply_observer_record({"bundle": bundle, "decision": "hide", "reason": "no_current_windows"}, handle, self.policy)
+        self.assertIn(bundle, handle["hidden_set"])
+        stashed.clear()
+        # Fast relaunch with 0 windows emits no_current_windows while bundle is still in hidden_set.
+        backend._apply_observer_record({"bundle": bundle, "decision": "hide", "reason": "no_current_windows"}, handle, self.policy)
+        self.assertIn(bundle, handle["hidden_set"])
+        self.assertEqual(stashed, [bundle])
+        self.assertEqual(len([c for c in handle["script"].exports_sync.calls if c[:3] == ("apply_decision", bundle, "hide")]), 3)
+
+        # Process dies silently without any observer record -> sync_policy prunes stale hidden_set.
+        stashed.clear()
+        handle["desired_decisions"].pop(bundle, None)
+        active = ActiveSession(host=HostIdentity(target_bundle_id=DOCK_BUNDLE_ID, pid=100, uid=501, start_time="1.0", cdhash="a" * 40, executable="/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock", signing_identifier=DOCK_BUNDLE_ID), module_id="dock-zero-slot-probe", module_kind=DOCK_ZERO_SLOT, code_sha256="a" * 64, dylib_sha256="b" * 64, loaded_at="2026-01-01T00:00:00Z", receipt={}, handle=handle)
+        backend.sync_policy(active, self.policy)
+        self.assertEqual(backend.hidden_bundles(active), [])
+
     def test_observer_crash_auto_restarts_and_records_metrics_in_status_json(self):
         self.policy.update(hide_debounce_ms=0)
         spawned = []

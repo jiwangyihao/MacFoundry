@@ -357,6 +357,26 @@ class FridaPersistentBackend(SessionBackend):
                 count += 1
         return count
 
+    def _sync_hidden_from_module_locked(self, handle):
+        status_fn = getattr(handle["script"].exports_sync, "status", None)
+        if not callable(status_fn):
+            return False
+        try:
+            st = status_fn()
+        except Exception:
+            return False
+        if not isinstance(st, dict) or st.get("returnCode") != 0:
+            return False
+        data = st.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("stashedBundles"), list):
+            return False
+        actual = {b for b in data["stashedBundles"] if isinstance(b, str) and b}
+        hidden = handle["hidden_set"]
+        pruned = hidden - actual
+        hidden.intersection_update(actual)
+        hidden.update(actual)
+        return bool(pruned)
+
     def _commit_hide_locked(self, handle, bundle):
         try:
             res = handle["script"].exports_sync.apply_decision(bundle, "hide", "")
@@ -473,6 +493,8 @@ class FridaPersistentBackend(SessionBackend):
                     hidden.discard(bundle)
                 return
             if decision == "hide" and pdec.allow_hide:
+                if bundle in hidden:
+                    self._sync_hidden_from_module_locked(handle)
                 self._schedule_hide_locked(handle, bundle, pstore, debounce_ms)
                 return
             # Asymmetric fast-path: show, unknown (e.g. Cmd+H), or policy exclusion cancel pending hide
@@ -810,6 +832,8 @@ class FridaPersistentBackend(SessionBackend):
                 return {"restored": restored}
             h["hide_debounce_ms"] = debounce_ms
             hidden = h["hidden_set"]
+            if hidden:
+                self._sync_hidden_from_module_locked(h)
             applied = []
             for bundle in list((h.get("pending_hides") or {}).keys()):
                 pdec = policy_store.evaluate_bundle(bundle, "hide")
