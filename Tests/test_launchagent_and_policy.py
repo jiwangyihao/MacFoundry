@@ -144,10 +144,13 @@ class LaunchAgentServiceBoundaries(unittest.TestCase):
         self.assertIn("PYTHONPATH", data["EnvironmentVariables"])
         self.assertIn("EW_STATE_PATH", data["EnvironmentVariables"])
         self.assertIn("EW_POLICY_PATH", data["EnvironmentVariables"])
-        # Verify shell wrapper syntax and --help.
-        sh_script = REPO_ROOT / "Scripts/ew-dock-service.sh"
-        self.assertEqual(subprocess.run(["bash", "-n", str(sh_script)], capture_output=True, text=True, timeout=5).returncode, 0)
-        hlp = subprocess.run(["bash", str(sh_script), "--help"], capture_output=True, text=True, timeout=5)
+        # Verify primary Scripts/macfoundry CLI wrapper and Scripts/ewctl compatibility symlink.
+        mf_script = REPO_ROOT / "Scripts/macfoundry"
+        ew_link = REPO_ROOT / "Scripts/ewctl"
+        self.assertTrue(mf_script.is_file())
+        self.assertTrue(ew_link.is_symlink())
+        self.assertEqual(subprocess.run(["bash", "-n", str(mf_script)], capture_output=True, text=True, timeout=5).returncode, 0)
+        hlp = subprocess.run(["bash", str(mf_script), "--help"], capture_output=True, text=True, timeout=5)
         self.assertEqual(hlp.returncode, 0)
         self.assertIn("rollback", hlp.stdout)
 

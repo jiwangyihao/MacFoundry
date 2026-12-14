@@ -21,6 +21,8 @@ VENV_DIR="${MF_VENV:-${EW_VENV:-}}"
 if [[ -z "$PYTHON_BIN" ]]; then
   if [[ -n "$VENV_DIR" && -x "${VENV_DIR}/bin/python" ]]; then
     PYTHON_BIN="${VENV_DIR}/bin/python"
+  elif [[ -x "$HOME/.local/share/MacFoundry/venv/bin/python" ]]; then
+    PYTHON_BIN="$HOME/.local/share/MacFoundry/venv/bin/python"
   elif [[ -x "$REPO_ROOT/build/frida-verify-venv/bin/python" ]]; then
     PYTHON_BIN="$REPO_ROOT/build/frida-verify-venv/bin/python"
   else

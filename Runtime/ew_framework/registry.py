@@ -48,7 +48,7 @@ from .manifest import (
 
 PRIMARY_MODULES_ENV = "MF_MODULES_DIR"
 DEFAULT_MODULES_ENV = "EW_MODULES_DIR"
-DEFAULT_MODULES_DIR = Path.home() / ".local" / "share" / "ExtensionWorkbench" / "modules"
+DEFAULT_MODULES_DIR = Path.home() / ".local" / "share" / "MacFoundry" / "modules"
 DEFAULT_INSTALLED_MODULE_KIND = "native_dylib_probe"
 
 

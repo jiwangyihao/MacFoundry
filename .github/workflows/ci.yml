@@ -33,7 +33,6 @@ jobs:
           python3 -m py_compile Runtime/ew_framework/*.py Scripts/mac_regression.py Scripts/package_release.py Modules/WindowEnhancer/verify_window_enhancer.py Tests/test_*.py
           bash -n Scripts/macfoundry
           bash -n Scripts/ewctl
-          bash -n Scripts/ew-dock-service.sh
 
       - name: Run offline Python test suite
         env:

@@ -164,6 +164,50 @@ class MenubarAppContractTests(unittest.TestCase):
             self.assertEqual(r_mf.returncode, 0, r_mf.stderr)
             self.assertEqual(json.loads(r_mf.stdout)["cliName"], "macfoundry")
 
+            # 0b. Verify standalone production discovery with zero MF_*/EW_* env vars:
+            #     (b) $HOME/.local/share/MacFoundry/runtime/Scripts/macfoundry
+            #     (c) $HOME/.local/bin/macfoundry symlink -> dereferenced runtime repoRoot
+            standalone_home = Path(tmp) / "standalone-home"
+            std_runtime = standalone_home / ".local" / "share" / "MacFoundry" / "runtime"
+            std_scripts = std_runtime / "Scripts"
+            std_scripts.mkdir(parents=True)
+            std_cli = std_scripts / "macfoundry"
+            std_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            std_cli.chmod(std_cli.stat().st_mode | stat.S_IXUSR)
+            clean_env = {"HOME": str(standalone_home), "PATH": "/usr/bin:/bin"}
+            isolated_app = Path(tmp) / "isolated-apps" / "MacFoundry.app"
+            isolated_app.parent.mkdir(parents=True)
+            subprocess.run(["/bin/cp", "-R", str(build_dir / "MacFoundry.app"), str(isolated_app)], check=True, timeout=30)
+            iso_exe = isolated_app / "Contents" / "MacOS" / "MacFoundry"
+            r_std = subprocess.run([str(iso_exe), "--selftest-resolve"], cwd="/tmp", capture_output=True, text=True, env=clean_env, timeout=15)
+            self.assertEqual(r_std.returncode, 0, r_std.stderr)
+            j_std = json.loads(r_std.stdout)
+            self.assertEqual(j_std["cliName"], "macfoundry")
+            self.assertEqual(Path(j_std["repoRoot"]).resolve(), std_runtime.resolve())
+
+            # Now test (c): move runtime elsewhere and expose only $HOME/.local/bin/macfoundry symlink.
+            alt_runtime = Path(tmp) / "alt-runtime"
+            std_runtime.rename(alt_runtime)
+            local_bin = standalone_home / ".local" / "bin"
+            local_bin.mkdir(parents=True)
+            (local_bin / "macfoundry").symlink_to(alt_runtime / "Scripts" / "macfoundry")
+            r_sym = subprocess.run([str(iso_exe), "--selftest-resolve"], cwd="/tmp", capture_output=True, text=True, env=clean_env, timeout=15)
+            self.assertEqual(r_sym.returncode, 0, r_sym.stderr)
+            j_sym = json.loads(r_sym.stdout)
+            self.assertEqual(j_sym["cliName"], "macfoundry")
+            self.assertEqual(Path(j_sym["repoRoot"]).resolve(), alt_runtime.resolve())
+
+            # Now test (a): embedded Contents/Resources/runtime takes precedence over ~/.local/bin.
+            emb_runtime = isolated_app / "Contents" / "Resources" / "runtime"
+            (emb_runtime / "Scripts").mkdir(parents=True)
+            emb_cli = emb_runtime / "Scripts" / "macfoundry"
+            emb_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            emb_cli.chmod(emb_cli.stat().st_mode | stat.S_IXUSR)
+            r_emb = subprocess.run([str(iso_exe), "--selftest-resolve"], cwd="/tmp", capture_output=True, text=True, env=clean_env, timeout=15)
+            self.assertEqual(r_emb.returncode, 0, r_emb.stderr)
+            j_emb = json.loads(r_emb.stdout)
+            self.assertEqual(Path(j_emb["repoRoot"]).resolve(), emb_runtime.resolve())
+
             # 1. Full Milestone 6 payload with object and string targets, active daemon, and rollback report.
             m6_payload = {
                 "doctor": {

@@ -15,8 +15,9 @@ import tempfile
 from .admission import ValidationError, validate_bundle_id
 
 POLICY_SCHEMA_VERSION = 1
+PRIMARY_POLICY_ENV = "MF_POLICY_PATH"
 DEFAULT_POLICY_ENV = "EW_POLICY_PATH"
-DEFAULT_POLICY_PATH = Path.home() / ".config" / "ExtensionWorkbench" / "zero_slot_policy.json"
+DEFAULT_POLICY_PATH = Path.home() / ".config" / "MacFoundry" / "zero_slot_policy.json"
 ALLOWED_POLICY_MODES = ("all_non_pinned", "scoped")
 DEFAULT_HIDE_DEBOUNCE_MS = 250
 MIN_HIDE_DEBOUNCE_MS = 0
@@ -46,7 +47,7 @@ def _utc_now():
 
 
 def default_policy_path():
-    override = os.environ.get(DEFAULT_POLICY_ENV, "").strip()
+    override = os.environ.get(PRIMARY_POLICY_ENV, "").strip() or os.environ.get(DEFAULT_POLICY_ENV, "").strip()
     return Path(override) if override else DEFAULT_POLICY_PATH
 
 

@@ -416,6 +416,118 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                 self.assertEqual(mf["abiVersion"], 1)
                 self.assertEqual(mf["license"], "MPL-2.0")
 
+    def test_builtin_dock_zero_slot_install_enable_list_and_toggle_linkage(self):
+        from ew_framework.ewctl import BUILTIN_DOCK_MODULE_ID
+        from ew_framework.launchagent import DEFAULT_SERVICE_LABEL, LaunchAgentManager
+
+        self.assertEqual(DEFAULT_SERVICE_LABEL, "com.macfoundry.dock-watch")
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = tmp / "repo"
+            (repo / "Modules" / "DockZeroSlot").mkdir(parents=True)
+            (repo / "build" / "dock-zero-slot").mkdir(parents=True)
+            (repo / "build" / "dock-space-observer").mkdir(parents=True)
+            (repo / "build" / "frida-verification").mkdir(parents=True)
+            (repo / "Modules" / "DockZeroSlot" / "module.json").write_text(
+                (REPO_ROOT / "Modules" / "DockZeroSlot" / "module.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (repo / "Modules" / "DockZeroSlot" / "DockZeroSlotProbe.js").write_text("// sdk v1 probe\n", encoding="utf-8")
+            (repo / "build" / "dock-zero-slot" / "libew_dock_zero_slot_arm64e.dylib").write_bytes(b"FAKE_DZS_ARM64E")
+            (repo / "build" / "dock-space-observer" / "space-observer").write_bytes(b"OBS")
+            (repo / "build" / "ew-preflight").write_bytes(b"PF")
+            (repo / "build" / "frida-verification" / "DockHealthProbe").write_bytes(b"HP")
+            fake_py = tmp / "py"
+            fake_py.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_py.chmod(0o755)
+
+            loaded = {"on": False}
+            cfg = ServiceConfig(
+                repo_root=repo,
+                python_executable=fake_py,
+                launch_agents_dir=tmp / "LA",
+                log_dir=tmp / "Logs",
+                state_dir=tmp / "State",
+            ).resolved()
+            self.assertEqual(cfg.label, "com.macfoundry.dock-watch")
+            self.assertTrue(str(cfg.module_path).endswith("Modules/DockZeroSlot/DockZeroSlotProbe.js"))
+
+            def fake_lc(args, timeout=10.0):
+                if args[0] == "print":
+                    return (0, "state = running\npid = 9001\n", "") if loaded["on"] else (113, "", "not found")
+                if args[0] == "bootstrap":
+                    loaded["on"] = True
+                    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+                    cfg.status_path.write_text(json.dumps({
+                        "watchedDockPid": 29441,
+                        "loaded": True,
+                        "hiddenBundles": ["com.example.Idle"],
+                        "hideDebounceMs": 250,
+                        "restartReadmissionCount": 1,
+                        "observerRestartCount": 0,
+                        "daemonRssKb": 12000,
+                        "counters": {"restartReadmissionCount": 1, "observerRestartCount": 0},
+                    }), encoding="utf-8")
+                    return 0, "", ""
+                if args[0] == "bootout":
+                    loaded["on"] = False
+                    return 0, "", ""
+                return 1, "", "err"
+
+            mgr = LaunchAgentManager(
+                cfg,
+                launchctl_fn=fake_lc,
+                plutil_fn=lambda p: (0, "OK", ""),
+                pid_alive_fn=lambda pid: loaded["on"],
+                preflight_fn=lambda: {"host": {"pid": 29441}},
+                health_fn=lambda pid: {"pid": pid, "axTrusted": True, "axError": 0, "responsive": True},
+                caches_fn=lambda: [],
+                uid_fn=lambda: 501,
+            )
+            ctrl = EwctlController(
+                cfg,
+                manager=mgr,
+                run_cmd_fn=self._make_fake_runner(codesign_ok=True),
+                platform_name="darwin",
+                machine_name="arm64",
+                uid_fn=lambda: 501,
+                modules_dir=tmp / "modules",
+            )
+
+            inst = ctrl.install(skip_build=True)
+            self.assertTrue(inst["installed"])
+            self.assertEqual(inst["builtinModule"]["id"], BUILTIN_DOCK_MODULE_ID)
+            lm1 = ctrl.list_modules()
+            self.assertEqual(lm1["count"], 1)
+            self.assertFalse(lm1["modules"][0]["approved"])
+            self.assertFalse(lm1["modules"][0]["enabled"])
+            self.assertEqual(lm1["modules"][0]["runtimeState"], "disabled")
+
+            en = ctrl.enable(wait_ready=1.0)
+            self.assertTrue(en["enabled"])
+            lm2 = ctrl.list_modules()
+            m_dzs = lm2["modules"][0]
+            self.assertEqual(m_dzs["id"], BUILTIN_DOCK_MODULE_ID)
+            self.assertTrue(m_dzs["approved"])
+            self.assertTrue(m_dzs["enabled"])
+            self.assertEqual(m_dzs["runtimeState"], "active")
+            self.assertEqual(m_dzs["runtimeDetails"]["watchedDockPid"], 29441)
+            self.assertEqual(m_dzs["runtimeDetails"]["hiddenBundles"], ["com.example.Idle"])
+            self.assertEqual(m_dzs["runtimeDetails"]["hideDebounceMs"], 250)
+            self.assertEqual(m_dzs["runtimeDetails"]["restartReadmissionCount"], 1)
+            st = ctrl.status()
+            self.assertEqual(st["modules"]["activeIds"], [BUILTIN_DOCK_MODULE_ID])
+
+            t_off = ctrl.toggle_module(BUILTIN_DOCK_MODULE_ID, enabled=False)
+            self.assertEqual(t_off["exitCode"], 0)
+            self.assertFalse(loaded["on"])
+            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "disabled")
+
+            t_on = ctrl.toggle_module(BUILTIN_DOCK_MODULE_ID, enabled=True)
+            self.assertEqual(t_on["exitCode"], 0)
+            self.assertTrue(loaded["on"])
+            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "active")
+
 
 @unittest.skipUnless(sys.platform == "darwin", "Real arm64e clang/codesign toolchain verification runs on macOS")
 class MacRealModuleToolchainTests(unittest.TestCase):

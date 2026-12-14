@@ -479,18 +479,13 @@ static int count_stashed(void) {
 static bool is_protected_bundle_id(const char *bundle_id) {
     if (!bundle_id || bundle_id[0] == '\0') return true;
     if (strncmp(bundle_id, ":no-bundle:", 11) == 0) return true;
+    /* Hard safety floor in C: never hide Finder or Dock itself.
+     * Daily-app default exclusions (WeChat, Edge, Tern, Terminal, iTerm2,
+     * System Settings, etc.) are enforced by configurable ZeroSlotPolicyStore
+     * (protect_defaults=true by default) so owners can customize them freely. */
     static const char *const kProtected[] = {
         "com.apple.finder",
         "com.apple.dock",
-        "com.apple.Terminal",
-        "com.tencent.xinWeChat",
-        "com.microsoft.edgemac",
-        "so.stencil.tern",
-        "com.tern.Tern",
-        "com.tern.app",
-        "com.googlecode.iterm2",
-        "com.apple.systempreferences",
-        "com.apple.SystemSettings",
     };
     for (size_t i = 0; i < sizeof(kProtected) / sizeof(kProtected[0]); ++i) {
         if (strcmp(bundle_id, kProtected[i]) == 0) return true;

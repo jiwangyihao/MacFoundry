@@ -21,7 +21,7 @@ from .engine import DOCK_BUNDLE_ID, default_repo_root, run_dock_health_binary, r
 from .policy import ZeroSlotPolicyStore
 from .probes import DOCK_ZERO_SLOT
 
-DEFAULT_SERVICE_LABEL = "com.extensionworkbench.dock-watch"
+DEFAULT_SERVICE_LABEL = "com.macfoundry.dock-watch"
 DEFAULT_PROBE_MODULE_ID = "dock-zero-slot-probe"
 DEFAULT_DYLIB_MODULE_ID = "dock-zero-slot-dylib"
 _LABEL_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
@@ -42,22 +42,27 @@ def default_launch_agents_dir():
 
 
 def default_log_dir():
-    return Path.home() / "Library" / "Logs" / "ExtensionWorkbench"
+    override = os.environ.get("MF_LOG_DIR", "").strip() or os.environ.get("EW_LOG_DIR", "").strip()
+    return Path(override) if override else (Path.home() / "Library" / "Logs" / "MacFoundry")
 
 
 def default_state_dir():
-    return Path.home() / ".config" / "ExtensionWorkbench"
+    override = os.environ.get("MF_STATE_DIR", "").strip() or os.environ.get("EW_STATE_DIR", "").strip()
+    return Path(override) if override else (Path.home() / ".config" / "MacFoundry")
 
 
 def default_venv_python(repo_root):
-    override = os.environ.get("EW_VENV_PYTHON", "").strip()
+    override = os.environ.get("MF_VENV_PYTHON", "").strip() or os.environ.get("EW_VENV_PYTHON", "").strip()
     if override:
         return Path(override)
-    env_venv = os.environ.get("EW_VENV", "").strip()
+    env_venv = os.environ.get("MF_VENV", "").strip() or os.environ.get("EW_VENV", "").strip()
     if env_venv:
         cand = Path(env_venv) / "bin" / "python"
         if cand.is_file():
             return cand
+    prod_venv = Path.home() / ".local" / "share" / "MacFoundry" / "venv" / "bin" / "python"
+    if prod_venv.is_file():
+        return prod_venv
     local_venv = Path(repo_root) / "build" / "frida-verify-venv" / "bin" / "python"
     if local_venv.is_file():
         return local_venv
@@ -94,7 +99,11 @@ class ServiceConfig:
         st_dir = Path(self.state_dir) if self.state_dir else default_state_dir()
         store = Path(self.store_path) if self.store_path else (st_dir / "admission.json")
         policy = Path(self.policy_path) if self.policy_path else (st_dir / "zero_slot_policy.json")
-        mod_path = Path(self.module_path) if self.module_path else (root / "Verification" / "DockZeroSlot" / "DockZeroSlotProbe.js")
+        if self.module_path:
+            mod_path = Path(self.module_path)
+        else:
+            sdk_probe = root / "Modules" / "DockZeroSlot" / "DockZeroSlotProbe.js"
+            mod_path = sdk_probe if sdk_probe.is_file() else (root / "Verification" / "DockZeroSlot" / "DockZeroSlotProbe.js")
         dy_path = Path(self.dylib_path) if self.dylib_path else (root / "build" / "dock-zero-slot" / "libew_dock_zero_slot_arm64e.dylib")
         obs_path = Path(self.space_observer_path) if self.space_observer_path else (root / "build" / "dock-space-observer" / "space-observer")
         return ServiceConfig(
@@ -152,7 +161,9 @@ def build_launchagent_plist(config):
         "EnvironmentVariables": {
             "PYTHONPATH": str(cfg.repo_root / "Runtime"),
             "PYTHONUNBUFFERED": "1",
+            "MF_STATE_PATH": str(cfg.store_path),
             "EW_STATE_PATH": str(cfg.store_path),
+            "MF_POLICY_PATH": str(cfg.policy_path),
             "EW_POLICY_PATH": str(cfg.policy_path),
         },
         "RunAtLoad": True,

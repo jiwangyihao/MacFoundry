@@ -242,7 +242,7 @@ def run_offline_suite(managed_dir, venv_python, system_python):
     ))
     steps.append(run_step(
         "ewctl-and-service-wrapper-check",
-        ["/bin/sh", "-c", "test -L Scripts/ewctl && bash -n Scripts/macfoundry && bash Scripts/macfoundry --help >/dev/null && bash -n Scripts/ewctl && bash Scripts/ewctl --help >/dev/null && bash -n Scripts/ew-dock-service.sh && bash Scripts/ew-dock-service.sh --help >/dev/null"],
+        ["/bin/sh", "-c", "test -L Scripts/ewctl && bash -n Scripts/macfoundry && bash Scripts/macfoundry --help >/dev/null && bash -n Scripts/ewctl && bash Scripts/ewctl --help >/dev/null"],
         cwd=managed_dir, timeout=15,
     ))
     steps.append(run_step(
@@ -787,7 +787,7 @@ def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_op
     obs_bin = managed_dir / "build/dock-space-observer/space-observer"
     inspector_bin = managed_dir / "build/zero-slot-fixture/DockTileInspector"
     fixture_ctl = managed_dir / "Verification/ZeroSlotFixture/zero_slot_fixture_ctl.py"
-    service_sh = managed_dir / "Scripts/ew-dock-service.sh"
+    svc_cmd_base = [venv_python, "-m", "ew_framework", "service"]
     plist_path = Path.home() / "Library/LaunchAgents" / f"{LA_VERIFY_LABEL}.plist"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     work_dir = managed_dir / "build" / f"launchagent-verify-{stamp}"
@@ -797,6 +797,7 @@ def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_op
     state_dir = work_dir / "state"
     log_dir = work_dir / "logs"
     svc_common = [
+        "--repo-root", str(managed_dir),
         "--label", LA_VERIFY_LABEL,
         "--python", str(venv_python),
         "--store", str(store_path),
@@ -835,7 +836,7 @@ def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_op
                 raise RuntimeError(f"{label} failed")
 
         # (b) service install + plutil -lint + service start + wait loaded on P1.
-        inst_step = run_step("la-service-install", ["bash", str(service_sh), "install", *svc_common], cwd=managed_dir, timeout=20, parse_json=True)
+        inst_step = run_step("la-service-install", [*svc_cmd_base, "install", *svc_common], cwd=managed_dir, env=runtime_env, timeout=20, parse_json=True)
         if inst_step.get("json"):
             ij = inst_step["json"]
             inst_step["summary"] = {"installed": ij.get("installed"), "plutilLintExitCode": ij.get("plutilLintExitCode"), "plistPath": ij.get("plistPath")}
@@ -845,13 +846,13 @@ def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_op
         if not inst_step["passed"]:
             raise RuntimeError("la-service-install failed")
 
-        start_step = run_step("la-service-start", ["bash", str(service_sh), "start", *svc_common, "--wait-ready", "12"], cwd=managed_dir, timeout=30, parse_json=True)
+        start_step = run_step("la-service-start", [*svc_cmd_base, "start", *svc_common, "--wait-ready", "12"], cwd=managed_dir, env=runtime_env, timeout=30, parse_json=True)
         steps.append(start_step)
         if not start_step["passed"]:
             raise RuntimeError("la-service-start failed")
 
         def _svc_status():
-            r = subprocess.run(["bash", str(service_sh), "status", *svc_common], cwd=str(managed_dir), capture_output=True, text=True, timeout=15)
+            r = subprocess.run([*svc_cmd_base, "status", *svc_common], cwd=str(managed_dir), env=runtime_env, capture_output=True, text=True, timeout=15)
             if r.returncode != 0:
                 raise RuntimeError(r.stderr.strip())
             return json.loads(r.stdout)
@@ -936,7 +937,7 @@ def run_live_launchagent_suite(managed_dir, venv_python, system_python, owner_op
             raise RuntimeError(f"P2 zero-slot cycle failed: col={ok_p2_col} open={ok_p2_open} col2={ok_p2_col2} delta={p2_delta}")
 
         # (e) One-click service rollback -> verify immediate slot restore on P2, unloaded, plist removed, AX healthy.
-        rb_step = run_step("la-service-rollback", ["bash", str(service_sh), "rollback", *svc_common, "--wait-stop", "12"], cwd=managed_dir, timeout=30, parse_json=True)
+        rb_step = run_step("la-service-rollback", [*svc_cmd_base, "rollback", *svc_common, "--wait-stop", "12"], cwd=managed_dir, env=runtime_env, timeout=30, parse_json=True)
         if rb_step.get("json"):
             rj = rb_step["json"]
             rb_step["summary"] = {

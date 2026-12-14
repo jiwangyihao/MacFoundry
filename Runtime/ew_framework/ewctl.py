@@ -16,8 +16,10 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
+import tempfile
 
 from .admission import AdmissionStore, StoreCorruptionError, ValidationError, sha256_file
 from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, default_repo_root, environment_debugging_ready
@@ -37,11 +39,12 @@ from .policy import (
     ZeroSlotPolicyStore,
 )
 from .probes import DOCK_ZERO_SLOT
-from .ipc import IPCCorruptionError
+from .ipc import IPCCorruptionError, load_module_state, save_module_state
 from .manifest import ALLOWED_CONFLICT_POLICIES, ManifestConflictError, ManifestValidationError
 from .registry import ModuleRegistry
 from .scaffold import ALLOWED_LANGUAGES, DEFAULT_MODULE_TARGET, build_module_dir, scaffold_module
 
+BUILTIN_DOCK_MODULE_ID = "com.macfoundry.dock-zero-slot"
 
 def _utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -425,7 +428,11 @@ class EwctlController:
                     }
             if not artifacts["dockHealthProbe"].is_file():
                 rc, out, err = self._run(
-                    ["make", "-f", "Verification/Frida/build.mk", "build/frida-verification/DockHealthProbe"],
+                    [
+                        "make", "-f", "Verification/Frida/build.mk",
+                        "build/frida-verification/DockHealthProbe",
+                        "build/frida-verification/TaskPortProbe",
+                    ],
                     cwd=self.cfg.repo_root,
                     timeout=90,
                 )
@@ -465,6 +472,9 @@ class EwctlController:
                     "injected": False,
                 }
 
+        # Register built-in Modules/DockZeroSlot in ModuleRegistry (fail-closed: unapproved & disabled).
+        builtin_reg = self._sync_builtin_dock_module()
+
         # Install LaunchAgent plist & plutil -lint; strictly fail-closed (never enable or bootstrap).
         la_res = self.mgr.install()
         adm_st = AdmissionStore(self.cfg.store_path).status()
@@ -484,11 +494,81 @@ class EwctlController:
                 "protect_defaults": policy_st["protect_defaults"],
                 "hide_debounce_ms": policy_st["hide_debounce_ms"],
             },
+            "builtinModule": builtin_reg,
             "launchAgent": la_res,
             "gate1Enabled": adm_st["env_opt_in"],
             "injected": False,
-            "nextStep": "Fail-closed install complete (not running). Run 'Scripts/ewctl enable' to opt in and start.",
+            "nextStep": "Fail-closed install complete (not running). Run 'Scripts/macfoundry enable' to opt in and start.",
         }
+
+    def _sync_builtin_dock_module(self, verify_codesign=None):
+        mf_src = self.cfg.repo_root / "Modules" / "DockZeroSlot" / "module.json"
+        if not (mf_src.is_file() and self.cfg.dylib_path.is_file() and self.cfg.module_path.is_file()):
+            return None
+        mod_dir = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID)
+        live_dylib_sha = sha256_file(self.cfg.dylib_path)
+        live_probe_sha = sha256_file(self.cfg.module_path)
+        if mod_dir.is_dir() and (mod_dir / "module.json").is_file():
+            try:
+                inst_dylib = mod_dir / "libew_dock_zero_slot_arm64e.dylib"
+                inst_probe = mod_dir / "DockZeroSlotProbe.js"
+                if (
+                    inst_dylib.is_file()
+                    and inst_probe.is_file()
+                    and sha256_file(inst_dylib) == live_dylib_sha
+                    and sha256_file(inst_probe) == live_probe_sha
+                ):
+                    return {
+                        "id": BUILTIN_DOCK_MODULE_ID,
+                        "registered": True,
+                        "updated": False,
+                        "dylibSha256": live_dylib_sha,
+                        "probeSha256": live_probe_sha,
+                        "installedPath": str(mod_dir),
+                    }
+            except Exception:
+                pass
+        with tempfile.TemporaryDirectory(prefix="mf-builtin-dzs-") as td:
+            stage = Path(td)
+            shutil.copy2(mf_src, stage / "module.json")
+            shutil.copy2(self.cfg.dylib_path, stage / "libew_dock_zero_slot_arm64e.dylib")
+            shutil.copy2(self.cfg.module_path, stage / "DockZeroSlotProbe.js")
+            installed = self.registry.install_module(stage, verify_codesign=verify_codesign, force=True)
+            return {
+                "id": BUILTIN_DOCK_MODULE_ID,
+                "registered": True,
+                "updated": True,
+                "dylibSha256": installed["dylibSha256"],
+                "probeSha256": installed.get("probeSha256"),
+                "installedPath": installed["installedPath"],
+            }
+
+    def _sync_builtin_dock_state(self, *, enabled, state_str, service_status=None):
+        mod_dir = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID)
+        state_path = mod_dir / "state.json"
+        if not mod_dir.is_dir():
+            return
+        try:
+            st = load_module_state(state_path, BUILTIN_DOCK_MODULE_ID)
+            st["enabled"] = bool(enabled)
+            st["state"] = state_str
+            st["activeHooks"] = 1 if (enabled and state_str == "active") else 0
+            if isinstance(service_status, dict):
+                dm = service_status.get("daemon") or {}
+                lc = service_status.get("launchctl") or {}
+                po = service_status.get("policy") or {}
+                st["metrics"] = {
+                    "launchctlLoaded": bool(lc.get("loaded")),
+                    "launchctlPid": lc.get("pid"),
+                    "watchedDockPid": dm.get("watchedDockPid"),
+                    "hiddenBundles": dm.get("hiddenBundles") or [],
+                    "hideDebounceMs": dm.get("hideDebounceMs") if dm.get("hideDebounceMs") is not None else po.get("hide_debounce_ms"),
+                    "restartReadmissionCount": dm.get("restartReadmissionCount", 0),
+                    "observerRestartCount": dm.get("observerRestartCount", 0),
+                }
+            save_module_state(state_path, st)
+        except Exception:
+            pass
 
     def enable(self, note=None, wait_ready=8.0):
         if self._uid() == 0:
@@ -548,8 +628,19 @@ class EwctlController:
             module_kind=DOCK_ZERO_SLOT,
             note=reason_note,
         )
+        builtin_reg = self._sync_builtin_dock_module()
+        app_builtin = None
+        if builtin_reg is not None:
+            app_builtin = self.registry.approve_module(BUILTIN_DOCK_MODULE_ID, note=reason_note)
         start_res = self.mgr.start(wait_ready=wait_ready, auto_install=True)
         ok = bool(start_res.get("started"))
+        if builtin_reg is not None:
+            svc_after = self.mgr.status() if ok else None
+            self._sync_builtin_dock_state(
+                enabled=ok,
+                state_str="active" if ok else "disabled",
+                service_status=svc_after,
+            )
         return {
             "schemaVersion": 1,
             "command": "enable",
@@ -560,7 +651,7 @@ class EwctlController:
             "probeSha256": probe_sha,
             "dylibSha256": dylib_sha,
             "gate1": {"env_opt_in": gate1["env_opt_in"]},
-            "approvals": {"probe": app_probe, "dylib": app_dylib},
+            "approvals": {"probe": app_probe, "dylib": app_dylib, "builtinModule": app_builtin},
             "service": start_res,
         }
 
@@ -575,6 +666,7 @@ class EwctlController:
         except Exception as exc:
             env_err = f"{type(exc).__name__}: {exc}"
         stop_res = self.mgr.stop(wait_stop=wait_stop)
+        self._sync_builtin_dock_state(enabled=False, state_str="disabled")
         ok = env_disabled and bool(stop_res.get("stopped"))
         return {
             "schemaVersion": 1,
@@ -599,11 +691,18 @@ class EwctlController:
         st["admission"]["probeCode"] = probe_dec.code
         st["admission"]["dylibAllowed"] = dylib_dec.allowed
         st["admission"]["dylibCode"] = dylib_dec.code
+        mods = self._enriched_modules_list(svc_status=st)
+        st["modules"] = {
+            "count": len(mods),
+            "activeIds": [m["id"] for m in mods if m.get("runtimeState") == "active"],
+            "dockZeroSlot": next((m for m in mods if m["id"] == BUILTIN_DOCK_MODULE_ID), None),
+        }
         st["exitCode"] = 4 if (st["admission"]["corrupt"] or st["policy"]["corrupt"]) else 0
         return st
 
     def rollback(self, wait_stop=10.0, skip_dock_health=False):
         res = self.mgr.rollback(wait_stop=wait_stop, check_dock_health=not skip_dock_health)
+        self._sync_builtin_dock_state(enabled=False, state_str="disabled")
         res["command"] = "rollback"
         return res
 
@@ -617,6 +716,7 @@ class EwctlController:
         except Exception:
             env_disabled = False
         res = self.mgr.uninstall(purge_state=purge_state, wait_stop=wait_stop)
+        self._sync_builtin_dock_state(enabled=False, state_str="disabled")
         res["command"] = "uninstall"
         res["envDisabled"] = env_disabled
         return res
@@ -737,16 +837,74 @@ class EwctlController:
 
     def revoke_module(self, module_id, target_bundle_id=None, note=None):
         res = self.registry.revoke_module(module_id, target_bundle_id=target_bundle_id, note=note)
+        service_stopped = None
+        if module_id == BUILTIN_DOCK_MODULE_ID:
+            store = AdmissionStore(self.cfg.store_path)
+            store.revoke_module(self.cfg.module_id, all_targets=True, note=note or "revoke builtin dock-zero-slot")
+            store.revoke_module(self.cfg.dylib_module_id, all_targets=True, note=note or "revoke builtin dock-zero-slot")
+            stop_res = self.mgr.stop(wait_stop=10.0)
+            service_stopped = bool(stop_res.get("stopped"))
+            self._sync_builtin_dock_state(enabled=False, state_str="disabled")
         return {
             "schemaVersion": 1,
             "command": "revoke",
             "revokedAtUTC": _utc_now(),
             "exitCode": 0 if res["revokedCount"] > 0 else 1,
+            "serviceStopped": service_stopped,
             **res,
         }
 
+    def _build_dock_runtime_details(self, svc_status, base_rt):
+        lc = (svc_status or {}).get("launchctl") or {}
+        dm = (svc_status or {}).get("daemon") or {}
+        po = (svc_status or {}).get("policy") or {}
+        ad = (svc_status or {}).get("admission") or {}
+        is_active = bool(lc.get("loaded") and dm.get("loaded") and ad.get("env_opt_in"))
+        rt = dict(base_rt or {})
+        rt["state"] = "active" if is_active else ("enabled" if rt.get("enabled") else "disabled")
+        rt["enabled"] = is_active or bool(rt.get("enabled"))
+        rt["activeHooks"] = 1 if is_active else 0
+        rt["launchctlLoaded"] = bool(lc.get("loaded"))
+        rt["launchctlPid"] = lc.get("pid")
+        rt["launchctlState"] = lc.get("state")
+        rt["daemonLoaded"] = bool(dm.get("loaded"))
+        rt["watchedDockPid"] = dm.get("watchedDockPid")
+        rt["hiddenBundles"] = list(dm.get("hiddenBundles") or [])
+        rt["hideDebounceMs"] = dm.get("hideDebounceMs") if dm.get("hideDebounceMs") is not None else po.get("hide_debounce_ms")
+        rt["restartReadmissionCount"] = dm.get("restartReadmissionCount", 0)
+        rt["observerRestartCount"] = dm.get("observerRestartCount", 0)
+        rt["daemonRssKb"] = dm.get("daemonRssKb")
+        return rt, is_active
+
+    def _enriched_modules_list(self, svc_status=None):
+        raw_modules = self.registry.list_modules()
+        if not raw_modules:
+            return []
+        has_builtin = any(item["id"] == BUILTIN_DOCK_MODULE_ID for item in raw_modules)
+        st = svc_status
+        if has_builtin and st is None:
+            try:
+                st = self.mgr.status()
+            except OSError:
+                st = None
+        enriched = []
+        for item in raw_modules:
+            m = dict(item)
+            rt_dict = dict(m.get("runtimeState") or {}) if isinstance(m.get("runtimeState"), dict) else {"state": str(m.get("runtimeState") or "installed")}
+            if m["id"] == BUILTIN_DOCK_MODULE_ID and st is not None:
+                rt_dict, is_active = self._build_dock_runtime_details(st, rt_dict)
+                if is_active and m.get("approved"):
+                    m["enabled"] = True
+                    rt_dict["state"] = "active"
+                elif not is_active and rt_dict.get("state") == "active":
+                    rt_dict["state"] = "disabled"
+            m["runtimeDetails"] = rt_dict
+            m["runtimeState"] = str(rt_dict.get("state") or "installed")
+            enriched.append(m)
+        return enriched
+
     def list_modules(self):
-        modules = self.registry.list_modules()
+        modules = self._enriched_modules_list()
         return {
             "schemaVersion": 1,
             "command": "list-modules",
@@ -757,6 +915,41 @@ class EwctlController:
         }
 
     def toggle_module(self, module_id, enabled):
+        if module_id == BUILTIN_DOCK_MODULE_ID:
+            want = bool(enabled)
+            if want:
+                st_before = self.registry.module_status(module_id)
+                if not st_before.get("approved"):
+                    raise ValidationError(
+                        f"Module {module_id!r} is not approved for its current disk SHA-256 ({st_before.get('dylibSha256')}); "
+                        f"run 'macfoundry approve {module_id}' first"
+                    )
+                en_res = self.enable(note=f"toggle-module {module_id} --on")
+                ok = bool(en_res.get("enabled"))
+                return {
+                    "schemaVersion": 1,
+                    "command": "toggle-module",
+                    "updatedAtUTC": _utc_now(),
+                    "id": module_id,
+                    "enabled": ok,
+                    "state": "active" if ok else "disabled",
+                    "deliveredVia": "launchagent",
+                    "service": en_res,
+                    "exitCode": 0 if ok else int(en_res.get("exitCode", 1)),
+                }
+            dis_res = self.disable(note=f"toggle-module {module_id} --off")
+            ok = bool(dis_res.get("disabled"))
+            return {
+                "schemaVersion": 1,
+                "command": "toggle-module",
+                "updatedAtUTC": _utc_now(),
+                "id": module_id,
+                "enabled": False,
+                "state": "disabled",
+                "deliveredVia": "launchagent",
+                "service": dis_res,
+                "exitCode": 0 if ok else int(dis_res.get("exitCode", 1)),
+            }
         res = self.registry.toggle_module(module_id, enabled=enabled)
         return {
             "schemaVersion": 1,
@@ -783,6 +976,12 @@ class EwctlController:
 
     def module_status(self, module_id):
         res = self.registry.module_status(module_id)
+        if module_id == BUILTIN_DOCK_MODULE_ID:
+            svc_st = self.mgr.status()
+            rt_dict, is_active = self._build_dock_runtime_details(svc_st, res.get("runtimeState"))
+            res["runtimeState"] = rt_dict
+            if is_active and res.get("approved"):
+                res["enabled"] = True
         return {
             "schemaVersion": 1,
             "command": "module-status",

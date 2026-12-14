@@ -32,6 +32,13 @@ final class EwctlBridge: @unchecked Sendable {
         return nil
     }
 
+    private static func homeDir(in env: [String: String], fm: FileManager) -> URL {
+        if let raw = env["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return URL(fileURLWithPath: raw)
+        }
+        return fm.homeDirectoryForCurrentUser
+    }
+
     private static func findCliUnder(root: URL, fm: FileManager) -> URL? {
         for rel in ["Scripts/macfoundry", "Scripts/ewctl"] {
             let cand = root.appendingPathComponent(rel)
@@ -44,11 +51,12 @@ final class EwctlBridge: @unchecked Sendable {
 
     static func resolvePaths(environment: [String: String], bundleURL: URL) -> (cli: URL?, repoRoot: URL?) {
         let fm = FileManager.default
+        let home = homeDir(in: environment, fm: fm)
 
         if let explicitCli = envValue(["MF_CLI_PATH", "EW_CLI_PATH"], in: environment) {
             let url = URL(fileURLWithPath: explicitCli)
             if fm.isExecutableFile(atPath: url.path) {
-                let root = resolveRepoRoot(explicit: envValue(["MF_REPO_ROOT", "EW_REPO_ROOT"], in: environment), fallbackFromCli: url)
+                let root = resolveRepoRoot(explicit: envValue(["MF_REPO_ROOT", "EW_REPO_ROOT"], in: environment), fallbackFromCli: url, home: home, fm: fm)
                 return (url, root)
             }
         }
@@ -58,6 +66,12 @@ final class EwctlBridge: @unchecked Sendable {
             if let found = findCliUnder(root: rootUrl, fm: fm) {
                 return (found, rootUrl)
             }
+        }
+
+        // (a) Embedded runtime inside MacFoundry.app/Contents/Resources/runtime
+        let bundledRuntime = bundleURL.standardizedFileURL.appendingPathComponent("Contents/Resources/runtime")
+        if let found = findCliUnder(root: bundledRuntime, fm: fm) {
+            return (found, bundledRuntime)
         }
 
         var cursor = bundleURL.standardizedFileURL.deletingLastPathComponent()
@@ -80,17 +94,44 @@ final class EwctlBridge: @unchecked Sendable {
             cwd = parent
         }
 
+        // (b) Standard user production runtime: ~/.local/share/MacFoundry/runtime/Scripts/macfoundry
+        let stdRuntime = home.appendingPathComponent(".local/share/MacFoundry/runtime")
+        if let found = findCliUnder(root: stdRuntime, fm: fm) {
+            return (found, stdRuntime)
+        }
+
+        // (c) Standard installed CLI shims / Homebrew symlinks (dereferenced to real runtime root)
+        let binCandidates: [URL] = [
+            home.appendingPathComponent(".local/bin/macfoundry"),
+            URL(fileURLWithPath: "/opt/homebrew/bin/macfoundry"),
+            URL(fileURLWithPath: "/usr/local/bin/macfoundry"),
+            home.appendingPathComponent(".local/bin/ewctl"),
+            URL(fileURLWithPath: "/opt/homebrew/bin/ewctl"),
+            URL(fileURLWithPath: "/usr/local/bin/ewctl"),
+        ]
+        for cand in binCandidates {
+            if fm.isExecutableFile(atPath: cand.path) {
+                let root = resolveRepoRoot(explicit: envValue(["MF_REPO_ROOT", "EW_REPO_ROOT"], in: environment), fallbackFromCli: cand, home: home, fm: fm)
+                return (cand, root)
+            }
+        }
+
         let fallbackRoot = envValue(["MF_REPO_ROOT", "EW_REPO_ROOT"], in: environment).map { URL(fileURLWithPath: $0) }
         return (nil, fallbackRoot)
     }
 
-    private static func resolveRepoRoot(explicit: String?, fallbackFromCli cli: URL) -> URL {
+    private static func resolveRepoRoot(explicit: String?, fallbackFromCli cli: URL, home: URL, fm: FileManager) -> URL {
         if let e = explicit, !e.isEmpty {
             return URL(fileURLWithPath: e)
         }
-        let scriptsDir = cli.deletingLastPathComponent()
+        let resolvedCli = cli.resolvingSymlinksInPath().standardizedFileURL
+        let scriptsDir = resolvedCli.deletingLastPathComponent()
         if scriptsDir.lastPathComponent == "Scripts" {
             return scriptsDir.deletingLastPathComponent()
+        }
+        let stdRuntime = home.appendingPathComponent(".local/share/MacFoundry/runtime")
+        if fm.fileExists(atPath: stdRuntime.path) {
+            return stdRuntime
         }
         return scriptsDir
     }
@@ -102,36 +143,42 @@ final class EwctlBridge: @unchecked Sendable {
         if let store = EwctlBridge.envValue(["MF_STATE_PATH", "EW_STATE_PATH"], in: environment) {
             return URL(fileURLWithPath: store).deletingLastPathComponent()
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let fm = FileManager.default
+        let home = EwctlBridge.homeDir(in: environment, fm: fm)
         let mfDir = home.appendingPathComponent(".config/MacFoundry")
-        if FileManager.default.fileExists(atPath: mfDir.path) {
+        let legacyDir = home.appendingPathComponent(".config/ExtensionWorkbench")
+        if fm.fileExists(atPath: mfDir.path) || !fm.fileExists(atPath: legacyDir.path) {
             return mfDir
         }
-        return home.appendingPathComponent(".config/ExtensionWorkbench")
+        return legacyDir
     }
 
     var logDirURL: URL {
         if let explicit = EwctlBridge.envValue(["MF_LOG_DIR", "EW_LOG_DIR"], in: environment) {
             return URL(fileURLWithPath: explicit)
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let fm = FileManager.default
+        let home = EwctlBridge.homeDir(in: environment, fm: fm)
         let mfLogs = home.appendingPathComponent("Library/Logs/MacFoundry")
-        if FileManager.default.fileExists(atPath: mfLogs.path) {
+        let legacyLogs = home.appendingPathComponent("Library/Logs/ExtensionWorkbench")
+        if fm.fileExists(atPath: mfLogs.path) || !fm.fileExists(atPath: legacyLogs.path) {
             return mfLogs
         }
-        return home.appendingPathComponent("Library/Logs/ExtensionWorkbench")
+        return legacyLogs
     }
 
     var modulesDirURL: URL {
         if let explicit = EwctlBridge.envValue(["MF_MODULES_DIR", "EW_MODULES_DIR"], in: environment) {
             return URL(fileURLWithPath: explicit)
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let fm = FileManager.default
+        let home = EwctlBridge.homeDir(in: environment, fm: fm)
         let mfMods = home.appendingPathComponent(".local/share/MacFoundry/modules")
-        if FileManager.default.fileExists(atPath: mfMods.path) {
+        let legacyMods = home.appendingPathComponent(".local/share/ExtensionWorkbench/modules")
+        if fm.fileExists(atPath: mfMods.path) || !fm.fileExists(atPath: legacyMods.path) {
             return mfMods
         }
-        return home.appendingPathComponent(".local/share/ExtensionWorkbench/modules")
+        return legacyMods
     }
 
     var isIsolatedStateMode: Bool {
@@ -163,6 +210,9 @@ final class EwctlBridge: @unchecked Sendable {
         }
         if let py = EwctlBridge.envValue(["MF_VENV_PYTHON", "EW_VENV_PYTHON"], in: environment) {
             flags += ["--python", py]
+        }
+        if let modsDir = EwctlBridge.envValue(["MF_MODULES_DIR", "EW_MODULES_DIR"], in: environment) {
+            flags += ["--modules-dir", modsDir]
         }
         return flags
     }

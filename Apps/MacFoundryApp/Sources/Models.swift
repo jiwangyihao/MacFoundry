@@ -469,7 +469,13 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
         enabled = (try c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
         installedPath = try c.decodeIfPresent(String.self, forKey: .installedPath)
         config = (try c.decodeIfPresent([String: JSONValue].self, forKey: .config)) ?? [:]
-        runtimeState = try c.decodeIfPresent(String.self, forKey: .runtimeState)
+        if let stateStr = try? c.decodeIfPresent(String.self, forKey: .runtimeState) {
+            runtimeState = stateStr
+        } else if let stateObj = try? c.decodeIfPresent([String: JSONValue].self, forKey: .runtimeState) {
+            runtimeState = stateObj["state"]?.stringValue
+        } else {
+            runtimeState = nil
+        }
         source = (try c.decodeIfPresent(String.self, forKey: .source)) ?? "ewctl"
     }
 
