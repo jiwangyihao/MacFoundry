@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene-and-python-tests:
+    name: OSS Hygiene & Python Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify open-source hygiene and MPL-2.0 license
+        run: python3 -m unittest discover -s Tests -p test_oss_hygiene.py -v
+
+      - name: Syntax-check Python runtime and shell entry points
+        run: |
+          python3 -m py_compile Runtime/ew_framework/*.py Scripts/mac_regression.py Scripts/package_release.py Tests/test_*.py
+          bash -n Scripts/macfoundry
+          bash -n Scripts/ewctl
+          bash -n Scripts/ew-dock-service.sh
+
+      - name: Run offline Python test suite
+        env:
+          PYTHONPATH: ${{ github.workspace }}/Runtime
+        run: |
+          python3 -m unittest discover -s Tests -p test_runtime_admission.py -v
+          python3 -m unittest discover -s Tests -p test_runtime_daemon.py -v
+          python3 -m unittest discover -s Tests -p test_launchagent_and_policy.py -v
+          python3 -m unittest discover -s Tests -p test_ewctl_and_debounce.py -v
+          python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
+          python3 -m unittest discover -s Tests -p test_packaging.py -v
+
+      - name: Verify macfoundry CLI and ewctl compatibility symlink
+        run: |
+          test -L Scripts/ewctl
+          ./Scripts/macfoundry --help >/dev/null
+          ./Scripts/ewctl --help >/dev/null
+
+  macos-arm64-offline:
+    name: macOS arm64 Offline Toolchain & Packaging
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify open-source hygiene
+        run: python3 -m unittest discover -s Tests -p test_oss_hygiene.py -v
+
+      - name: Run macOS module toolchain and DMG packaging tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/Runtime
+        run: |
+          python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
+          python3 -m unittest discover -s Tests -p test_packaging.py -v
+          ruby -c Packaging/homebrew/macfoundry.rb

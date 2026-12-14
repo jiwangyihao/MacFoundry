@@ -1,0 +1,173 @@
+"""Tests for reproducible MacFoundry release packaging, SHA256SUMS, Homebrew formula, and GitHub workflows."""
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PACKAGER_PATH = REPO_ROOT / "Scripts" / "package_release.py"
+FORMULA_PATH = REPO_ROOT / "Packaging" / "homebrew" / "macfoundry.rb"
+
+
+def _load_packager():
+    spec = importlib.util.spec_from_file_location("package_release", str(PACKAGER_PATH))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ReleasePackagingTests(unittest.TestCase):
+    def test_deterministic_tarball_checksums_symlink_and_contents(self):
+        pkg = _load_packager()
+        with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
+            r1 = pkg.package_release(
+                version="v0.2.0",
+                output_dir=Path(td1),
+                repo_root=REPO_ROOT,
+                skip_dmg=True,
+            )
+            r2 = pkg.package_release(
+                version="v0.2.0",
+                output_dir=Path(td2),
+                repo_root=REPO_ROOT,
+                skip_dmg=True,
+            )
+            self.assertEqual(r1["tarball"]["name"], "MacFoundry-v0.2.0-macos-arm64.tar.gz")
+            self.assertEqual(r1["tarball"]["sha256"], r2["tarball"]["sha256"])
+            self.assertEqual(r1["tarball"]["sizeBytes"], r2["tarball"]["sizeBytes"])
+            self.assertEqual(len(r1["tarball"]["sha256"]), 64)
+
+            sums_text = Path(r1["sha256sumsPath"]).read_text(encoding="utf-8")
+            self.assertIn(f"{r1['tarball']['sha256']}  MacFoundry-v0.2.0-macos-arm64.tar.gz", sums_text)
+
+            with tarfile.open(r1["tarball"]["path"], "r:gz") as tf:
+                members = {m.name: m for m in tf.getmembers()}
+            prefix = "MacFoundry-v0.2.0-macos-arm64"
+            for expected in (
+                f"{prefix}/Scripts/macfoundry",
+                f"{prefix}/Scripts/ewctl",
+                f"{prefix}/Runtime/ew_framework/manifest.py",
+                f"{prefix}/Runtime/ew_framework/registry.py",
+                f"{prefix}/Runtime/ew_framework/ipc.py",
+                f"{prefix}/SDK/include/ew_module_sdk.h",
+                f"{prefix}/README.md",
+                f"{prefix}/README.zh-CN.md",
+                f"{prefix}/LICENSE",
+            ):
+                self.assertIn(expected, members)
+            self.assertTrue(members[f"{prefix}/Scripts/ewctl"].issym())
+            self.assertEqual(members[f"{prefix}/Scripts/ewctl"].linkname, "macfoundry")
+            for n in members:
+                self.assertNotIn("__pycache__", n)
+                self.assertNotIn("/.git/", n)
+                self.assertFalse(n.endswith(".pyc"))
+
+            formula = Path(r1["homebrewFormulaPaths"][0]).read_text(encoding="utf-8")
+            self.assertIn("class Macfoundry < Formula", formula)
+            self.assertIn(
+                "https://github.com/jiwangyihao/MacFoundry/releases/download/v0.2.0/MacFoundry-v0.2.0-macos-arm64.tar.gz",
+                formula,
+            )
+            tar_sha = r1["tarball"]["sha256"]
+            self.assertIn(f'sha256 "{tar_sha}"', formula)
+            self.assertIn('license "MPL-2.0"', formula)
+            self.assertIn('bin.install_symlink "macfoundry" => "ewctl"', formula)
+            self.assertNotIn("/Users/", formula)
+            self.assertNotIn("/root/", formula)
+
+    def test_tracked_homebrew_formula_and_github_workflows(self):
+        self.assertTrue(FORMULA_PATH.is_file())
+        rb_text = FORMULA_PATH.read_text(encoding="utf-8")
+        self.assertIn("class Macfoundry < Formula", rb_text)
+        self.assertIn("https://github.com/jiwangyihao/MacFoundry/releases/download/", rb_text)
+        self.assertIn('license "MPL-2.0"', rb_text)
+        self.assertRegex(rb_text, r'sha256 "[0-9a-f]{64}"')
+        self.assertNotIn("/Users/", rb_text)
+
+        ruby = shutil.which("ruby") or ("/usr/bin/ruby" if Path("/usr/bin/ruby").is_file() else None)
+        if ruby:
+            proc = subprocess.run([ruby, "-c", str(FORMULA_PATH)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        ci_yml = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+        rel_yml = REPO_ROOT / ".github" / "workflows" / "release.yml"
+        self.assertTrue(ci_yml.is_file())
+        self.assertTrue(rel_yml.is_file())
+        ci_text = ci_yml.read_text(encoding="utf-8")
+        rel_text = rel_yml.read_text(encoding="utf-8")
+        self.assertIn("test_oss_hygiene.py", ci_text)
+        self.assertIn("test_module_toolchain.py", ci_text)
+        self.assertIn("test_packaging.py", ci_text)
+        self.assertIn("Scripts/macfoundry", ci_text)
+        self.assertIn("macfoundry.rb", ci_text)
+        self.assertIn("package_release.py", rel_text)
+        self.assertIn("MacFoundry-", rel_text)
+        self.assertIn("SHA256SUMS.txt", rel_text)
+        self.assertIn('"v*"', rel_text)
+
+    def test_rejects_invalid_version_string(self):
+        pkg = _load_packager()
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                pkg.package_release(version="bad-version", output_dir=Path(td), repo_root=REPO_ROOT, skip_dmg=True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "hdiutil DMG build and verify runs on macOS")
+    def test_macos_hdiutil_dmg_build_and_verify(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            fake_app = tmp / "MacFoundry.app"
+            (fake_app / "Contents" / "MacOS").mkdir(parents=True)
+            (fake_app / "Contents" / "Info.plist").write_text(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>org.macfoundry.App</string></dict></plist>\n",
+                encoding="utf-8",
+            )
+            out_dir = tmp / "dist"
+            hb_out = tmp / "formula" / "macfoundry.rb"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(PACKAGER_PATH),
+                    "--version",
+                    "v0.2.0-test",
+                    "--output-dir",
+                    str(out_dir),
+                    "--include-app",
+                    str(fake_app),
+                    "--homebrew-out",
+                    str(hb_out),
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            res = json.loads(proc.stdout)
+            self.assertEqual(res["product"], "MacFoundry")
+            self.assertTrue(res["dmg"]["created"])
+            self.assertTrue(res["dmg"]["verified"])
+            self.assertEqual(res["dmg"]["volumeName"], "MacFoundry v0.2.0-test")
+            dmg_path = Path(res["dmg"]["dmgPath"])
+            self.assertEqual(dmg_path.name, "MacFoundry-v0.2.0-macos-arm64.dmg".replace("v0.2.0", "v0.2.0-test"))
+            self.assertTrue(dmg_path.is_file())
+            self.assertGreater(dmg_path.stat().st_size, 1024)
+            self.assertTrue(hb_out.is_file())
+            self.assertTrue(res["rubySyntaxCheck"]["ok"])
+
+            chk = subprocess.run(
+                ["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS.txt"],
+                cwd=str(out_dir),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(chk.returncode, 0, chk.stderr + chk.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

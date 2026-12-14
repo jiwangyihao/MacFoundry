@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Reproducible release packager for MacFoundry (tar.gz, macOS DMG, SHA256SUMS, Homebrew).
+
+Produces:
+- MacFoundry-<version>-macos-arm64.tar.gz  (bit-for-bit deterministic tar+gzip)
+- MacFoundry-<version>-macos-arm64.dmg     (macOS UDZO image verified via hdiutil verify)
+- SHA256SUMS.txt                           (standard sha256sum manifest)
+- macfoundry.rb                            (Homebrew formula pointing to GitHub Release)
+
+Strictly ordinary-user, zero hardcoded personal paths or machine names.
+"""
+import argparse
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+DEFAULT_REPO_SLUG = "jiwangyihao/MacFoundry"
+PRODUCT_NAME = "MacFoundry"
+FORMULA_FILENAME = "macfoundry.rb"
+FIXED_MTIME = 1704067200  # 2024-01-01T00:00:00Z for deterministic archives
+_VERSION_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$")
+
+INCLUDE_DIRS = (
+    "Scripts",
+    "Runtime",
+    "SDK",
+    "Modules",
+    "Sources",
+    "docs",
+    "Packaging",
+)
+
+INCLUDE_FILES = (
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "Makefile",
+)
+
+OPTIONAL_BUILD_ARTIFACTS = (
+    "build/ew-preflight",
+    "build/mf-catalog",
+    "build/dock-space-observer/space-observer",
+    "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib",
+    "build/dock-zero-slot/mc-controls",
+    "build/frida-verification/DockHealthProbe",
+)
+
+SKIP_DIR_NAMES = frozenset({"__pycache__", ".git", "build", ".build", ".venv", "node_modules", ".DS_Store"})
+SKIP_SUFFIXES = frozenset({".pyc", ".pyo", ".o", ".d"})
+
+
+def validate_version(version):
+    if not isinstance(version, str) or not _VERSION_RE.match(version):
+        raise ValueError(f"Invalid release version {version!r}; expected SemVer tag like 'v0.2.0'")
+    return version
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _should_skip_file(path):
+    if path.name == ".DS_Store":
+        return True
+    if path.suffix in SKIP_SUFFIXES:
+        return True
+    return False
+
+
+def _copy_tree_filtered(src_root, dst_root):
+    for dirpath, dirnames, filenames in os.walk(src_root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES)
+        rel_dir = Path(dirpath).relative_to(src_root)
+        out_dir = dst_root / rel_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for fn in sorted(filenames):
+            src_file = Path(dirpath) / fn
+            if _should_skip_file(src_file):
+                continue
+            dst_file = out_dir / fn
+            if src_file.is_symlink():
+                if dst_file.exists() or dst_file.is_symlink():
+                    dst_file.unlink()
+                os.symlink(os.readlink(src_file), dst_file)
+            elif src_file.is_file():
+                shutil.copy2(src_file, dst_file)
+
+
+def _copy_app_bundle(app_src, dst_parent):
+    src = Path(app_src).resolve()
+    if not src.is_dir() or not src.name.endswith(".app"):
+        raise FileNotFoundError(f"--include-app must point to an existing .app bundle directory: {src}")
+    dst = dst_parent / src.name
+    shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns(".DS_Store", "__pycache__", "*.pyc"))
+    return dst
+
+
+def stage_release_tree(repo_root, stage_dir, include_app=None):
+    repo = Path(repo_root).resolve()
+    stage = Path(stage_dir)
+    stage.mkdir(parents=True, exist_ok=True)
+
+    for fname in INCLUDE_FILES:
+        src = repo / fname
+        if src.is_file():
+            shutil.copy2(src, stage / fname)
+
+    for dname in INCLUDE_DIRS:
+        src_dir = repo / dname
+        if src_dir.is_dir():
+            _copy_tree_filtered(src_dir, stage / dname)
+
+    included_binaries = []
+    for rel in OPTIONAL_BUILD_ARTIFACTS:
+        src_bin = repo / rel
+        if src_bin.is_file():
+            dst_bin = stage / rel
+            dst_bin.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_bin, dst_bin)
+            included_binaries.append(rel)
+
+    included_app = None
+    if include_app is not None:
+        dst_app = _copy_app_bundle(include_app, stage)
+        included_app = dst_app.name
+
+    return {"includedBinaries": included_binaries, "includedApp": included_app}
+
+
+def _normalized_mode(path):
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        return 0o777
+    if stat.S_ISDIR(st.st_mode):
+        return 0o755
+    return 0o755 if (st.st_mode & 0o111) else 0o644
+
+
+def build_deterministic_tarball(stage_dir, top_prefix, out_tar_gz, mtime=FIXED_MTIME):
+    """Create a bit-for-bit reproducible .tar.gz archive from stage_dir."""
+    stage = Path(stage_dir)
+    out_path = Path(out_tar_gz)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(stage, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        cur = Path(dirpath)
+        rel_dir = cur.relative_to(stage)
+        if str(rel_dir) != ".":
+            entries.append((rel_dir.as_posix(), cur, True))
+        for fn in filenames:
+            fp = cur / fn
+            rel_f = fp.relative_to(stage)
+            entries.append((rel_f.as_posix(), fp, False))
+    entries.sort(key=lambda item: item[0])
+
+    with out_path.open("wb") as raw_fh:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, compresslevel=9, mtime=0) as gz_fh:
+            with tarfile.open(fileobj=gz_fh, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                root_ti = tarfile.TarInfo(name=top_prefix)
+                root_ti.type = tarfile.DIRTYPE
+                root_ti.mode = 0o755
+                root_ti.uid = 0
+                root_ti.gid = 0
+                root_ti.uname = ""
+                root_ti.gname = ""
+                root_ti.mtime = int(mtime)
+                tf.addfile(root_ti)
+
+                for rel_posix, fs_path, is_dir in entries:
+                    arcname = f"{top_prefix}/{rel_posix}"
+                    st = os.lstat(fs_path)
+                    ti = tarfile.TarInfo(name=arcname)
+                    ti.uid = 0
+                    ti.gid = 0
+                    ti.uname = ""
+                    ti.gname = ""
+                    ti.mtime = int(mtime)
+                    ti.mode = _normalized_mode(fs_path)
+                    if stat.S_ISLNK(st.st_mode):
+                        ti.type = tarfile.SYMTYPE
+                        ti.linkname = os.readlink(fs_path)
+                        tf.addfile(ti)
+                    elif is_dir:
+                        ti.type = tarfile.DIRTYPE
+                        tf.addfile(ti)
+                    else:
+                        ti.type = tarfile.REGTYPE
+                        ti.size = st.st_size
+                        with fs_path.open("rb") as src_fh:
+                            tf.addfile(ti, src_fh)
+    return out_path
+
+
+def build_macos_dmg(stage_dir, version, out_dmg, include_app=None):
+    """Create and verify a compressed macOS UDZO DMG via hdiutil."""
+    out_path = Path(out_dmg)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.exists():
+        out_path.unlink()
+
+    with tempfile.TemporaryDirectory(prefix="mf-dmg-stage-") as td:
+        dmg_root = Path(td) / f"{PRODUCT_NAME}-{version}"
+        dmg_root.mkdir(parents=True, exist_ok=True)
+        cli_dst = dmg_root / "CLI-SDK"
+        shutil.copytree(stage_dir, cli_dst, symlinks=True)
+        for top_doc in ("README.md", "README.zh-CN.md", "LICENSE"):
+            src_doc = Path(stage_dir) / top_doc
+            if src_doc.is_file():
+                shutil.copy2(src_doc, dmg_root / top_doc)
+        if include_app is not None:
+            bundled = cli_dst / Path(include_app).name
+            if bundled.is_dir():
+                shutil.move(str(bundled), str(dmg_root / bundled.name))
+
+        vol_name = f"{PRODUCT_NAME} {version}"
+        create_cmd = [
+            "/usr/bin/hdiutil",
+            "create",
+            "-volname",
+            vol_name,
+            "-srcfolder",
+            str(dmg_root),
+            "-ov",
+            "-format",
+            "UDZO",
+            str(out_path),
+        ]
+        c_proc = subprocess.run(create_cmd, capture_output=True, text=True, timeout=180)
+        if c_proc.returncode != 0:
+            raise RuntimeError(f"hdiutil create failed (exit {c_proc.returncode}): {c_proc.stderr or c_proc.stdout}")
+
+        v_proc = subprocess.run(["/usr/bin/hdiutil", "verify", str(out_path)], capture_output=True, text=True, timeout=120)
+        if v_proc.returncode != 0:
+            raise RuntimeError(f"hdiutil verify failed (exit {v_proc.returncode}): {v_proc.stderr or v_proc.stdout}")
+
+        return {
+            "dmgPath": str(out_path),
+            "volumeName": vol_name,
+            "verified": True,
+            "verifyOutput": (v_proc.stdout or v_proc.stderr).strip(),
+        }
+
+
+def render_homebrew_formula(version, tarball_sha256, repo_slug=DEFAULT_REPO_SLUG):
+    """Render a syntactically valid Homebrew formula pointing to GitHub Releases."""
+    validate_version(version)
+    clean_ver = version.lstrip("v")
+    url = f"https://github.com/{repo_slug}/releases/download/{version}/{PRODUCT_NAME}-{version}-macos-arm64.tar.gz"
+    homepage = f"https://github.com/{repo_slug}"
+    return f'''# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+class Macfoundry < Formula
+  desc "Modern Apple Silicon macOS plugin framework (MacForge successor), SDK v1, and Dock Zero-Slot"
+  homepage "{homepage}"
+  url "{url}"
+  version "{clean_ver}"
+  sha256 "{tarball_sha256}"
+  license "MPL-2.0"
+
+  depends_on :macos
+  depends_on arch: :arm64
+  depends_on "python@3.12"
+
+  def install
+    libexec.install %w[Scripts Runtime SDK Modules Sources docs LICENSE README.md README.zh-CN.md Makefile]
+    libexec.install "build" if Dir.exist?("build")
+    (bin/"macfoundry").write_env_script libexec/"Scripts/macfoundry",
+      MF_VENV_PYTHON: Formula["python@3.12"].opt_bin/"python3.12"
+    bin.install_symlink "macfoundry" => "ewctl"
+  end
+
+  def caveats
+    <<~EOS
+      MacFoundry runs strictly as an ordinary user (no sudo, no root daemon)
+      and keeps macOS Authenticated Root enabled.
+
+      Run preflight diagnostics:
+        macfoundry doctor
+
+      Install fail-closed user service (does not attach until explicit opt-in):
+        macfoundry install
+
+      Legacy compatibility alias `ewctl` is also linked to `macfoundry`.
+    EOS
+  end
+
+  test do
+    assert_match "new-module", shell_output("#{{bin}}/macfoundry --help")
+    assert_match "doctor", shell_output("#{{bin}}/ewctl --help")
+  end
+end
+'''
+
+
+def check_ruby_syntax(formula_path):
+    ruby = shutil.which("ruby") or ("/usr/bin/ruby" if Path("/usr/bin/ruby").is_file() else None)
+    if not ruby:
+        return {"checked": False, "ok": None, "reason": "ruby_not_installed"}
+    proc = subprocess.run([ruby, "-c", str(formula_path)], capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Ruby syntax check failed for {formula_path}: {proc.stderr or proc.stdout}")
+    return {"checked": True, "ok": True, "output": proc.stdout.strip()}
+
+
+def package_release(
+    *,
+    version,
+    output_dir,
+    repo_root=None,
+    include_app=None,
+    repo_slug=DEFAULT_REPO_SLUG,
+    homebrew_out=None,
+    skip_dmg=False,
+    platform_name=None,
+):
+    validate_version(version)
+    plat = platform_name if platform_name is not None else sys.platform
+    repo = Path(repo_root).resolve() if repo_root else Path(__file__).resolve().parents[1]
+    out_dir = Path(output_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    top_prefix = f"{PRODUCT_NAME}-{version}-macos-arm64"
+    tar_name = f"{top_prefix}.tar.gz"
+    dmg_name = f"{top_prefix}.dmg"
+    tar_path = out_dir / tar_name
+    dmg_path = out_dir / dmg_name
+
+    with tempfile.TemporaryDirectory(prefix="mf-release-stage-") as td:
+        stage_dir = Path(td) / "stage"
+        stage_info = stage_release_tree(repo, stage_dir, include_app=include_app)
+        build_deterministic_tarball(stage_dir, top_prefix, tar_path)
+        tar_sha = sha256_file(tar_path)
+
+        dmg_info = {"created": False, "verified": None, "reason": "skipped"}
+        dmg_sha = None
+        if not skip_dmg and plat == "darwin":
+            dmg_res = build_macos_dmg(stage_dir, version, dmg_path, include_app=include_app)
+            dmg_sha = sha256_file(dmg_path)
+            dmg_info = {"created": True, "sha256": dmg_sha, **dmg_res}
+        elif plat != "darwin":
+            dmg_info = {"created": False, "verified": None, "reason": "non_darwin_host"}
+
+    checksum_entries = [(tar_sha, tar_name)]
+    if dmg_sha is not None:
+        checksum_entries.append((dmg_sha, dmg_name))
+    checksum_entries.sort(key=lambda item: item[1])
+
+    sums_path = out_dir / "SHA256SUMS.txt"
+    sums_lines = [f"{digest}  {name}\n" for digest, name in checksum_entries]
+    sums_path.write_text("".join(sums_lines), encoding="utf-8")
+
+    formula_text = render_homebrew_formula(version, tar_sha, repo_slug=repo_slug)
+    out_formula = out_dir / FORMULA_FILENAME
+    out_formula.write_text(formula_text, encoding="utf-8")
+    written_formulas = [str(out_formula)]
+    if homebrew_out is not None:
+        hb_target = Path(homebrew_out)
+        if not hb_target.is_absolute():
+            hb_target = repo / hb_target
+        hb_target.parent.mkdir(parents=True, exist_ok=True)
+        hb_target.write_text(formula_text, encoding="utf-8")
+        written_formulas.append(str(hb_target))
+
+    ruby_check = check_ruby_syntax(out_formula)
+
+    return {
+        "schemaVersion": 1,
+        "product": PRODUCT_NAME,
+        "version": version,
+        "repoSlug": repo_slug,
+        "outputDir": str(out_dir),
+        "tarball": {"name": tar_name, "path": str(tar_path), "sha256": tar_sha, "sizeBytes": tar_path.stat().st_size},
+        "dmg": dmg_info,
+        "sha256sumsPath": str(sums_path),
+        "checksums": {name: digest for digest, name in checksum_entries},
+        "homebrewFormulaPaths": written_formulas,
+        "rubySyntaxCheck": ruby_check,
+        "stage": stage_info,
+    }
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Build reproducible MacFoundry release artifacts.")
+    ap.add_argument("--version", required=True, help="Release SemVer tag (e.g. v0.2.0)")
+    ap.add_argument("--output-dir", required=True, type=Path, help="Destination directory for release artifacts")
+    ap.add_argument("--repo-root", type=Path, default=None, help="Repository root directory")
+    ap.add_argument("--include-app", type=Path, default=None, help="Optional path to MacFoundry.app")
+    ap.add_argument("--homebrew-out", type=Path, default=None, help="Optional additional path to write Homebrew formula")
+    ap.add_argument("--repo-slug", default=DEFAULT_REPO_SLUG, help="GitHub owner/repo slug")
+    ap.add_argument("--skip-dmg", action="store_true", help="Skip macOS DMG generation even on darwin")
+    ap.add_argument("--json", action="store_true", help="Print JSON summary")
+    args = ap.parse_args(argv)
+
+    result = package_release(
+        version=args.version,
+        output_dir=args.output_dir,
+        repo_root=args.repo_root,
+        include_app=args.include_app,
+        repo_slug=args.repo_slug,
+        homebrew_out=args.homebrew_out,
+        skip_dmg=args.skip_dmg,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(f"Packaged {PRODUCT_NAME} {result['version']} -> {result['outputDir']}")
+        print(f"  tar.gz: {result['tarball']['name']}  sha256={result['tarball']['sha256']}")
+        if result["dmg"].get("created"):
+            print(f"  dmg:    {Path(result['dmg']['dmgPath']).name}  sha256={result['dmg']['sha256']} (verified={result['dmg']['verified']})")
+        print(f"  sums:   {result['sha256sumsPath']}")
+        print(f"  brew:   {', '.join(result['homebrewFormulaPaths'])}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

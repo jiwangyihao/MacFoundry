@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release SemVer tag (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-draft-release:
+    name: Build macOS arm64 Release Artifacts
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            REL_VER="${{ inputs.version }}"
+          else
+            REL_VER="${GITHUB_REF_NAME}"
+          fi
+          echo "version=${REL_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run OSS hygiene and offline unit tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/Runtime
+        run: |
+          python3 -m unittest discover -s Tests -p test_oss_hygiene.py -v
+          python3 -m unittest discover -s Tests -p test_runtime_admission.py -v
+          python3 -m unittest discover -s Tests -p test_launchagent_and_policy.py -v
+          python3 -m unittest discover -s Tests -p test_ewctl_and_debounce.py -v
+          python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
+          python3 -m unittest discover -s Tests -p test_packaging.py -v
+
+      - name: Build offline core macOS binaries
+        run: make catalog preflight dock-observer sdk-example dock-zero-slot
+
+      - name: Package deterministic MacFoundry tarball, DMG, SHA256SUMS, and Homebrew formula
+        run: |
+          APP_ARG=()
+          if [ -d "build/MacFoundry.app" ]; then
+            APP_ARG=(--include-app "build/MacFoundry.app")
+          elif [ -d "build/ExtensionWorkbench.app" ]; then
+            APP_ARG=(--include-app "build/ExtensionWorkbench.app")
+          fi
+          python3 Scripts/package_release.py \
+            --version "${{ steps.ver.outputs.version }}" \
+            --output-dir dist \
+            --homebrew-out Packaging/homebrew/macfoundry.rb \
+            "${APP_ARG[@]}" \
+            --json
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+          ruby -c Packaging/homebrew/macfoundry.rb
+
+      - name: Upload workflow release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MacFoundry-${{ steps.ver.outputs.version }}-macos-arm64
+          path: |
+            dist/MacFoundry-*-macos-arm64.tar.gz
+            dist/MacFoundry-*-macos-arm64.dmg
+            dist/SHA256SUMS.txt
+            dist/macfoundry.rb
+
+      - name: Create or update draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/MacFoundry-${TAG}-macos-arm64.tar.gz \
+              dist/MacFoundry-${TAG}-macos-arm64.dmg \
+              dist/SHA256SUMS.txt \
+              dist/macfoundry.rb \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/MacFoundry-${TAG}-macos-arm64.tar.gz \
+              dist/MacFoundry-${TAG}-macos-arm64.dmg \
+              dist/SHA256SUMS.txt \
+              dist/macfoundry.rb \
+              --draft \
+              --title "MacFoundry ${TAG}" \
+              --generate-notes
+          fi
