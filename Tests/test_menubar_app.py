@@ -126,6 +126,23 @@ class MenubarAppContractTests(unittest.TestCase):
             for required in ("sip_debugging", "authenticated_root", "boot_args", "clang", "frida_venv", "core_binaries", "dock_identity"):
                 self.assertIn(required, check_names)
 
+    def test_installed_doctor_never_borrows_an_unrelated_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            legacy = home / "Developer" / "ExtensionWorkbench" / "build" / "frida-verify-venv" / "bin" / "python"
+            legacy.parent.mkdir(parents=True)
+            legacy.symlink_to(sys.executable)
+            root = home / ".local/share/MacFoundry/runtime"
+            root.mkdir(parents=True)
+            result = subprocess.run(
+                [sys.executable, "-m", "ew_framework", "ewctl", "--repo-root", str(root), "doctor", "--json"],
+                cwd=root, env={"HOME": tmp, "PATH": os.environ["PATH"], "PYTHONPATH": str(REPO_ROOT / "Runtime")},
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertIn(result.returncode, (0, 1), result.stderr)
+            checks = {check["name"]: check for check in json.loads(result.stdout)["checks"]}
+            self.assertEqual(checks["frida_venv"]["details"]["python"], sys.executable)
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS-only SwiftUI app build, codesign, and Swift parser tests")
     def test_macos_build_codesign_resolve_and_parser_boundaries(self):
         with tempfile.TemporaryDirectory(prefix="mf-app-build-") as tmp:

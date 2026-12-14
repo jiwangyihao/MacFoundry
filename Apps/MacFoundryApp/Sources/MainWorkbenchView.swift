@@ -66,8 +66,15 @@ struct MainWorkbenchView: View {
                         .foregroundStyle(badgeColor)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("MacFoundry")
-                        .font(.title3.weight(.semibold))
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("MacFoundry")
+                            .font(.title3.weight(.semibold))
+                        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                            Text("v\(version)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     HStack(spacing: 6) {
                         Circle()
                             .fill(badgeColor)

@@ -83,7 +83,7 @@ check-module-toolchain:
 check-packaging:
 	python3 -m unittest discover -s Tests -p test_packaging.py -v
 
-RELEASE_VERSION ?= v0.2.0
+RELEASE_VERSION ?= v$(shell python3 -c 'import plistlib; print(plistlib.load(open("Apps/MacFoundryApp/Resources/Info.plist", "rb"))["CFBundleShortVersionString"])')
 RELEASE_OUT ?= $(CURDIR)/build/release
 package-release:
 	@APP_FLAG=""; if [ -d "$(CURDIR)/build/manager-app/MacFoundry.app" ]; then APP_FLAG="--include-app $(CURDIR)/build/manager-app/MacFoundry.app"; fi; \

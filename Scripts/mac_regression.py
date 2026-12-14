@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -580,14 +581,17 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
             )
             steps.append(app_build)
             if app_build["passed"]:
-                rel_dir = managed_dir / "build/release-v0.2.0"
+                app = managed_dir / "build/manager-app/MacFoundry.app"
+                with (app / "Contents/Info.plist").open("rb") as handle:
+                    release = "v" + plistlib.load(handle)["CFBundleShortVersionString"]
+                rel_dir = managed_dir / f"build/release-{release}"
                 pkg_step = run_step(
-                    "live-package-v0.2.0-with-app",
+                    f"live-package-{release}-with-app",
                     [
                         system_python, "Scripts/package_release.py",
-                        "--version", "v0.2.0",
+                        "--version", release,
                         "--output-dir", str(rel_dir),
-                        "--include-app", str(managed_dir / "build/manager-app/MacFoundry.app"),
+                        "--include-app", str(app),
                         "--json",
                     ],
                     cwd=managed_dir, timeout=180, parse_json=True,
@@ -610,7 +614,7 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
                 steps.append(pkg_step)
                 if pkg_step["passed"]:
                     steps.append(run_step(
-                        "live-verify-v0.2.0-sha256sums",
+                        f"live-verify-{release}-sha256sums",
                         ["/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS.txt"],
                         cwd=rel_dir, timeout=30,
                     ))

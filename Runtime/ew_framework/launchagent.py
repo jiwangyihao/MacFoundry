@@ -66,9 +66,6 @@ def default_venv_python(repo_root):
     local_venv = Path(repo_root) / "build" / "frida-verify-venv" / "bin" / "python"
     if local_venv.is_file():
         return local_venv
-    managed_venv = Path.home() / "Developer" / "ExtensionWorkbench" / "build" / "frida-verify-venv" / "bin" / "python"
-    if managed_venv.is_file():
-        return managed_venv
     return Path(sys.executable)
 
 

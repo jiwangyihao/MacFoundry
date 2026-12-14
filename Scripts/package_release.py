@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import stat
@@ -354,6 +355,13 @@ def package_release(
     with tempfile.TemporaryDirectory(prefix="mf-release-stage-") as td:
         stage_dir = Path(td) / "stage"
         stage_info = stage_release_tree(repo, stage_dir, include_app=include_app)
+        if stage_info["includedApp"]:
+            plist = stage_dir / stage_info["includedApp"] / "Contents" / "Info.plist"
+            with plist.open("rb") as handle:
+                app_version = plistlib.load(handle).get("CFBundleShortVersionString")
+            # A prerelease suffix belongs to the archive tag, not the numeric bundle version.
+            if app_version != version[1:].partition("-")[0]:
+                raise ValueError(f"App CFBundleShortVersionString {app_version!r} does not match release {version}")
         build_deterministic_tarball(stage_dir, top_prefix, tar_path)
         tar_sha = sha256_file(tar_path)
 

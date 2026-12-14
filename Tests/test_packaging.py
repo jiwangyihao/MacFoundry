@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -116,16 +117,35 @@ class ReleasePackagingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pkg.package_release(version="bad-version", output_dir=Path(td), repo_root=REPO_ROOT, skip_dmg=True)
 
+    def test_bundle_version_must_match_release_before_writing_archive(self):
+        pkg = _load_packager()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = root / "MacFoundry.app"
+            (app / "Contents").mkdir(parents=True)
+            plist = app / "Contents/Info.plist"
+            out = root / "dist"
+            for info in ({}, {"CFBundleShortVersionString": "0.2.0"}):
+                plist.write_bytes(plistlib.dumps(info))
+                with self.subTest(info=info), self.assertRaisesRegex(ValueError, "CFBundleShortVersionString"):
+                    pkg.package_release(version="v0.2.1", output_dir=out, repo_root=root, include_app=app, skip_dmg=True)
+                self.assertFalse(any(out.glob("*.tar.gz")))
+            plist.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "0.2.1"}))
+            result = pkg.package_release(version="v0.2.1-rc1", output_dir=out, repo_root=root, include_app=app, skip_dmg=True)
+            with tarfile.open(result["tarball"]["path"]) as archive:
+                path = "MacFoundry-v0.2.1-rc1-macos-arm64/MacFoundry.app/Contents/Info.plist"
+                self.assertEqual(archive.extractfile(path).read(), plist.read_bytes())
+
     @unittest.skipUnless(sys.platform == "darwin", "hdiutil DMG build and verify runs on macOS")
     def test_macos_hdiutil_dmg_build_and_verify(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             fake_app = tmp / "MacFoundry.app"
             (fake_app / "Contents" / "MacOS").mkdir(parents=True)
-            (fake_app / "Contents" / "Info.plist").write_text(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>org.macfoundry.App</string></dict></plist>\n",
-                encoding="utf-8",
-            )
+            (fake_app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": "org.macfoundry.App",
+                "CFBundleShortVersionString": "0.2.0",
+            }))
             out_dir = tmp / "dist"
             hb_out = tmp / "formula" / "macfoundry.rb"
             proc = subprocess.run(
