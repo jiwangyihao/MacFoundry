@@ -5,7 +5,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-0A84FF?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="macOS 14+ Apple Silicon" />
-    <img src="https://img.shields.io/badge/Release-v0.2.0-10B981?style=for-the-badge" alt="Release v0.2.0" />
+    <img src="https://img.shields.io/badge/Release-v0.2.1-10B981?style=for-the-badge" alt="Release v0.2.1" />
     <img src="https://img.shields.io/badge/License-MPL--2.0-8B5CF6?style=for-the-badge" alt="License MPL-2.0" />
     <img src="https://img.shields.io/badge/Zero_sudo-SSV_Intact-0EA5E9?style=for-the-badge" alt="无 sudo · 保留 Authenticated Root" />
     <img src="https://img.shields.io/badge/SwiftUI_%2B_ABI_v1-C%2FObjC%2FSwift-F59E0B?style=for-the-badge&amp;logo=swift&amp;logoColor=white" alt="SwiftUI + C/ObjC/Swift ABI v1" />
@@ -72,7 +72,7 @@
 
 ### 方式 A — 下载 `MacFoundry.app` 安装包（DMG）
 
-前往 [GitHub Releases](https://github.com/jiwangyihao/MacFoundry/releases) 下载 **`MacFoundry-v0.2.0-macos-arm64.dmg`**，将 **`MacFoundry.app`** 拖入 `/Applications` 即可启动。
+前往 [GitHub Releases](https://github.com/jiwangyihao/MacFoundry/releases) 下载 **`MacFoundry-v0.2.1-macos-arm64.dmg`**，将 **`MacFoundry.app`** 拖入 `/Applications` 即可启动。
 
 ### 方式 B — Homebrew 安装
 

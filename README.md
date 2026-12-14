@@ -5,7 +5,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-0A84FF?style=for-the-badge&amp;logo=apple&amp;logoColor=white" alt="macOS 14+ Apple Silicon" />
-    <img src="https://img.shields.io/badge/Release-v0.2.0-10B981?style=for-the-badge" alt="Release v0.2.0" />
+    <img src="https://img.shields.io/badge/Release-v0.2.1-10B981?style=for-the-badge" alt="Release v0.2.1" />
     <img src="https://img.shields.io/badge/License-MPL--2.0-8B5CF6?style=for-the-badge" alt="License MPL-2.0" />
     <img src="https://img.shields.io/badge/Zero_sudo-SSV_Intact-0EA5E9?style=for-the-badge" alt="Zero sudo · Authenticated Root Enabled" />
     <img src="https://img.shields.io/badge/SwiftUI_%2B_ABI_v1-C%2FObjC%2FSwift-F59E0B?style=for-the-badge&amp;logo=swift&amp;logoColor=white" alt="SwiftUI + C/ObjC/Swift ABI v1" />
@@ -72,7 +72,7 @@ Bring **Windows-style current-Space window semantics** directly to **Apple's nat
 
 ### Option A — Download `MacFoundry.app` DMG
 
-Grab **`MacFoundry-v0.2.0-macos-arm64.dmg`** from [GitHub Releases](https://github.com/jiwangyihao/MacFoundry/releases), drag **`MacFoundry.app`** to `/Applications`, and launch.
+Grab **`MacFoundry-v0.2.1-macos-arm64.dmg`** from [GitHub Releases](https://github.com/jiwangyihao/MacFoundry/releases), drag **`MacFoundry.app`** to `/Applications`, and launch.
 
 ### Option B — Homebrew
 
