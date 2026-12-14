@@ -62,11 +62,11 @@ struct CatalogCheck {
         }
         print("Fixture-matched (\(matched.count)): \(matched.sorted())")
         print("No verification evidence: \(associations.filter { $0.verification == nil }.map(\.id).sorted())")
-        let firstBatch = Set(["com.macfoundry.no-shadows", "com.macfoundry.window-title-hider",
-                              "com.macfoundry.window-icon-hider"])
+        // The rebuilt title module has fixture evidence, not the old image's direct App checks.
+        let directChecks = Set(["com.macfoundry.no-shadows", "com.macfoundry.window-icon-hider"])
         for package in packages {
             let hosts = package.directSDKHosts
-            if firstBatch.contains(package.id) && package.status == .verified {
+            if directChecks.contains(package.id) && package.status == .verified {
                 guard hosts.count == 2, hosts.allSatisfy({ $0.steps == 13 }),
                       hosts.first(where: { $0.bundleId == "com.apple.TextEdit" })?.proxyHiddenAtBaseline == false,
                       hosts.first(where: { $0.bundleId == "com.apple.Preview" })?.proxyHiddenAtBaseline == true

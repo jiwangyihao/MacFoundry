@@ -936,29 +936,12 @@
         "group": "classic-window-modules",
         "verification": {
           "manifestSHA256": "66c8e64b2163c9316363ce495079d6114d5078c556a98d563cb10219d07202d8",
-          "binarySHA256": "338e3ffc684933684596d9acbf2ee97bfd9d8f0f9b8f146253a17c185e082a7b",
+          "binarySHA256": "43ba34ef39214472086e47a11f666e742218f2d2c613881868989dbedbae73c4",
           "host": "com.macfoundry.ecosystem.fixture",
           "receiptSHA256": {
-            "acceptance.json": "9e7d8307a644e2d3f6bb6552e9f6e53148b270e96c652376055dde8d9ae9477e",
-            "ecosystem-fixture/result-arm64.json": "d7035ce0e9dd5814ac5c841b535a7765da9de992921f7331019501d009ac4aef",
-            "ecosystem-fixture/result-arm64e.json": "748cd6bfca38729c861123245f0ba65b905d1af7a366ae217a16138bfa76b329"
-          },
-          "directSDK": {
-            "summarySHA256": "ec4e90ca27d7878111c922f23cf6b014bd25ec83bb49bf686e23622c2137b7a9",
-            "hosts": [
-              {
-                "bundleId": "com.apple.TextEdit",
-                "steps": 13,
-                "proxyHiddenAtBaseline": false,
-                "restoredImageSHA256": "a0891b2cb319f7a22f2815c531c8854060c81ff545e9101e44d5789890467c9b"
-              },
-              {
-                "bundleId": "com.apple.Preview",
-                "steps": 13,
-                "proxyHiddenAtBaseline": true,
-                "restoredImageSHA256": "367e2b16d1d57297a1ba8c082d54f4ab1979a13eae53bd0578f55dc762b8d79f"
-              }
-            ]
+            "acceptance.json": "9f2e601ea77dd8abaa30b509ec6b432ca87458895bed9e438cca9300976d495a",
+            "ecosystem-fixture/result-arm64.json": "bb57711d8b8a87a72e92e3087be94efbaa8300610fa7037601792bbf312d0e4d",
+            "ecosystem-fixture/result-arm64e.json": "b856e98ab469063ffaa4b4bcf057a2826993e8dbd0ab86277d2b2c145e10e54f"
           }
         }
       }

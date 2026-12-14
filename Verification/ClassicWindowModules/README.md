@@ -14,8 +14,8 @@ evidence for this host. The native tests also reject the old Dock fixture ID at 
 
 Each JSON `windowStates` item contains the step, window number, preserved document/name/AX
 fields, and `actual` / `expected` arrays in `windowStateFields` order. Recompute equality
-for every item, not just the aggregate `ok` flag. The final fixture also compares all five
-method implementations to their pre-load pointers.
+for every item, not just the aggregate `ok` flag. The fixture rebuilds a document titlebar,
+checks proxy-button restoration, and compares all six method implementations to their pre-load pointers.
 
 `sdkWindowDiagnostics` contains real ABI v1 `status.metrics.windows` receipts for
 enabled and independently disabled modules. Each window exposes only `windowNumber`,

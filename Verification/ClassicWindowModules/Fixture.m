@@ -34,8 +34,8 @@ static NSMutableArray *scenarios;
 static NSMutableArray *traces;
 static NSMutableArray *diagnosticReceipts;
 static NSString *step = @"basic";
-static SEL selectors[5];
-static IMP baselineIMPs[5];
+static SEL selectors[6];
+static IMP baselineIMPs[6];
 
 static void captureIMPs(BOOL verify) {
     selectors[0] = @selector(setHasShadow:);
@@ -43,7 +43,8 @@ static void captureIMPs(BOOL verify) {
     selectors[2] = @selector(standardWindowButton:);
     selectors[3] = @selector(orderWindow:relativeTo:);
     selectors[4] = @selector(setHidden:);
-    for (int i = 0; i < 5; ++i) {
+    selectors[5] = @selector(setStyleMask:);
+    for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); ++i) {
         Class cls = i == 4 ? NSView.class : NSWindow.class;
         IMP current = method_getImplementation(class_getInstanceMethod(cls, selectors[i]));
         if (verify) REQUIRE(current == baselineIMPs[i]);
@@ -220,6 +221,11 @@ static void basicAndConfig(void) {
     effective(fresh, YES, YES, YES);
     [fresh close]; fresh = nil;
     metadata(old);
+    // A hidden title at construction time can leave the new titlebar without a document proxy.
+    old.styleMask &= ~NSWindowStyleMaskTitled;
+    old.styleMask |= NSWindowStyleMaskTitled;
+    REQUIRE([old standardWindowButton:NSWindowDocumentIconButton] != nil);
+    checkpoint(old, @"rebuilt-titlebar", NO, NSWindowTitleHidden, YES);
     for (int i = 0; i < 3; ++i) {
         REQUIRE(mods[i].configure("{\"unknown\":true}") == EW_ERR_INVALID_ARG);
         char numeric[80]; snprintf(numeric, sizeof(numeric), "{\"%s\":1}", keys[i]);
@@ -228,6 +234,7 @@ static void basicAndConfig(void) {
         configure(i, NO);
     }
     step = @"all-hot-config-false";
+    REQUIRE([old standardWindowButton:NSWindowDocumentIconButton] != nil);
     effective(old, NO, NO, NO);
     for (int i = 0; i < 3; ++i) configure(i, YES);
     step = @"all-hot-config-true";
