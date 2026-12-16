@@ -394,6 +394,8 @@ class ModuleRegistry:
         except ValueError as exc:
             raise ValidationError("Installed module entry escapes its directory") from exc
         digest = sha256_file(source)
+        if manifest.get("native") and digest != manifest["native"]["binarySHA256"]:
+            raise ValidationError("Native module changed since its verified build; rebuild and reinstall before staging")
         if expected_sha256 is None or validate_sha256(expected_sha256) != digest:
             raise ValidationError("Reviewed SHA-256 changed or was not supplied")
         decision = self.admission_store.evaluate(mid, target, code_sha256=digest)

@@ -37,6 +37,54 @@ func emit(_ value: [String: Any]) throws {
     print(String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self))
 }
 func settle(_ seconds: Double = 0.2) { RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds)) }
+let noActivate = ProcessInfo.processInfo.environment["MF_NO_ACTIVATE"] == "1"
+func currentFrontmostPID() -> Int32 { NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1 }
+func requireForegroundUnchanged(_ before: Int32, _ context: String) throws {
+    guard noActivate, before > 0 else { return }
+    let now = currentFrontmostPID()
+    try require(now == before, "Foreground changed during \(context): before=\(before) now=\(now)")
+}
+func processStartIdentity(_ app: NSRunningApplication) throws -> Any {
+    if let d = app.launchDate { return d.timeIntervalSince1970 }
+    let (rc, out) = try command("/bin/ps", ["-p", String(app.processIdentifier), "-o", "lstart="])
+    let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
+    try require(rc == 0 && !trimmed.isEmpty, "Cannot read process start time for PID \(app.processIdentifier)")
+    return "ps:" + trimmed
+}
+func processStartMatches(_ app: NSRunningApplication, _ recorded: Any?) -> Bool {
+    if let expected = recorded as? Double, let d = app.launchDate { return d.timeIntervalSince1970 == expected }
+    if let expected = recorded as? String, let actual = try? processStartIdentity(app) as? String { return actual == expected }
+    return false
+}
+func cgsWindowSpaces(_ windowNumber: Int) -> [String: Any] {
+    guard let h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY) else {
+        return ["available": false]
+    }
+    typealias MainConnFn = @convention(c) () -> Int32
+    typealias ActiveSpaceFn = @convention(c) (Int32) -> UInt64
+    typealias ManagedSpacesFn = @convention(c) (Int32) -> Unmanaged<CFArray>?
+    typealias CopySpacesForWinsFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    guard let pConn = dlsym(h, "CGSMainConnectionID"),
+          let pActive = dlsym(h, "CGSGetActiveSpace"),
+          let pManaged = dlsym(h, "CGSCopyManagedDisplaySpaces"),
+          let pWinSpaces = dlsym(h, "CGSCopySpacesForWindows") else {
+        return ["available": false]
+    }
+    let mainConn = unsafeBitCast(pConn, to: MainConnFn.self)
+    let activeSpace = unsafeBitCast(pActive, to: ActiveSpaceFn.self)
+    let managed = unsafeBitCast(pManaged, to: ManagedSpacesFn.self)
+    let winSpaces = unsafeBitCast(pWinSpaces, to: CopySpacesForWinsFn.self)
+    let cid = mainConn()
+    let active = activeSpace(cid)
+    var allSpaces: [UInt64] = []
+    if let displays = managed(cid)?.takeRetainedValue() as? [[String: Any]] {
+        allSpaces = displays.flatMap { ($0["Spaces"] as? [[String: Any]] ?? []).compactMap { ($0["id64"] as? NSNumber)?.uint64Value } }
+    }
+    let ids = [NSNumber(value: windowNumber)] as CFArray
+    let bound = (winSpaces(cid, 0x7, ids)?.takeRetainedValue() as? [NSNumber])?.map { $0.uint64Value } ?? []
+    return ["available": true, "activeSpace": active, "allSpaces": allSpaces, "windowSpaces": bound,
+            "coversAllSpaces": !allSpaces.isEmpty && Set(allSpaces).isSubset(of: Set(bound))]
+}
 func pdf(_ path: URL, _ text: String) throws {
     var box = CGRect(x: 0, y: 0, width: 420, height: 560)
     guard let consumer = CGDataConsumer(url: path as CFURL), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { throw Failure(message: "Cannot create owned PDF") }
@@ -67,9 +115,10 @@ func cgInfo(_ number: Int) throws -> [String: Any] {
 }
 func inspect(_ host: [String: Any], _ root: URL) throws -> (NSRunningApplication, AXUIElement, [String: Any]) {
     guard let target = host["bundleId"] as? String, let appPath = targets[target], let pid = host["pid"] as? Int,
-          let start = host["processStart"] as? Double, let path = host["documentPath"] as? String,
+          let path = host["documentPath"] as? String,
           let app = NSRunningApplication(processIdentifier: pid_t(pid)), app.bundleIdentifier == target,
-          canonical(app.bundleURL!) == canonical(URL(fileURLWithPath: appPath)), app.launchDate?.timeIntervalSince1970 == start else { throw Failure(message: "Owned PID/start/App identity changed") }
+          canonical(app.bundleURL!) == canonical(URL(fileURLWithPath: appPath)),
+          processStartMatches(app, host["processStart"]) else { throw Failure(message: "Owned PID/start/App identity changed") }
     let document = canonical(URL(fileURLWithPath: path))
     try require(document.path.hasPrefix(canonical(root).path + "/"), "Document outside this run")
     let (uidRC, uid) = try command("/bin/ps", ["-p", String(pid), "-o", "uid="])
@@ -79,6 +128,7 @@ func inspect(_ host: [String: Any], _ root: URL) throws -> (NSRunningApplication
     let windows = attribute(appElement, kAXWindowsAttribute) as? [AXUIElement] ?? []
     let matching = windows.filter { window in
         if let url = documentURL(attribute(window, kAXDocumentAttribute)), canonical(url) == document { return true }
+        if target == "com.apple.finder" && (attribute(window, kAXTitleAttribute) as? String ?? "") == document.lastPathComponent { return true }
         return target == "com.apple.Terminal" && (attribute(window, kAXTitleAttribute) as? String ?? "").contains(host["runID"] as! String)
     }
     guard let window = matching.first, matching.count == 1 else { throw Failure(message: "Expected one owned document window, found \(matching.count)") }
@@ -483,6 +533,89 @@ func terminalSelection(_ app: NSRunningApplication, _ window: AXUIElement, _ roo
             "otherTerminalSessionsRead":false]
 }
 
+func bgMenuFinder(_ app: NSRunningApplication, _ target: String, _ frontBefore: Int32) throws -> [String: Any] {
+    let application = AXUIElementCreateApplication(app.processIdentifier)
+    guard let bar = attribute(application, kAXMenuBarAttribute) else { throw Failure(message: "Own menu bar unavailable") }
+    let topItems = children(bar as! AXUIElement)
+    try require(topItems.count >= 2, "App menu absent")
+    let appSubmenuItems = descendants(topItems[1], 0).filter { (attribute($0, kAXRoleAttribute) as? String) == kAXMenuItemRole }
+    guard let launcherItem = appSubmenuItems.first(where: { (attribute($0, kAXTitleAttribute) as? String ?? "").contains("Find Menu Command") }) else {
+        throw Failure(message: "MenuFinder launcher item absent from App submenu")
+    }
+    let title = attribute(launcherItem, kAXTitleAttribute) as? String ?? ""
+    let pressErr = AXUIElementPerformAction(launcherItem, kAXPressAction as CFString)
+    settle(0.3)
+    try requireForegroundUnchanged(frontBefore, "bg-menu-finder")
+    return ["launcherFound": true, "launcherTitle": title, "axPressError": Int(pressErr.rawValue),
+            "foregroundUnchanged": currentFrontmostPID() == frontBefore]
+}
+
+func terminalSelectionBg(_ app: NSRunningApplication, _ window: AXUIElement, _ host: [String: Any], _ root: URL, _ frontBefore: Int32) throws -> [String: Any] {
+    guard let winNum = host["windowNumber"] as? Int, winNum > 0 else { throw Failure(message: "Missing Terminal windowNumber") }
+    guard let area = descendants(window).first(where: { attribute($0, kAXRoleAttribute) as? String == "AXTextArea" }),
+          let text = attribute(area, kAXValueAttribute) as? String else { throw Failure(message: "Own Terminal text area unavailable") }
+    let canary = "MACFOUNDRY_SELECTION_" + root.lastPathComponent
+    let range = (text as NSString).range(of: canary)
+    try require(range.location != NSNotFound, "Generated selection canary absent from our Terminal window")
+    let winFrame = try geometry(window)
+    let pasteboard = NSPasteboard.general
+    let environment = ProcessInfo.processInfo.environment
+    guard let repo = environment["MF_REPO_ROOT"], !repo.isEmpty,
+          let python = environment["MF_VENV_PYTHON"], !python.isEmpty else {
+        throw Failure(message: "The test runner must supply MF_REPO_ROOT and MF_VENV_PYTHON")
+    }
+    let script = URL(fileURLWithPath: repo).appendingPathComponent("Verification/RealHostAcceptance/run.py").path
+    func dragLocal(_ loc: Int, _ count: Int, checking checkBoard: () throws -> Void) throws -> SelectionObservation {
+        var selected = CFRange(location: loc, length: count)
+        let parameter = AXValueCreate(.cfRange, &selected)!
+        var value: CFTypeRef?
+        try require(AXUIElementCopyParameterizedAttributeValue(area, "AXBoundsForRange" as CFString, parameter, &value) == .success && value != nil, "Own selection range geometry unavailable")
+        var box = CGRect.zero
+        try require(AXValueGetValue(value as! AXValue, .cgRect, &box) && box.width > 0 && box.height > 0, "Own canary has no visible geometry")
+        // Convert AX top-left screen coordinates to AppKit bottom-left window coordinates
+        let x1 = box.minX - winFrame.minX + 1.0
+        let x2 = box.maxX - winFrame.minX - 1.0
+        let y = winFrame.height - (box.midY - winFrame.minY)
+        try checkBoard()
+        try requireForegroundUnchanged(frontBefore, "terminal-selection-bg-before-drag")
+        let (rc, out) = try command(python, [script, "terminal-drag", root.path, "com.apple.Terminal", "TerminalCopyOnSelect",
+            "--drag", "\(winNum),\(x1),\(y),\(x2),\(y)"])
+        try require(rc == 0, "Background Terminal NSEvent drag failed: " + out)
+        try requireForegroundUnchanged(frontBefore, "terminal-selection-bg-after-drag")
+        let generation = pasteboard.changeCount
+        settle(0.2)
+        return (generation, attribute(area, kAXSelectedTextAttribute) as? String)
+    }
+    func setCopy(_ enabled: Bool) throws {
+        let response = try registryOperation(root, "com.apple.Terminal", "TerminalCopyOnSelect", enabled ? "copy-on" : "copy-off")
+        try require((response["ipcResponse"] as? [String: Any])?["ok"] as? Bool == true, "Copy-on-select change was not acknowledged")
+    }
+    let recovery = try withSelectionCopy(pasteboard, canary: canary, select: { checkOriginal in
+        try dragLocal(range.location, range.length, checking: checkOriginal)
+    }, checkDisabled: { checkOwned in
+        try setCopy(false)
+        let result = Result {
+            try checkOwned()
+            // Clear the previous selection with a single click in empty space so TTView starts a fresh drag.
+            let clearX = max(20.0, winFrame.width - 30.0)
+            let clearY = 40.0
+            _ = try command(python, [script, "terminal-drag", root.path, "com.apple.Terminal", "TerminalCopyOnSelect",
+                "--drag", "\(winNum),\(clearX),\(clearY),\(clearX),\(clearY)"])
+            settle(0.1)
+            let shorter = try dragLocal(range.location, 10, checking: checkOwned)
+            try checkOwned()
+            try require(shorter.text == String(canary.prefix(10)), "Disabled selection did not select the shorter canary (got \(String(describing: shorter.text)))")
+        }
+        try setCopy(true)
+        try result.get()
+    })
+    try requireForegroundUnchanged(frontBefore, "terminal-selection-bg-end")
+    return ["enabledCanaryMatched":recovery.enabledMatch, "disabledClipboardUnchanged":recovery.disabledUnchanged,
+            "clipboardWriteBackSucceeded":recovery.writeBack, "clipboardRestored":recovery.exact,
+            "clipboardComparisonInMemory":true, "originalClipboardPersisted":false,
+            "otherTerminalSessionsRead":false, "foregroundUnchanged":currentFrontmostPID() == frontBefore]
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 do {
     if args.first == "clipboard-selftest" {
@@ -496,6 +629,7 @@ do {
     let directory = root.appendingPathComponent(target)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let hostFile = directory.appendingPathComponent("host.json")
+    let frontBefore = currentFrontmostPID()
     if mode == "launch" && target == "com.apple.finder" {
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: target).first else { throw Failure(message: "Finder singleton absent; never start it for this test") }
         let appURL = URL(fileURLWithPath: targets[target]!)
@@ -512,17 +646,20 @@ do {
         try require(existing == 0 || properties["windowNumber"] != nil, "Finder has \(existing) unowned windows and this package cannot select just our window; no module was loaded")
         let folder = directory.appendingPathComponent(root.lastPathComponent + "-folder")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let script = "tell application id \"com.apple.finder\" to make new Finder window to POSIX file \"\(folder.path)\""
+        let script = "tell application id \"com.apple.finder\" to id of (make new Finder window to POSIX file \"\(folder.path)\")"
         let (openRC, output) = try command("/usr/bin/osascript", ["-e", script])
         try require(openRC == 0, "Cannot open our Finder directory window: " + output)
+        try requireForegroundUnchanged(frontBefore, "finder-launch")
         var host: [String: Any] = ["runID":root.lastPathComponent, "bundleId":target,
-            "pid":Int(app.processIdentifier), "uid":Int(getuid()), "processStart":app.launchDate!.timeIntervalSince1970,
+            "pid":Int(app.processIdentifier), "uid":Int(getuid()), "processStart":try processStartIdentity(app),
             "appPath":appURL.path, "documentPath":folder.path, "createdNewInstance":false,
             "createdOwnWindow":true, "appleSignatureVerified":true]
+        if let wid = Int(output.trimmingCharacters(in: .whitespacesAndNewlines)), wid > 0 { host["windowNumber"] = wid }
         var found: [String: Any]?
         for _ in 0..<40 { if let value = try? inspect(host, root) { found = value.2; break }; settle(0.05) }
         guard let found else { throw Failure(message: "Finder did not expose our exact directory URL") }
         host["windowNumber"] = found["windowNumber"]; host["baseline"] = found
+        host["foregroundUnchanged"] = (currentFrontmostPID() == frontBefore)
         try save(host, hostFile); try emit(host); exit(0)
     }
     if mode == "launch" {
@@ -535,7 +672,11 @@ do {
         let document = directory.appendingPathComponent("\(runID).\(ext)")
         if ext == "pdf" { try pdf(document, runID) }
         else if ext == "command" {
-            let text = "#!/bin/sh\nprintf '\\033]0;\(runID)\\007\\nMACFOUNDRY_SELECTION_\(runID)\\n'\nread -r unused\n"
+            let stopPath = document.path + ".stop"
+            try? FileManager.default.removeItem(atPath: stopPath)
+            let text = noActivate
+                ? "#!/bin/sh\nprintf '\\033]0;\(runID)\\007\\nMACFOUNDRY_SELECTION_\(runID)\\n'\nwhile [ ! -f '\(stopPath)' ]; do sleep 0.2; done\n"
+                : "#!/bin/sh\nprintf '\\033]0;\(runID)\\007\\nMACFOUNDRY_SELECTION_\(runID)\\n'\nread -r unused\n"
             try text.write(to: document, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: document.path)
         } else { try ("\(runID)\nMacFoundry owned test document.\n").write(to: document, atomically: true, encoding: .utf8) }
@@ -543,19 +684,20 @@ do {
         let launcher = NSApplication.shared
         _ = launcher.setActivationPolicy(.accessory); launcher.finishLaunching()
         let config = NSWorkspace.OpenConfiguration(); config.createsNewApplicationInstance = true
-        config.activates = true; config.addsToRecentItems = false; config.arguments = ["-ApplePersistenceIgnoreState", "YES", "-AppleWindowTabbingMode", "manual"]
+        config.activates = !noActivate; config.addsToRecentItems = false; config.arguments = ["-ApplePersistenceIgnoreState", "YES", "-AppleWindowTabbingMode", "manual"]
         var child: NSRunningApplication?, error: Error?, done = false
         NSWorkspace.shared.open([document], withApplicationAt: appURL, configuration: config) { app, failure in child = app; error = failure; done = true }
         let deadline = Date(timeIntervalSinceNow: 12)
         while !done && Date() < deadline { settle(0.05) }
         guard let app = child else { throw Failure(message: "Launch failed: \(String(describing: error))") }
         try require(!existing.contains(app.processIdentifier), "Launch reused an existing user App; refusing it")
-        launcher.yieldActivation(to: app); _ = app.activate(options: [.activateAllWindows])
+        if !noActivate { launcher.yieldActivation(to: app); _ = app.activate(options: [.activateAllWindows]) }
+        try requireForegroundUnchanged(frontBefore, "launch-\(target)")
         var host: [String: Any] = ["runID": runID, "bundleId": target, "pid": Int(app.processIdentifier), "uid": Int(getuid()),
-            "processStart": app.launchDate!.timeIntervalSince1970, "appPath": appURL.path,
+            "processStart": try processStartIdentity(app), "appPath": appURL.path,
             "executablePath": app.executableURL!.path, "version": bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "",
             "build": bundle.object(forInfoDictionaryKey: "CFBundleVersion") ?? "", "documentPath": document.path,
-            "appleSignatureVerified": true, "createdNewInstance": true]
+            "appleSignatureVerified": true, "createdNewInstance": true, "foregroundUnchanged": currentFrontmostPID() == frontBefore]
         var observation: [String: Any]?
         while Date() < deadline {
             if let value = try? inspect(host, root) { observation = value.2; break }
@@ -579,52 +721,80 @@ do {
             var value = observation; value["image"] = image.path; value["runID"] = host["runID"]
             try save(value, directory.appendingPathComponent(label + ".json")); try emit(value)
         } else if mode == "activate" {
-            _ = app.activate(options: target == "com.apple.finder" ? [] : [.activateAllWindows]); _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString); settle()
-            try emit(["active": app.isActive, "pid": Int(app.processIdentifier)])
+            if !noActivate {
+                _ = app.activate(options: target == "com.apple.finder" ? [] : [.activateAllWindows]); _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString); settle()
+            }
+            try requireForegroundUnchanged(frontBefore, "activate")
+            try emit(["active": app.isActive, "pid": Int(app.processIdentifier), "foregroundUnchanged": currentFrontmostPID() == frontBefore])
         } else if mode == "menus" {
-            try require(NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier, "Own App lost foreground before menu capture")
+            if !noActivate {
+                try require(NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier, "Own App lost foreground before menu capture")
+            }
             let application = AXUIElementCreateApplication(app.processIdentifier)
             guard let bar = attribute(application, kAXMenuBarAttribute) else { throw Failure(message: "Own menu bar unavailable") }
             let items = children(bar as! AXUIElement)
-            let rectangles = items.compactMap { try? geometry($0) }.filter { $0.width > 0 && $0.height > 0 }
-            guard let first = rectangles.first, let last = rectangles.last else { throw Failure(message: "Own menu bar item bounds absent") }
-            let box = CGRect(x: first.minX, y: first.minY, width: last.maxX-first.minX, height: max(first.height,last.height))
-            let name = "menus-" + UUID().uuidString
-            let image = directory.appendingPathComponent(name + ".png")
-            let rectangle = "\(Int(box.minX)),\(Int(box.minY)),\(Int(ceil(box.width))),\(Int(ceil(box.height)))"
-            let (rc, error) = try command("/usr/sbin/screencapture", ["-x", "-R", rectangle, image.path])
-            try require(rc == 0, "Own left menu bar capture failed: " + error)
-            var value: [String: Any] = ["topMenus":items.compactMap { attribute($0, kAXTitleAttribute) as? String }, "menuBarImage":image.path, "foregroundPid":Int(app.processIdentifier)]
-            if let more = items.first(where: { attribute($0, kAXTitleAttribute) as? String == "More" }) {
-                _ = AXUIElementPerformAction(more, kAXPressAction as CFString); settle()
-                guard let menu = children(more).first else { throw Failure(message: "Own More popup unavailable") }
-                var cancelAttempted = false
-                defer { if !cancelAttempted { _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString) } }
-                let popup = try geometry(menu)
-                try require(popup.width > 0 && popup.height > 0, "Own More popup has no visible bounds")
-                let output = directory.appendingPathComponent(name + "-More.png")
-                let area = "\(Int(popup.minX)),\(Int(popup.minY)),\(Int(ceil(popup.width))),\(Int(ceil(popup.height)))"
-                let (captureRC, message) = try command("/usr/sbin/screencapture", ["-x", "-R", area, output.path])
-                try require(captureRC == 0, "Own More popup capture failed: " + message)
-                value["morePopupImage"] = output.path
-                let cancelled = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-                cancelAttempted = true
-                try require(cancelled == .success, "Own More popup cancel action was rejected")
-                value["ownPopupCancelled"] = true
-                _ = app.activate(options: []); settle()
+            let topMenus = items.compactMap { attribute($0, kAXTitleAttribute) as? String }
+            if noActivate {
+                var appMenuItems: [String] = []
+                if items.count >= 2 {
+                    appMenuItems = descendants(items[1], 0).filter { (attribute($0, kAXRoleAttribute) as? String) == kAXMenuItemRole }.compactMap { attribute($0, kAXTitleAttribute) as? String }.filter { !$0.isEmpty }
+                }
+                var windowMenuItems: [String] = []
+                if let winMenu = items.first(where: { ["Window", "窗口"].contains(attribute($0, kAXTitleAttribute) as? String ?? "") }) {
+                    windowMenuItems = descendants(winMenu, 0).filter { (attribute($0, kAXRoleAttribute) as? String) == kAXMenuItemRole }.compactMap { attribute($0, kAXTitleAttribute) as? String }.filter { !$0.isEmpty }
+                }
+                try requireForegroundUnchanged(frontBefore, "menus-bg")
+                try emit(["topMenus": topMenus, "appMenuItems": appMenuItems, "windowMenuItems": windowMenuItems,
+                          "foregroundPid": Int(currentFrontmostPID()), "foregroundUnchanged": currentFrontmostPID() == frontBefore])
+            } else {
+                let rectangles = items.compactMap { try? geometry($0) }.filter { $0.width > 0 && $0.height > 0 }
+                guard let first = rectangles.first, let last = rectangles.last else { throw Failure(message: "Own menu bar item bounds absent") }
+                let box = CGRect(x: first.minX, y: first.minY, width: last.maxX-first.minX, height: max(first.height,last.height))
+                let name = "menus-" + UUID().uuidString
+                let image = directory.appendingPathComponent(name + ".png")
+                let rectangle = "\(Int(box.minX)),\(Int(box.minY)),\(Int(ceil(box.width))),\(Int(ceil(box.height)))"
+                let (rc, error) = try command("/usr/sbin/screencapture", ["-x", "-R", rectangle, image.path])
+                try require(rc == 0, "Own left menu bar capture failed: " + error)
+                var value: [String: Any] = ["topMenus":topMenus, "menuBarImage":image.path, "foregroundPid":Int(app.processIdentifier)]
+                if let more = items.first(where: { attribute($0, kAXTitleAttribute) as? String == "More" }) {
+                    _ = AXUIElementPerformAction(more, kAXPressAction as CFString); settle()
+                    guard let menu = children(more).first else { throw Failure(message: "Own More popup unavailable") }
+                    var cancelAttempted = false
+                    defer { if !cancelAttempted { _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString) } }
+                    let popup = try geometry(menu)
+                    try require(popup.width > 0 && popup.height > 0, "Own More popup has no visible bounds")
+                    let output = directory.appendingPathComponent(name + "-More.png")
+                    let area = "\(Int(popup.minX)),\(Int(popup.minY)),\(Int(ceil(popup.width))),\(Int(ceil(popup.height)))"
+                    let (captureRC, message) = try command("/usr/sbin/screencapture", ["-x", "-R", area, output.path])
+                    try require(captureRC == 0, "Own More popup capture failed: " + message)
+                    value["morePopupImage"] = output.path
+                    let cancelled = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+                    cancelAttempted = true
+                    try require(cancelled == .success, "Own More popup cancel action was rejected")
+                    value["ownPopupCancelled"] = true
+                    _ = app.activate(options: []); settle()
+                }
+                try emit(value)
             }
-            try emit(value)
+        } else if mode == "menu-finder-bg" {
+            try require(target == "com.apple.TextEdit" || target == "com.apple.Preview", "MenuFinder bg check is limited to document Apps")
+            try emit(try bgMenuFinder(app, target, frontBefore))
+        } else if mode == "window-spaces" {
+            let wid = observation["windowNumber"] as! Int
+            try requireForegroundUnchanged(frontBefore, "window-spaces")
+            try emit(cgsWindowSpaces(wid))
         } else if mode == "menu-search" {
             try require(target == "com.apple.TextEdit" || target == "com.apple.Preview", "Menu search is limited to the two owned document Apps")
             try emit(try nativeMenuSearch(app, target, directory))
         } else if mode == "preview-show-sidebar" {
             try require(target == "com.apple.Preview", "Sidebar action is Preview-only")
-            _ = app.activate(options: [.activateAllWindows]); _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString); settle()
+            if !noActivate { _ = app.activate(options: [.activateAllWindows]); _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString); settle() }
             let application = AXUIElementCreateApplication(app.processIdentifier)
             guard let bar = attribute(application, kAXMenuBarAttribute), let view = children(bar as! AXUIElement).first(where: { ["显示", "View"].contains(attribute($0, kAXTitleAttribute) as? String ?? "") }) else { throw Failure(message: "Own Preview View menu absent") }
-            _ = AXUIElementPerformAction(view, kAXPressAction as CFString); settle()
+            if !noActivate { _ = AXUIElementPerformAction(view, kAXPressAction as CFString); settle() }
             guard let thumbnails = descendants(view).first(where: { ["缩略图", "Thumbnails"].contains(attribute($0, kAXTitleAttribute) as? String ?? "") }) else { throw Failure(message: "Public Thumbnails command absent") }
             try require(AXUIElementPerformAction(thumbnails, kAXPressAction as CFString) == .success, "Public sidebar command rejected")
+            try requireForegroundUnchanged(frontBefore, "preview-show-sidebar")
             settle(); try emit(try inspect(host, root).2)
         } else if mode == "new-document" || mode == "new-control" {
             try require(target == "com.apple.Preview" || (mode == "new-control" && target == "com.apple.TextEdit"), "New document must belong to our exact document-App instance")
@@ -644,19 +814,38 @@ do {
             var found: [String: Any]?
             for _ in 0..<40 { if let value = try? inspect(next, root) { found = value.2; break }; settle(0.05) }
             guard let found else { throw Failure(message: "New owned document did not appear in the same PID") }
+            try requireForegroundUnchanged(frontBefore, mode)
             next["windowNumber"] = found["windowNumber"]; try save(next, hostFile); try emit(next)
         } else if mode == "terminal-selection" {
             try require(target == "com.apple.Terminal" && host["createdNewInstance"] as? Bool == true, "Only our newly launched Terminal instance may be selected")
-            try emit(try terminalSelection(app, window, root))
+            if noActivate { try emit(try terminalSelectionBg(app, window, host, root, frontBefore)) }
+            else { try emit(try terminalSelection(app, window, root)) }
         } else if mode == "terminal-finish" {
             try require(target == "com.apple.Terminal", "Only our Terminal script may be finished")
-            _ = app.activate(options: [.activateAllWindows]); settle(); try key(app, 36)
-            try emit(["ownReadCommandFinished":true])
+            if noActivate {
+                let stopPath = (host["documentPath"] as! String) + ".stop"
+                FileManager.default.createFile(atPath: stopPath, contents: Data())
+                settle(0.4)
+                try requireForegroundUnchanged(frontBefore, "terminal-finish")
+                try emit(["ownReadCommandFinished":true, "foregroundUnchanged":currentFrontmostPID() == frontBefore])
+            } else {
+                _ = app.activate(options: [.activateAllWindows]); settle(); try key(app, 36)
+                try emit(["ownReadCommandFinished":true])
+            }
         } else if mode == "close-finder-window" {
             try require(target == "com.apple.finder" && host["createdOwnWindow"] as? Bool == true, "Only our exact Finder directory window may be closed")
-            guard let button = attribute(window, kAXCloseButtonAttribute) else { throw Failure(message: "Own Finder close button unavailable") }
-            try require(AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success, "Own Finder directory close rejected")
-            settle(); try emit(["closedOwnDirectoryWindow":true, "finderQuit":false])
+            if let button = attribute(window, kAXCloseButtonAttribute),
+               AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success {
+                settle()
+            } else if let wid = host["windowNumber"] as? Int {
+                let (rc, out) = try command("/usr/bin/osascript", ["-e", "tell application id \"com.apple.finder\" to close (first Finder window whose id is \(wid))"])
+                try require(rc == 0, "Own Finder directory close rejected: " + out)
+                settle()
+            } else {
+                throw Failure(message: "Own Finder close button unavailable")
+            }
+            try requireForegroundUnchanged(frontBefore, "close-finder-window")
+            try emit(["closedOwnDirectoryWindow":true, "finderQuit":false, "foregroundUnchanged":currentFrontmostPID() == frontBefore])
         } else if mode == "close-document" {
             try require(target == "com.apple.Preview", "Close-document is limited to our Preview PDF")
             guard let button = attribute(window, kAXCloseButtonAttribute) else { throw Failure(message: "Own close button unavailable") }

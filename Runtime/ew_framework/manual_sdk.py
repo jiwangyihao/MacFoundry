@@ -37,9 +37,10 @@ def read_target_identity(target, pid, *, verify_signature=False):
     script = '''ObjC.import('AppKit');
 const a=$.NSRunningApplication.runningApplicationWithProcessIdentifier(%d);
 if (!a || a.isNil()) { JSON.stringify({absent:true}); }
-else { JSON.stringify({pid:Number(a.processIdentifier),bundleId:ObjC.unwrap(a.bundleIdentifier),
+else { const ld = a.launchDate;
+JSON.stringify({pid:Number(a.processIdentifier),bundleId:ObjC.unwrap(a.bundleIdentifier),
 appPath:ObjC.unwrap(a.bundleURL.path),executablePath:ObjC.unwrap(a.executableURL.path),
-processStart:String(Number(a.launchDate.timeIntervalSince1970))}); }''' % pid
+processStart:(!ld || ld.isNil()) ? null : String(Number(ld.timeIntervalSince1970))}); }''' % pid
     proc = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
                           capture_output=True, text=True, timeout=5)
     if proc.returncode:
@@ -51,6 +52,11 @@ processStart:String(Number(a.launchDate.timeIntervalSince1970))}); }''' % pid
     if uid.returncode or not uid.stdout.strip():
         return None
     identity["uid"] = int(uid.stdout.strip())
+    if not identity.get("processStart"):
+        lstart = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True, timeout=3)
+        if lstart.returncode or not lstart.stdout.strip():
+            return None
+        identity["processStart"] = "ps:" + lstart.stdout.strip()
     if (identity.get("bundleId") != target or identity.get("appPath") != TARGET_APPS[target]
             or identity["uid"] != os.getuid() or not identity.get("processStart")):
         raise ValidationError("PID does not identify the selected user's original target App")
