@@ -1,0 +1,25 @@
+{
+  "name": { "message": "Reload Tabs" },
+  "description": { "message": "Review and reload tabs in this window or all regular windows." },
+  "scope": { "message": "Windows to reload" },
+  "current": { "message": "This window" },
+  "privateWindow": { "message": "This private window" },
+  "regular": { "message": "All regular windows" },
+  "warning": { "message": "Reloading may discard unsaved changes." },
+  "cancel": { "message": "Cancel" },
+  "checking": { "message": "Counting tabs…" },
+  "empty": { "message": "No tabs to reload" },
+  "reloadOne": { "message": "Reload 1 tab" },
+  "reloadMany": {
+    "message": "Reload $count$ tabs",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "reloading": { "message": "Reloading…" },
+  "result": {
+    "message": "Reload requests: $ok$ succeeded, $failed$ failed.",
+    "placeholders": { "ok": { "content": "$1" }, "failed": { "content": "$2" } }
+  },
+  "changed": { "message": "The active window changed. Reopen Reload Tabs to try again." },
+  "unavailable": { "message": "Couldn’t check the selected tabs. Nothing was reloaded." },
+  "done": { "message": "Done" }
+}

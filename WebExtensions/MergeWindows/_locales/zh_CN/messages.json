@@ -1,0 +1,27 @@
+{
+  "name": { "message": "合并窗口" },
+  "description": { "message": "确认后，将其他普通窗口中的标签页移入当前窗口。" },
+  "destination": { "message": "合并到" },
+  "current": { "message": "当前窗口" },
+  "sources": { "message": "其他普通窗口" },
+  "checking": { "message": "正在统计标签页…" },
+  "review": { "message": "保留标签页的固定状态。移出所有标签页后，原窗口会关闭。" },
+  "empty": { "message": "没有其他可合并的普通窗口。" },
+  "regularOnly": { "message": "请在普通窗口中打开「合并窗口」。无痕窗口不参与合并。" },
+  "mergeOne": { "message": "合并 1 个标签页" },
+  "mergeMany": {
+    "message": "合并 $count$ 个标签页",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "merging": { "message": "正在合并…" },
+  "merged": { "message": "已合并标签页" },
+  "success": { "message": "已将确认的标签页全部移入当前窗口。" },
+  "partial": {
+    "message": "已跳过或合并失败：$count$ 个。重新打开「合并窗口」可确认剩余数量。",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "changed": { "message": "活动窗口已切换，合并已停止。" },
+  "unavailable": { "message": "无法核对窗口，未移动标签页。" },
+  "cancel": { "message": "取消" },
+  "done": { "message": "完成" }
+}
