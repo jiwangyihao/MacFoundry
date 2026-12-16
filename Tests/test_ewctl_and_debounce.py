@@ -575,6 +575,7 @@ class EwctlOfflineCommandTests(unittest.TestCase):
             machine_name="arm64",
             uid_fn=lambda: 501,
             observer_sessions=_FakeAppSessions(),
+            modules_dir=self.root / "modules",
         )
 
     def test_enable_intent_does_not_claim_readiness_when_actual_session_is_unready(self):

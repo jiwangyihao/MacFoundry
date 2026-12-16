@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.preview-no-sidebar",
+  "name": "MacFoundry Preview No Sidebar",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Collapse the sidebar once for a newly opened PDF or image.",
+  "abiVersion": 1,
+  "entryDylib": "libPreviewNoSidebar.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.hosts-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "hideOnOpen": {
+        "type": "boolean",
+        "default": true,
+        "description": "Collapse the sidebar once for a newly opened PDF or image."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "hideOnOpen": true
+  }
+}

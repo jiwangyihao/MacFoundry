@@ -123,18 +123,39 @@ class SDKContractTests(unittest.TestCase):
             exported = {line.split()[-1] for line in nm_res.stdout.splitlines() if line.strip()}
             expected_syms = {"_ew_module_descriptor_v1", "_ew_module_init_v1", "_ew_module_probe_v1", "_ew_module_shutdown_v1"}
             self.assertEqual(exported, expected_syms, f"Unexpected exports: {exported}")
+            # Probe whether this macOS host allows executing ad-hoc arm64e binaries (-arm64e_preview_abi).
+            probe_c = Path(tmpdir) / "probe.c"
+            probe_bin = Path(tmpdir) / "probe_arm64e"
+            probe_c.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            p_cc = subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64e", "-mmacosx-version-min=14.0", str(probe_c), "-o", str(probe_bin)], capture_output=True, text=True, timeout=30)
+            if p_cc.returncode == 0:
+                subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(probe_bin)], capture_output=True, text=True, timeout=10)
+                can_arm64e = subprocess.run([str(probe_bin)], capture_output=True, text=True, timeout=10).returncode == 0
+            else:
+                can_arm64e = False
+            exec_arch = "arm64e" if can_arm64e else "arm64"
+            if exec_arch == "arm64e":
+                exec_dylib = dylib
+            else:
+                exec_dylib = (out_dir / "libew_example_observer_arm64.dylib").resolve()
+                cc_d64 = subprocess.run(
+                    ["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2", "-fvisibility=hidden", f"-I{REPO_ROOT / 'SDK/include'}", "-dynamiclib", str(EXAMPLE_SRC), "-o", str(exec_dylib)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(cc_d64.returncode, 0, cc_d64.stdout + cc_d64.stderr)
+                subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(exec_dylib)], check=True)
             harness_c_path = Path(tmpdir) / "harness.c"
-            harness_bin = Path(tmpdir) / "harness_arm64e"
+            harness_bin = Path(tmpdir) / f"harness_{exec_arch}"
             harness_c_path.write_text(chr(10).join(HARNESS_C_LINES) + chr(10), encoding="utf-8")
             cc = subprocess.run(
-                ["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64e", "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2", f"-I{REPO_ROOT / 'SDK/include'}", str(harness_c_path), "-o", str(harness_bin)],
+                ["xcrun", "--sdk", "macosx", "clang", "-arch", exec_arch, "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2", f"-I{REPO_ROOT / 'SDK/include'}", str(harness_c_path), "-o", str(harness_bin)],
                 capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(cc.returncode, 0, cc.stdout + cc.stderr)
             sign = subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(harness_bin)], capture_output=True, text=True, timeout=10)
             self.assertEqual(sign.returncode, 0, sign.stderr)
             challenge = "sdk-" + secrets.token_hex(16)
-            run = subprocess.run([str(harness_bin), str(dylib), challenge], capture_output=True, text=True, timeout=15)
+            run = subprocess.run([str(harness_bin), str(exec_dylib), challenge], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             report = json.loads(run.stdout)
             self.assertEqual(report["descriptor"]["abiVersion"], 1)
@@ -149,10 +170,10 @@ class SDKContractTests(unittest.TestCase):
             self.assertEqual(active["initCount"], 1)
             self.assertEqual(active["shutdownCount"], 0)
             self.assertEqual(active["challenge"], challenge)
-            self.assertEqual(active["architecture"], "arm64e")
+            self.assertEqual(active["architecture"], exec_arch)
             self.assertEqual(active["modulePid"], report["harnessPid"])
             self.assertEqual(active["moduleUid"], report["harnessUid"])
-            self.assertEqual(Path(active["dliFname"]).resolve(), dylib)
+            self.assertEqual(Path(active["dliFname"]).resolve(), exec_dylib)
             self.assertTrue(active["dliFbase"].startswith("0x"))
             post = report["postShutdownProbe"]
             self.assertFalse(post["initialized"])

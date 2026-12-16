@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from .admission import ValidationError, sha256_file, validate_bundle_id, validate_module_id
+from .ipc import atomic_write_json
 from .manifest import (
     ALLOWED_CONFLICT_POLICIES,
     MANIFEST_SCHEMA_VERSION,
@@ -600,6 +601,10 @@ def build_module_dir(
             raise FileNotFoundError(f"Declared entryProbe missing: {probe_path}")
         probe_sha = sha256_file(probe_path)
 
+    raw_manifest = json.loads((mod_dir / "module.json").read_text(encoding="utf-8"))
+    raw_manifest["native"] = {"binarySHA256": dylib_sha}
+    atomic_write_json(mod_dir / "module.json", raw_manifest, mode=0o644)
+
     return {
         "built": True,
         "exitCode": 0,
@@ -612,6 +617,7 @@ def build_module_dir(
         "dylibPath": str(dylib_path),
         "dylibSha256": dylib_sha,
         "probeSha256": probe_sha,
+        "native": {"binarySHA256": dylib_sha},
         "codesignVerified": codesign_verified,
         "fileInfo": file_output,
         "zeroObjCClassSections": zero_objc_classes,

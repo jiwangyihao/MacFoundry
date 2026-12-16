@@ -13,7 +13,7 @@ import math
 from pathlib import Path
 import re
 
-from .admission import ValidationError, validate_bundle_id, validate_module_id
+from .admission import ValidationError, validate_bundle_id, validate_module_id, validate_sha256
 
 MANIFEST_SCHEMA_VERSION = 1
 SUPPORTED_ABI_VERSION = 1
@@ -442,6 +442,11 @@ def validate_manifest(payload):
         "configSchema": config_schema,
         "defaultConfig": default_config,
     }
+    if payload.get("native") is not None:
+        native = payload["native"]
+        if not isinstance(native, dict):
+            raise ManifestValidationError("native must be an object containing binarySHA256")
+        result["native"] = {"binarySHA256": validate_sha256(native.get("binarySHA256"))}
     for opt_key in ("description", "author", "homepage"):
         if payload.get(opt_key) is not None:
             val = payload[opt_key]

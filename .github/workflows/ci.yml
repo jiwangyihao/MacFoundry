@@ -47,6 +47,23 @@ jobs:
           python3 -m unittest discover -s Tests -p test_menubar_app.py -v
           python3 -m unittest discover -s Tests -p test_manager_signing.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
+          python3 -m unittest discover -s Tests -p test_sdk_contract.py -v
+          python3 -m unittest discover -s Tests -p test_reviewed_module_admission.py -v
+          python3 -m unittest discover -s Tests -p test_manual_sdk.py -v
+          python3 -m unittest discover -s Tests -p test_target_staging.py -v
+          python3 -m unittest discover -s Tests -p test_ecosystem_catalog.py -v
+          python3 -m unittest discover -s Tests -p test_module_runtime_truth.py -v
+          python3 -m unittest discover -s Tests -p test_batch2_modules.py -v
+          python3 -m unittest discover -s Tests -p test_batch3_modules.py -v
+          python3 -m unittest discover -s Tests -p test_host_specific_modules.py -v
+          python3 -m unittest discover -s Tests -p test_real_host_menu.py -v
+          python3 -m unittest discover -s Tests -p test_real_host_window_match.py -v
+          python3 -m unittest discover -s Tests -p test_real_host_spaces.py -v
+          python3 -m unittest discover -s Tests -p test_observer_app.py -v
+          python3 -m unittest discover -s Tests -p test_p0_dock_policy.py -v
+          python3 -m unittest discover -s Tests -p test_pinned_app_lifecycle.py -v
+          python3 -m unittest discover -s Tests -p test_runtime_deployment.py -v
+          python3 -m unittest discover -s Tests -p test_classic_window_modules.py -v
 
       - name: Check the hosted and trusted release boundaries
         run: |

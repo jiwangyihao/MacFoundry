@@ -379,6 +379,15 @@ final class EwctlBridge: @unchecked Sendable {
         await runEwctl(subcommand: ["module-config", id, "--set-json", configJSON], timeout: 15.0)
     }
 
+    func stageModule(id: String, target: String, sha256: String) async -> CLIExecutionResult {
+        await runEwctl(subcommand: ["stage-module", id, "--target", target, "--sha256", sha256], timeout: 45.0)
+    }
+
+    func startManualSession(id: String, target: String, pid: Int, sha256: String) async -> CLIExecutionResult {
+        await runEwctl(subcommand: ["start-manual-session", id, "--target", target, "--pid", String(pid),
+                                    "--sha256", sha256], timeout: 45.0)
+    }
+
 
     func scanInstalledModuleManifests() -> [ModuleDescriptor] {
         let fm = FileManager.default

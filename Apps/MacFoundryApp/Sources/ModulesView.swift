@@ -219,6 +219,12 @@ struct ModulesView: View {
                 .disabled(store.isPerformingAction || (!store.supportsModuleSubcommands && !mod.isDockModule))
                 .accessibilityIdentifier("ew.module.configButton.\(mod.id)")
 
+                if mod.enabled && mod.needsManualSession && store.supportsModuleSubcommands {
+                    Button("Start Manual Session…") { store.pendingManualSessionModule = mod }
+                        .disabled(store.isPerformingAction)
+                        .accessibilityIdentifier("ew.module.manualSessionButton.\(mod.id)")
+                }
+
                 Spacer()
                 if let path = mod.installedPath, !path.isEmpty {
                     Text(path)
@@ -252,6 +258,7 @@ struct ModuleApprovalSheet: View {
     let initialTarget: String?
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTarget: String = ""
+    @State private var preparationError: String?
 
     private var targetApproved: Bool {
         module.approvedTargets.contains(selectedTarget) ||
@@ -286,6 +293,7 @@ struct ModuleApprovalSheet: View {
                 }
                 .accessibilityIdentifier("ew.module.approvalTarget")
                 .disabled(store.isPerformingAction)
+                .onChange(of: selectedTarget) { _, _ in preparationError = nil }
                 Text(targetApproved ? "This target is approved for the installed SHA-256." : "This target is not approved.")
                     .font(.caption).foregroundStyle(.secondary)
 
@@ -306,6 +314,27 @@ struct ModuleApprovalSheet: View {
             Text("Approval pins the reviewed digest to this target only. Binary changes require review again. Revocation disables the module; only live host status confirms teardown.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            if store.supportsModuleSubcommands && module.canStageTarget(selectedTarget) {
+                HStack {
+                    Button("Prepare Target Copy") {
+                        Task { [selectedTarget] in
+                            if await store.stageModule(module, target: selectedTarget) {
+                                dismiss()
+                            } else {
+                                preparationError = store.banner?.detail
+                            }
+                        }
+                    }
+                    .disabled(store.isPerformingAction)
+                    .accessibilityIdentifier("ew.module.prepareTargetCopy")
+                    Text("Verify and copy the reviewed binary for this target. This does not load or enable the module.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let preparationError {
+                    Text(preparationError).foregroundStyle(.red).textSelection(.enabled)
+                }
+            }
 
             HStack {
                 Spacer()
@@ -331,10 +360,74 @@ struct ModuleApprovalSheet: View {
         .onAppear {
             if let initialTarget, module.targets.contains(where: { $0.bundleId == initialTarget }) {
                 selectedTarget = initialTarget
-            } else if module.targets.count == 1 {
+            } else if module.targets.count == 1 && module.stagingTargets.isEmpty {
                 selectedTarget = module.targets[0].bundleId
             }
         }
+    }
+}
+
+struct ManualSessionSheet: View {
+    @ObservedObject var store: WorkbenchStore
+    let module: ModuleDescriptor
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedTarget = ""
+    @State private var pidText = ""
+    @State private var failure: String?
+
+    var body: some View {
+        let request = ManualSessionRequest(module: module, target: selectedTarget, pidText: pidText)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Start Manual Session / 手动启动会话").font(.headline)
+            Text("\(module.name) (\(module.id) · v\(module.version))").font(.caption)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Full SHA-256 Digest / 完整代码哈希:").font(.caption.weight(.semibold))
+                ModuleDigestView(module: module)
+            }
+            Picker("Approved target", selection: $selectedTarget) {
+                Text("Choose a target…").tag("")
+                ForEach(module.approvedManualSessionTargets, id: \.self) { target in
+                    Text(target).tag(target)
+                }
+            }
+            .accessibilityIdentifier("ew.module.manualTarget")
+            HStack {
+                Text("Process ID (PID)")
+                TextField("Enter a positive numeric PID", text: $pidText)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Process ID (PID)")
+                    .accessibilityIdentifier("ew.module.manualPID")
+            }
+            Text("Confirm the full digest and the PID of the already running target. This starts one session only. MacFoundry will not launch the app, reconnect automatically or bypass security protections.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            if let failure {
+                Text(failure).foregroundStyle(.red).textSelection(.enabled)
+                    .accessibilityIdentifier("ew.module.manualError")
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Start Manual Session") {
+                    guard let request else { return }
+                    Task {
+                        if await store.startManualSession(request) {
+                            dismiss()
+                        } else {
+                            failure = store.banner?.detail
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(request == nil || !store.supportsModuleSubcommands)
+                .accessibilityIdentifier("ew.module.startManualSession")
+            }
+        }
+        .disabled(store.isPerformingAction)
+        .interactiveDismissDisabled(store.isPerformingAction)
+        .padding(18)
+        .frame(width: 520)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ew.module.manualSession")
     }
 }
 

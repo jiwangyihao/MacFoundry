@@ -868,6 +868,18 @@ class EwctlController:
             **res,
         }
 
+    def stage_module(self, module_id, target_bundle_id, expected_sha256):
+        if self._uid() == 0:
+            raise ValidationError("Use the ordinary logged-in user for target preparation")
+        return {"schemaVersion": 1, "command": "stage-module", "exitCode": 0,
+                **self.registry.stage_module(module_id, target_bundle_id, expected_sha256)}
+
+    def start_manual_session(self, module_id, target_bundle_id, pid, expected_sha256):
+        from .manual_sdk import start_manual_session
+        return {"schemaVersion": 1, "command": "start-manual-session",
+                **start_manual_session(self.registry, self.cfg.repo_root, module_id, target_bundle_id,
+                                       pid, expected_sha256, python_executable=self.cfg.python_executable)}
+
     def approve_module(self, module_id, target_bundle_id=None, note=None, expected_sha256=None):
         res = self.registry.approve_module(module_id, target_bundle_id=target_bundle_id, note=note,
                                            expected_sha256=expected_sha256)
@@ -1171,6 +1183,8 @@ def format_human(payload):
         lines.append(f"  Path: {payload.get('installedPath')}")
         lines.append(f"  SHA-256: {payload.get('dylibSha256')}")
         return "\n".join(lines)
+    if cmd in ("stage-module", "start-manual-session"):
+        return json.dumps(payload, indent=2, sort_keys=True)
     if cmd == "approve":
         lines.append(
             f"MacFoundry Approve — id={payload.get('id')} targets={payload.get('approvedTargets')} "
@@ -1325,11 +1339,24 @@ def build_ewctl_parser(prog=None):
     p_imod.add_argument("module_dir", type=Path, help="Built module directory containing module.json and entryDylib")
     p_imod.add_argument("--force", action="store_true", help="Replace an already-installed module with the same id")
 
+    p_stage = sub.add_parser("stage-module", help="Prepare the exact approved bytes in the selected App's normal user data directory; does not load")
+    _add_common_flags(p_stage, suppress_defaults=True)
+    p_stage.add_argument("module_id")
+    p_stage.add_argument("--target", required=True, dest="target_bundle_id")
+    p_stage.add_argument("--sha256", required=True)
+
+    p_manual = sub.add_parser("start-manual-session", help="User-selected local GUI target/PID manual SDK session; no discovery or reattach")
+    _add_common_flags(p_manual, suppress_defaults=True)
+    p_manual.add_argument("module_id")
+    p_manual.add_argument("--target", required=True, dest="target_bundle_id")
+    p_manual.add_argument("--pid", type=int, required=True)
+    p_manual.add_argument("--sha256", required=True)
+
     p_app = sub.add_parser("approve", help="Approve an installed module using its live on-disk SHA-256")
     _add_common_flags(p_app, suppress_defaults=True)
     p_app.add_argument("module_id", help="Installed module identifier")
     p_app.add_argument("--target", default=None, dest="target_bundle_id", help="Declared target bundle ID (required for multi-target modules)")
-    p_app.add_argument("--sha256", help="Require the exact reviewed installed digest")
+    p_app.add_argument("--sha256", "--expected-sha256", dest="sha256", help="Require the exact reviewed installed digest")
     p_app.add_argument("--note", default=None)
 
     p_rev = sub.add_parser("revoke", help="Revoke an installed module approval and disable it")
@@ -1438,6 +1465,10 @@ def run_ewctl(argv=None, controller_factory=None):
             res = ctrl.build_module(args.module_dir, sdk_include=args.sdk_include)
         elif cmd == "install-module":
             res = ctrl.install_module(args.module_dir, force=args.force)
+        elif cmd == "stage-module":
+            res = ctrl.stage_module(args.module_id, args.target_bundle_id, args.sha256)
+        elif cmd == "start-manual-session":
+            res = ctrl.start_manual_session(args.module_id, args.target_bundle_id, args.pid, args.sha256)
         elif cmd == "approve":
             res = ctrl.approve_module(args.module_id, target_bundle_id=args.target_bundle_id, note=args.note,
                                       expected_sha256=args.sha256)

@@ -45,6 +45,8 @@ from .manifest import (
     validate_config,
     validate_manifest,
 )
+from .manual_sdk import supported_targets
+from .target_staging import stage_verified_binary
 
 PRIMARY_MODULES_ENV = "MF_MODULES_DIR"
 DEFAULT_MODULES_ENV = "EW_MODULES_DIR"
@@ -209,6 +211,8 @@ class ModuleRegistry:
             dest_dylib.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_dylib, dest_dylib)
             dylib_sha = sha256_file(dest_dylib)
+            if manifest.get("native") and manifest["native"]["binarySHA256"] != dylib_sha:
+                raise ValidationError("Built native manifest does not match the installed dylib")
 
             probe_sha = None
             if src_probe is not None:
@@ -294,6 +298,8 @@ class ModuleRegistry:
                 "config": config,
                 "runtimeState": live_ipc,
                 "instances": live_ipc.get("instances", []),
+                "manualSessionTargets": supported_targets(manifest),
+                "stagingTargets": supported_targets(manifest),
             })
         return items
 
@@ -305,6 +311,8 @@ class ModuleRegistry:
             merged.pop(key, None)
         if state['enabled']:
             merged.update(state='waiting_for_host', reason='No live host response')
+            if state.get("manualSession"):
+                merged.update(state="disconnected", reason="Manual SDK session unavailable; select the current instance explicitly to reconnect")
         elif state.get('state') != 'installed':
             merged['state'] = 'disabled'
         sock_path = state.get("socketPath") or str(default_ipc_socket_path(module_id, mod_dir))
@@ -345,6 +353,8 @@ class ModuleRegistry:
             targets = declared
 
         live_sha = sha256_file(dylib_path)
+        if manifest.get("native") and live_sha != manifest["native"]["binarySHA256"]:
+            raise ValidationError("Native module changed since its verified build; rebuild and reinstall before approval")
         if expected_sha256 is not None and validate_sha256(expected_sha256) != live_sha:
             raise ValidationError("Installed SHA-256 changed; refresh and review the module again")
         records = []
@@ -370,6 +380,31 @@ class ModuleRegistry:
             "approved": True,
             "enabled": bool(state["enabled"]),
         }
+
+    def stage_module(self, module_id, target_bundle_id, expected_sha256=None, *, home_dir=None):
+        mid = validate_module_id(module_id)
+        target = validate_bundle_id(target_bundle_id)
+        directory = self.module_dir(mid)
+        manifest, source, _, _, _ = self._load_installed_entry(directory)
+        if target not in supported_targets(manifest):
+            raise ValidationError("This installed GUI module does not declare a supported staging target")
+        source = source.resolve(strict=True)
+        try:
+            source.relative_to(directory.resolve())
+        except ValueError as exc:
+            raise ValidationError("Installed module entry escapes its directory") from exc
+        digest = sha256_file(source)
+        if expected_sha256 is None or validate_sha256(expected_sha256) != digest:
+            raise ValidationError("Reviewed SHA-256 changed or was not supplied")
+        decision = self.admission_store.evaluate(mid, target, code_sha256=digest)
+        if not decision.allowed:
+            raise ValidationError(decision.reason)
+        result = stage_verified_binary(
+            source, mid, target, digest, home=home_dir,
+            verify_signature=lambda path: self._verify_dylib_codesign(path, None),
+        )
+        return {"id": mid, "targetBundleId": target, "staged": True, "loaded": False,
+                "securitySettingsChanged": False, **result}
 
     def revoke_module(self, module_id, target_bundle_id=None, note=None):
         mid = validate_module_id(module_id)
@@ -528,6 +563,8 @@ class ModuleRegistry:
             "config": config,
             "runtimeState": runtime_state,
             "instances": runtime_state.get("instances", []),
+            "manualSessionTargets": supported_targets(manifest),
+            "stagingTargets": supported_targets(manifest),
         }
 
     def uninstall_module(self, module_id):

@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.2.1" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.3.0" width="420" />
 </h1>
 
 <p>
@@ -26,11 +26,11 @@
 - **快速上手**：模块列表中的每张卡片都显示模块的版本、目标应用和批准状态。
 - **插件 SDK**：支持用 C、Objective-C 或 Swift 开发插件。
 
-> **系统要求：** v0.2.1 适用于运行 macOS 14 或更高版本的 Apple Silicon Mac。Authenticated Root 保持开启，但框架所需的系统完整性保护（SIP）配置比 macOS 默认配置更宽松。
+> **系统要求：** v0.3.0 适用于运行 macOS 14 或更高版本的 Apple Silicon Mac。Authenticated Root 保持开启，但框架所需的系统完整性保护（SIP）配置比 macOS 默认配置更宽松。
 
 ## 安装与使用
 
-**DMG** — 前往 [Releases](https://github.com/jiwangyihao/MacFoundry/releases) 下载 `MacFoundry-v0.2.1-macos-arm64.dmg`，将 `MacFoundry.app` 拖入 `/Applications`。
+**DMG** — 前往 [Releases](https://github.com/jiwangyihao/MacFoundry/releases) 下载 `MacFoundry-v0.3.0-macos-arm64.dmg`，将 `MacFoundry.app` 拖入 `/Applications`。
 
 **Homebrew**
 

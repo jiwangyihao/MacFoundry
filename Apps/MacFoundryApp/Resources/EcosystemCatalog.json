@@ -91,7 +91,22 @@
       "reason": "焦点跟随与多种窗口命令需适配；可先做 NSWindow.level 置顶",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.afloat",
+        "directory": "Afloat",
+        "group": "batch3-modules",
+        "verification": {
+          "manifestSHA256": "9fc0850bd73fd102818b0ed756543e39deff98c8954cb4c3207cd452416c8289",
+          "binarySHA256": "7b0b278ea1cf41075180c2d3a3606e66e1ad2d03f94cdaa3d0f65c2f1d3c39ec",
+          "host": "com.macfoundry.ecosystem.batch3-fixture",
+          "receiptSHA256": {
+            "cli.json": "1a6a2ea1c02b0f1b2489674fa06dc89ed55e42288e51fec10281b99f02565843",
+            "arm64.json": "33a26ec694cf63d8852bbad1eb511a646b3de50004f6dbf55cffa14583e84a38",
+            "arm64e.json": "d412b4b18dc9bd7b3ec237b9dec4b6c4dee5453a854ad87d25027c80a049caef"
+          }
+        }
+      }
     },
     {
       "id": "history-D03",
@@ -143,7 +158,22 @@
       "reason": "置底、反色及菜单整合待适配；可先做置顶、透明、穿透、所有空间",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.afloat-x",
+        "directory": "AfloatX",
+        "group": "batch3-modules",
+        "verification": {
+          "manifestSHA256": "713c5768364b53ba801376bdb222dc846df11d37dc57a307ec9a6797034abbdd",
+          "binarySHA256": "3653dee371350938a404ea6c2d97e037bc2d25e6c81a96b09d94f29e8effbd7a",
+          "host": "com.macfoundry.ecosystem.batch3-fixture",
+          "receiptSHA256": {
+            "cli.json": "1a6a2ea1c02b0f1b2489674fa06dc89ed55e42288e51fec10281b99f02565843",
+            "arm64.json": "33a26ec694cf63d8852bbad1eb511a646b3de50004f6dbf55cffa14583e84a38",
+            "arm64e.json": "d412b4b18dc9bd7b3ec237b9dec4b6c4dee5453a854ad87d25027c80a049caef"
+          }
+        }
+      }
     },
     {
       "id": "history-D05-D06",
@@ -543,7 +573,17 @@
       "upstreamLicense": "MIT",
       "priority": "P1",
       "reason": "跨 Finder 和独立面板进程，需另验",
-      "evidenceGaps": []
+      "evidenceGaps": [],
+      "native": {
+        "id": "com.macfoundry.finder-sidebar",
+        "directory": "FinderSidebar",
+        "group": "host-specific-modules",
+        "verification": {
+          "manifestSHA256": "c0415e8231005aa1c2d84c49b7f45c46f9c804501c96fc7362b2d67aad6e0229",
+          "binarySHA256": "064e173eb7d83682f1ada93ff87c6bb3621fbf79f8c3025ffb06e36f88eae302",
+          "host": "com.macfoundry.ecosystem.hosts-fixture"
+        }
+      }
     },
     {
       "id": "history-D20",
@@ -1205,7 +1245,12 @@
       "upstreamLicense": "BSD-2-Clause",
       "priority": "P0",
       "reason": "NSWindow.toolbarStyle 的 unifiedCompact；自绘除外",
-      "evidenceGaps": []
+      "evidenceGaps": [],
+      "native": {
+        "id": "com.macfoundry.memini-me",
+        "directory": "MEMiniMe",
+        "group": "batch2-modules"
+      }
     },
     {
       "id": "history-D45",
@@ -1327,7 +1372,22 @@
       "upstreamLicense": "MIT",
       "priority": "P0",
       "reason": "自有标准 NSMenu 项可隐藏并还原，动态重建需回归",
-      "evidenceGaps": []
+      "evidenceGaps": [],
+      "native": {
+        "id": "com.macfoundry.more-menu",
+        "directory": "MoreMenu",
+        "group": "batch3-modules",
+        "verification": {
+          "manifestSHA256": "6030df6a26ffb82753ec256325427631f31ea082af6f313da6bab5c61b4fd5cb",
+          "binarySHA256": "3060aafb915d9d728c263ee416b1fa6fb4e355fc3864ca73c05d4cd8b9ee593a",
+          "host": "com.macfoundry.ecosystem.batch3-fixture",
+          "receiptSHA256": {
+            "cli.json": "1a6a2ea1c02b0f1b2489674fa06dc89ed55e42288e51fec10281b99f02565843",
+            "arm64.json": "33a26ec694cf63d8852bbad1eb511a646b3de50004f6dbf55cffa14583e84a38",
+            "arm64e.json": "d412b4b18dc9bd7b3ec237b9dec4b6c4dee5453a854ad87d25027c80a049caef"
+          }
+        }
+      }
     },
     {
       "id": "history-D50",
@@ -1779,7 +1839,17 @@
       "reason": "需验证不同文档类型和保存的布局偏好",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.preview-no-sidebar",
+        "directory": "PreviewNoSidebar",
+        "group": "host-specific-modules",
+        "verification": {
+          "manifestSHA256": "f5dabacffcbb88350fb91ac351f954223691be999136589093d03a60c7a88693",
+          "binarySHA256": "ef6eda87c29f43b30031a9440cf6f1d3817dcc225ffccff6a214d9e5669da1b5",
+          "host": "com.macfoundry.ecosystem.hosts-fixture"
+        }
+      }
     },
     {
       "id": "history-D64",
@@ -2040,7 +2110,17 @@
       "evidenceGaps": [
         "com.s21g.TerminalCopyOnSelect: 部分记录缺少版本",
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.terminal-copy-on-select",
+        "directory": "TerminalCopyOnSelect",
+        "group": "host-specific-modules",
+        "verification": {
+          "manifestSHA256": "f05c91cc0573ec4173695092baa504f62009ec6d200f630ef93872b05d694fef",
+          "binarySHA256": "72787391a4bf47fba265727d47855ba4c0ef78c452b60654897a021787514b13",
+          "host": "com.macfoundry.ecosystem.hosts-fixture"
+        }
+      }
     },
     {
       "id": "history-D74",
@@ -2189,7 +2269,12 @@
       "reason": "整栏隐藏、应用激活与呈现策略需联验；可先做 hasShadow 和焦点描边",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.win-buddy",
+        "directory": "WinBuddy",
+        "group": "batch2-modules"
+      }
     },
     {
       "id": "history-D79",
@@ -3304,7 +3389,12 @@
         "上游授权待核实",
         "未核实历史版本",
         "原始 bundle ID 未知"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.less-widgets",
+        "directory": "LessWidgets",
+        "group": "batch2-modules"
+      }
     },
     {
       "id": "history-bbe22b53a4ff0312",
@@ -3477,7 +3567,22 @@
         "上游授权待核实",
         "未核实历史版本",
         "原始 bundle ID 未知"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.menu-finder",
+        "directory": "MenuFinder",
+        "group": "batch3-modules",
+        "verification": {
+          "manifestSHA256": "9514d1aa66cc3694b85d0154b3b9bb9f599427647127f27a64cef7e280d6952e",
+          "binarySHA256": "da16c2b20830e847619b7e5b9cbc690002b92e9917d69477f4f233075219fbaf",
+          "host": "com.macfoundry.ecosystem.batch3-fixture",
+          "receiptSHA256": {
+            "cli.json": "1a6a2ea1c02b0f1b2489674fa06dc89ed55e42288e51fec10281b99f02565843",
+            "arm64.json": "33a26ec694cf63d8852bbad1eb511a646b3de50004f6dbf55cffa14583e84a38",
+            "arm64e.json": "d412b4b18dc9bd7b3ec237b9dec4b6c4dee5453a854ad87d25027c80a049caef"
+          }
+        }
+      }
     },
     {
       "id": "history-1d6100c86a382867",
@@ -4232,7 +4337,12 @@
       "reason": "standardWindowButton 逐项显隐恢复",
       "evidenceGaps": [
         "未核实历史版本"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.stop-stoplight-light",
+        "directory": "StopStoplightLight",
+        "group": "batch2-modules"
+      }
     },
     {
       "id": "history-8babbaa381555df5",

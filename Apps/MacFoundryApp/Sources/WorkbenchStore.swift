@@ -45,6 +45,7 @@ final class WorkbenchStore: ObservableObject {
 
     @Published var pendingApprovalModule: ModuleDescriptor? = nil
     @Published var pendingApprovalTarget: String? = nil
+    @Published var pendingManualSessionModule: ModuleDescriptor? = nil
     @Published var pendingConfigModule: ModuleDescriptor? = nil
 
     var onStateChanged: (() -> Void)?
@@ -284,8 +285,49 @@ final class WorkbenchStore: ObservableObject {
         return res.exitCode == 0
     }
 
+    func stageModule(_ mod: ModuleDescriptor, target: String) async -> Bool {
+        guard !isPerformingAction else { return false }
+        guard supportsModuleSubcommands, let digest = mod.fullSHA256, mod.canStageTarget(target),
+              let current = modules.first(where: { $0.id == mod.id }),
+              current.dylibSha256 == digest, current.canStageTarget(target) else {
+            banner = BannerNotice(severity: .error, title: "Copy Not Prepared",
+                                  detail: "Review the current module digest and target approval again.")
+            return false
+        }
+        isPerformingAction = true
+        defer { isPerformingAction = false }
+        let res = await bridge.stageModule(id: mod.id, target: target, sha256: digest)
+        handleCLIActionResult(res, successTitle: "Target Copy Prepared", failTitle: "Preparation Failed",
+                              detail: "Verified a copy of \(mod.id) for \(target). This does not load or enable the module.")
+        await refreshAfterAction([.status, .modules])
+        return res.exitCode == 0
+    }
+
+    func startManualSession(_ request: ManualSessionRequest) async -> Bool {
+        guard !isPerformingAction else { return false }
+        guard supportsModuleSubcommands, let current = modules.first(where: { $0.id == request.moduleID }),
+              current.dylibSha256 == request.sha256, current.needsManualSession,
+              current.approvedManualSessionTargets.contains(request.target) else {
+            banner = BannerNotice(severity: .error, title: "Session Not Started",
+                                  detail: "Module, approval or host status changed. Review the current instance report and digest again.")
+            return false
+        }
+        isPerformingAction = true
+        defer { isPerformingAction = false }
+        let res = await bridge.startManualSession(id: request.moduleID, target: request.target,
+                                                  pid: request.pid, sha256: request.sha256)
+        handleCLIActionResult(res, successTitle: "Manual Session Started", failTitle: "Manual Session Failed",
+                              detail: "See the instance report for the current state of \(request.moduleID) in \(request.target).")
+        await refreshAfterAction([.status, .modules])
+        return res.exitCode == 0
+    }
+
     func toggleModule(_ mod: ModuleDescriptor, enabled: Bool) async {
         guard supportsModuleSubcommands || mod.isDockModule else { return }
+        if enabled && supportsModuleSubcommands && mod.needsManualSession {
+            pendingManualSessionModule = mod
+            return
+        }
         isPerformingAction = true
         defer { isPerformingAction = false }
         if supportsModuleSubcommands {

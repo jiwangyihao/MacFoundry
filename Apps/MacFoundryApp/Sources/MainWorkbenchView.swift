@@ -54,6 +54,9 @@ struct MainWorkbenchView: View {
         .sheet(item: $store.pendingApprovalModule) { mod in
             ModuleApprovalSheet(store: store, module: mod, initialTarget: store.pendingApprovalTarget)
         }
+        .sheet(item: $store.pendingManualSessionModule) { mod in
+            ManualSessionSheet(store: store, module: mod)
+        }
         .sheet(item: $store.pendingConfigModule) { mod in
             ModuleConfigSheet(store: store, module: mod)
         }

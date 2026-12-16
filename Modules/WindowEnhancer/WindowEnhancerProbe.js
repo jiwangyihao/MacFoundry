@@ -89,7 +89,6 @@ rpc.exports = {
         fnConfigure = new NativeFunction(resolveSym(handle, 'ew_module_configure_v1'), 'int', ['pointer']);
         fnStatus = new NativeFunction(resolveSym(handle, 'ew_module_status_v1'), 'int', ['pointer', 'size_t']);
         fnProbe = new NativeFunction(resolveSym(handle, 'ew_module_probe_v1'), 'int', ['pointer', 'pointer', 'size_t']);
-        fnFaultSelftest = new NativeFunction(resolveSym(handle, 'ew_window_enhancer_fault_selftest_v1'), 'int', ['pointer', 'size_t']);
         fnUnload = new NativeFunction(resolveSym(handle, 'ew_module_unload_v1'), 'int', []);
 
         const manifest = readManifest(fnDesc());
@@ -140,13 +139,25 @@ rpc.exports = {
         return callJsonBuf((buf, cap) => fnStatus(buf, cap));
     },
     faultSelftest() {
-        if (!fnFaultSelftest) throw new Error('Module not loaded');
+        if (dylibHandle === null) throw new Error('Module not loaded');
+        if (!fnFaultSelftest) {
+            fnFaultSelftest = new NativeFunction(resolveSym(dylibHandle, 'ew_window_enhancer_fault_selftest_v1'), 'int', ['pointer', 'size_t']);
+        }
         return callJsonBuf((buf, cap) => fnFaultSelftest(buf, cap));
     },
     unload() {
         let unloadRc = null;
         if (fnUnload) {
             unloadRc = fnUnload();
+            if (unloadRc !== 0) {
+                return {
+                    uninstalled: false,
+                    unloadReturnCode: unloadRc,
+                    dlcloseAttempted: false,
+                    dlcloseReturn: null,
+                    dlcloseError: null
+                };
+            }
         }
         let dlcloseAttempted = false;
         let dlcloseReturn = null;

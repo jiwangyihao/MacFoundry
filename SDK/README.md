@@ -59,6 +59,41 @@ teardown; an unavailable host is not proof of successful teardown.
 Ordinary modules use their own JSON configuration. Their Manager configuration sheet
 does not write Dock policy. Existing Dock controls retain their separate workflow.
 
+### Explicit Manual Target Sessions
+
+For the supported GUI targets, choose a declared **approved target**, enter a concrete
+positive PID, and review the full installed digest before starting. The Manager does
+not enumerate/launch Apps or pick a PID. It reads the selected instance's current
+identity and original Apple signature, and binds the session to that PID/start pair.
+When the App exits or identity changes, the session disconnects; it never reattaches.
+A saved enabled flag is not an active SDK session.
+
+```sh
+# Values below must be the module digest and App instance you explicitly reviewed.
+Scripts/macfoundry approve "$MODULE_ID" --target "$BUNDLE_ID" --sha256 "$REVIEWED_SHA256"
+Scripts/macfoundry stage-module "$MODULE_ID" --target "$BUNDLE_ID" --sha256 "$REVIEWED_SHA256" --json
+Scripts/macfoundry start-manual-session "$MODULE_ID" --target "$BUNDLE_ID" --pid "$APP_PID" --sha256 "$REVIEWED_SHA256" --json
+Scripts/macfoundry module-status "$MODULE_ID" --json
+Scripts/macfoundry module-config "$MODULE_ID" --set-json "$CONFIG_JSON" --json
+Scripts/macfoundry toggle-module "$MODULE_ID" --off --json
+```
+
+These operations use the existing environment opt-in and per-target SHA approval in
+the selected profile. Normal sandbox targets use their own existing user Data
+`Library/Application Support/MacFoundry/Verification/<module>/<sha>/` directory.
+Staging preserves the exact approved image and metadata, strictly verifies the copy,
+and does not load it, change approval, re-sign an App, strip quarantine or lower any
+security setting. There is no arbitrary destination, dylib or script-text argument.
+Missing directories, signature failures or execution refusals are reported, not bypassed.
+
+The manually requested controller uses the project's fixed standard SDK bridge and
+existing module IPC. It is not a LaunchAgent or an automatic discovery/attach service.
+On success, the normal On/Off/config/status controls use current SDK confirmations.
+An unload NACK retains the valid image/control channel and original error, not a fake
+clean state. Completed bounded checks are historical evidence, never persistent active
+status. Real App effects still require target-specific physical acceptance; fixture
+results do not automatically establish those effects.
+
 ### Owned SDK Host Verification (Not TextEdit/Preview Support)
 
 `Verification/ModuleHost` builds an opt-in host with the independent identity

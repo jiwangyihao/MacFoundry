@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.more-menu",
+  "name": "MacFoundry More Menu",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "abiVersion": 1,
+  "entryDylib": "libMoreMenu.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch3-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_layout",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "collapsed": {
+        "type": "boolean",
+        "default": true,
+        "description": "Collapse the current app’s menu bar."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "collapsed": true
+  }
+}

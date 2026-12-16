@@ -277,6 +277,40 @@ int main(int argc, char **argv) {
 }
 '''
 
+_ARM64E_EXEC_CACHE = None
+
+
+def _can_execute_arm64e():
+    """Return True when this macOS host allows executing ad-hoc signed arm64e binaries.
+
+    Standard Apple Silicon hosts (including GitHub-hosted macOS runners) without the
+    `-arm64e_preview_abi` boot-arg compile and codesign arm64e binaries normally, but
+    AMFI kills them with SIGKILL (-9) upon exec().
+    """
+    global _ARM64E_EXEC_CACHE
+    if _ARM64E_EXEC_CACHE is not None:
+        return _ARM64E_EXEC_CACHE
+    if sys.platform != "darwin":
+        _ARM64E_EXEC_CACHE = False
+        return False
+    with tempfile.TemporaryDirectory(prefix="ew-arm64e-probe-") as tmpdir:
+        tmp = Path(tmpdir)
+        src = tmp / "probe.c"
+        exe = tmp / "probe_arm64e"
+        src.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+        cc = subprocess.run([
+            "xcrun", "--sdk", "macosx", "clang", "-arch", "arm64e",
+            "-mmacosx-version-min=14.0", str(src), "-o", str(exe),
+        ], capture_output=True, text=True, timeout=30)
+        if cc.returncode != 0:
+            _ARM64E_EXEC_CACHE = False
+            return False
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(exe)],
+                       capture_output=True, text=True, timeout=15)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+        _ARM64E_EXEC_CACHE = (run.returncode == 0)
+        return _ARM64E_EXEC_CACHE
+
 
 class SDKV1HooksAndCrashGuardTests(unittest.TestCase):
     def test_sdk_v1_headers_sources_modulemap_and_swift_example_exist(self):
@@ -341,6 +375,13 @@ class SDKV1HooksAndCrashGuardTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=15,
                 )
                 self.assertEqual(sign.returncode, 0, sign.stderr)
+                cs_v = subprocess.run(
+                    ["/usr/bin/codesign", "--verify", "--strict", str(bin_path)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(cs_v.returncode, 0, cs_v.stdout + cs_v.stderr)
+                if arch == "arm64e" and not _can_execute_arm64e():
+                    continue
                 run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=15)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 rep = json.loads(run.stdout.strip().splitlines()[-1])
@@ -375,25 +416,12 @@ class SDKV1HooksAndCrashGuardTests(unittest.TestCase):
             self.assertNotIn("__objc_classlist", ot.stdout)
             self.assertNotIn("__objc_data", ot.stdout)
             self.assertNotIn("__thread_vars", ot.stdout)
-            harness_c = tmp / "dlclose_harness.c"
-            harness_bin = tmp / "dlclose_harness_arm64e"
-            harness_c.write_text(DLCLOSE_HARNESS_C, encoding="utf-8")
-            cc_h = subprocess.run([
-                "xcrun", "--sdk", "macosx", "clang", "-arch", "arm64e",
-                "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2",
-                f"-I{SDK_INCLUDE}", str(harness_c), "-o", str(harness_bin),
-            ], capture_output=True, text=True, timeout=30)
-            self.assertEqual(cc_h.returncode, 0, cc_h.stdout + cc_h.stderr)
-            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(mod_dylib)], check=True)
-            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(harness_bin)], check=True)
+            cs_mod = subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(mod_dylib)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(cs_mod.returncode, 0, cs_mod.stderr)
+            cs_mod_v = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(mod_dylib)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(cs_mod_v.returncode, 0, cs_mod_v.stdout + cs_mod_v.stderr)
 
-            r_dl = subprocess.run([str(harness_bin), "pure-c-dlclose", str(mod_dylib)], capture_output=True, text=True, timeout=15)
-            self.assertEqual(r_dl.returncode, 0, r_dl.stdout + r_dl.stderr)
-            dl_rep = json.loads(r_dl.stdout.strip())
-            self.assertEqual(dl_rep["dlcloseReturn"], 0)
-            self.assertFalse(dl_rep["stillResident"])
-
-            # 2. Swift arm64e plugin build + codesign --verify --strict + ABI v1 dlopen lifecycle.
+            # 2. Swift arm64e plugin build + codesign --verify --strict.
             swift_out = tmp / "swift-out"
             b_sw = subprocess.run(
                 ["make", "-C", str(SWIFT_EXAMPLE_DIR), f"OUT_DIR={swift_out}"],
@@ -407,8 +435,51 @@ class SDKV1HooksAndCrashGuardTests(unittest.TestCase):
             cs_sw = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--verbose=2", str(sw_dylib)], capture_output=True, text=True, timeout=10)
             self.assertEqual(cs_sw.returncode, 0, cs_sw.stdout + cs_sw.stderr)
 
+            # 3. Live dlopen/dlclose + Swift ABI lifecycle on arm64e when enabled, else arm64.
+            exec_arch = "arm64e" if _can_execute_arm64e() else "arm64"
+            if exec_arch == "arm64e":
+                exec_pure_c = mod_dylib
+                exec_swift = sw_dylib
+            else:
+                exec_pure_c = tmp / "libpure_c_arm64.dylib"
+                cc_mod64 = subprocess.run([
+                    "xcrun", "--sdk", "macosx", "clang", "-arch", "arm64",
+                    "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2",
+                    "-fvisibility=hidden", f"-I{SDK_INCLUDE}", "-dynamiclib",
+                    str(mod_c), str(SDK_SRC / "ew_hooks.c"), str(SDK_SRC / "ew_crash_guard.c"),
+                    "-lobjc", "-o", str(exec_pure_c),
+                ], capture_output=True, text=True, timeout=60)
+                self.assertEqual(cc_mod64.returncode, 0, cc_mod64.stdout + cc_mod64.stderr)
+                subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(exec_pure_c)], check=True)
+
+                exec_swift = (swift_out / "libew_swift_observer_arm64.dylib").resolve()
+                cc_sw64 = subprocess.run([
+                    "xcrun", "--sdk", "macosx", "swiftc", "-target", "arm64-apple-macos14.0",
+                    "-O", "-emit-library", "-I", str(SDK_INCLUDE), "-Xcc", f"-I{SDK_INCLUDE}",
+                    str(SWIFT_EXAMPLE_DIR / "SwiftObserverModule.swift"), "-o", str(exec_swift),
+                ], capture_output=True, text=True, timeout=90)
+                self.assertEqual(cc_sw64.returncode, 0, cc_sw64.stdout + cc_sw64.stderr)
+                subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", "--identifier", "com.macfoundry.example.swift-observer", str(exec_swift)], check=True)
+
+            harness_c = tmp / "dlclose_harness.c"
+            harness_bin = tmp / f"dlclose_harness_{exec_arch}"
+            harness_c.write_text(DLCLOSE_HARNESS_C, encoding="utf-8")
+            cc_h = subprocess.run([
+                "xcrun", "--sdk", "macosx", "clang", "-arch", exec_arch,
+                "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2",
+                f"-I{SDK_INCLUDE}", str(harness_c), "-o", str(harness_bin),
+            ], capture_output=True, text=True, timeout=30)
+            self.assertEqual(cc_h.returncode, 0, cc_h.stdout + cc_h.stderr)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(harness_bin)], check=True)
+
+            r_dl = subprocess.run([str(harness_bin), "pure-c-dlclose", str(exec_pure_c)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(r_dl.returncode, 0, r_dl.stdout + r_dl.stderr)
+            dl_rep = json.loads(r_dl.stdout.strip())
+            self.assertEqual(dl_rep["dlcloseReturn"], 0)
+            self.assertFalse(dl_rep["stillResident"])
+
             chal = "swift-" + secrets.token_hex(12)
-            r_sw = subprocess.run([str(harness_bin), "swift-abi", str(sw_dylib), chal], capture_output=True, text=True, timeout=15)
+            r_sw = subprocess.run([str(harness_bin), "swift-abi", str(exec_swift), chal], capture_output=True, text=True, timeout=15)
             self.assertEqual(r_sw.returncode, 0, r_sw.stdout + r_sw.stderr)
             sw_rep = json.loads(r_sw.stdout.strip())
             self.assertEqual(sw_rep["moduleId"], "com.macfoundry.example.swift-observer")

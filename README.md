@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.2.1" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.3.0" width="420" />
 </h1>
 
 <p>
@@ -26,11 +26,11 @@
 - **Getting started:** Each card in the Modules view shows the module’s version, target apps, and approval status.
 - **Plugin SDK:** MacFoundry supports plugins written in C, Objective-C, or Swift.
 
-> **System requirements:** v0.2.1 requires an Apple Silicon Mac with macOS 14 or later. Authenticated Root stays enabled, but the framework requires a less restrictive System Integrity Protection (SIP) configuration than the macOS default.
+> **System requirements:** v0.3.0 requires an Apple Silicon Mac with macOS 14 or later. Authenticated Root stays enabled, but the framework requires a less restrictive System Integrity Protection (SIP) configuration than the macOS default.
 
 ## Install
 
-**DMG** — download `MacFoundry-v0.2.1-macos-arm64.dmg` from [Releases](https://github.com/jiwangyihao/MacFoundry/releases) and drag `MacFoundry.app` into `/Applications`.
+**DMG** — download `MacFoundry-v0.3.0-macos-arm64.dmg` from [Releases](https://github.com/jiwangyihao/MacFoundry/releases) and drag `MacFoundry.app` into `/Applications`.
 
 **Homebrew**
 

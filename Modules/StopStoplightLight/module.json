@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.stop-stoplight-light",
+  "name": "MacFoundry Stop Stoplight Light",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Hide the standard close, minimize and zoom buttons together.",
+  "abiVersion": 1,
+  "entryDylib": "libStopStoplightLight.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "hideButtons": {
+        "type": "boolean",
+        "default": true,
+        "description": "Hide the standard close, minimize and zoom buttons together."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "hideButtons": true
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.memini-me",
+  "name": "MacFoundry MEMiniMe",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Use AppKit’s unified compact toolbar style while preserving the host’s latest style request.",
+  "abiVersion": 1,
+  "entryDylib": "libMEMiniMe.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "compact": {
+        "type": "boolean",
+        "default": true,
+        "description": "Use the unified compact style for system-drawn AppKit toolbars."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "compact": true
+  }
+}

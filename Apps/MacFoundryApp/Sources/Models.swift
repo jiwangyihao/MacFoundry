@@ -468,6 +468,8 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
     var runtimeState: String?
     let source: String
     var approvedTargets: [String] = []
+    var manualSessionTargets: [String] = []
+    var stagingTargets: [String] = []
     var runtimeDetails: [String: JSONValue] = [:]
     var instances: [ModuleInstanceStatus] = []
 
@@ -484,10 +486,33 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
         return digest
     }
 
+    private func isApprovedTarget(_ target: String) -> Bool {
+        !isDockModule && approvedTargets.contains(target) && targets.contains { $0.bundleId == target }
+    }
+
+    var approvedManualSessionTargets: [String] {
+        manualSessionTargets.filter(isApprovedTarget)
+    }
+
+    func canStageTarget(_ target: String) -> Bool {
+        stagingTargets.contains(target) && isApprovedTarget(target) && fullSHA256 != nil
+    }
+
+    var needsManualSession: Bool {
+        guard manualSessionTargets.contains(where: isApprovedTarget) else { return false }
+        if runtimeDetails["ipcConnected"]?.boolValue == false { return true }
+        // A disabled SDK instance can still receive On over its existing connection.
+        return !instances.contains { instance in
+            instance.approved && instance.pid != nil && instance.processStart?.isEmpty == false &&
+            (instance.state == "active" || instance.state == "disabled") &&
+            manualSessionTargets.contains(instance.bundleId) && isApprovedTarget(instance.bundleId)
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, name, version, license, targets, capabilities
         case dylibSha256, approved, enabled, installedPath, config, runtimeState, source
-        case approvedTargets, runtimeDetails, instances
+        case approvedTargets, manualSessionTargets, stagingTargets, runtimeDetails, instances
     }
 
     init(
@@ -541,6 +566,8 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
             runtimeState = nil
         }
         approvedTargets = (try c.decodeIfPresent([String].self, forKey: .approvedTargets)) ?? []
+        manualSessionTargets = try c.decodeIfPresent([String].self, forKey: .manualSessionTargets) ?? []
+        stagingTargets = try c.decodeIfPresent([String].self, forKey: .stagingTargets) ?? []
         runtimeDetails = (try c.decodeIfPresent([String: JSONValue].self, forKey: .runtimeDetails)) ??
             ((try? c.decodeIfPresent([String: JSONValue].self, forKey: .runtimeState)) ?? [:])
         instances = (try c.decodeIfPresent([ModuleInstanceStatus].self, forKey: .instances)) ?? []
@@ -551,6 +578,22 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
         guard let sha = dylibSha256, !sha.isEmpty else { return "unavailable" }
         if sha.count <= 16 { return sha }
         return "\(sha.prefix(12))…\(sha.suffix(8))"
+    }
+}
+
+struct ManualSessionRequest: Sendable {
+    let moduleID: String
+    let target: String
+    let pid: Int
+    let sha256: String
+
+    init?(module: ModuleDescriptor, target: String, pidText: String) {
+        guard let pid = Int32(pidText), pid > 0, pidText.allSatisfy({ $0.isASCII && $0.isNumber }),
+              module.approvedManualSessionTargets.contains(target), let digest = module.fullSHA256 else { return nil }
+        self.moduleID = module.id
+        self.target = target
+        self.pid = Int(pid)
+        self.sha256 = digest
     }
 }
 

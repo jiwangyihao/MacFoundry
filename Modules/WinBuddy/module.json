@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.win-buddy",
+  "name": "MacFoundry Win Buddy",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libWinBuddy.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "description": "Shadows, full titlebar hiding, focus borders and active-app presentation; standard AppKit only.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "hideShadow": {
+        "type": "boolean",
+        "default": true
+      },
+      "hideTitleBar": {
+        "type": "boolean",
+        "default": false
+      },
+      "border": {
+        "type": "boolean",
+        "default": false
+      },
+      "borderWidth": {
+        "type": "number",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 8
+      },
+      "activeBorderColor": {
+        "type": "string",
+        "default": "#3B82F6",
+        "minLength": 7,
+        "maxLength": 7
+      },
+      "inactiveBorderColor": {
+        "type": "string",
+        "default": "#808080",
+        "minLength": 7,
+        "maxLength": 7
+      },
+      "hideMenuBarWhenActive": {
+        "type": "boolean",
+        "default": false
+      },
+      "hideDockWhenActive": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "defaultConfig": {
+    "hideShadow": true,
+    "hideTitleBar": false,
+    "border": false,
+    "borderWidth": 2,
+    "activeBorderColor": "#3B82F6",
+    "inactiveBorderColor": "#808080",
+    "hideMenuBarWhenActive": false,
+    "hideDockWhenActive": false
+  }
+}

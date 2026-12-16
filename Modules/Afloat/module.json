@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.afloat",
+  "name": "MacFoundry Afloat",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "abiVersion": 1,
+  "entryDylib": "libAfloat.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch3-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "windowNumber": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 2147483647,
+        "default": 0,
+        "description": "One live window number; zero selects standard document windows."
+      },
+      "alwaysOnTop": {
+        "type": "boolean",
+        "default": true,
+        "description": "Keep at least the floating window level."
+      },
+      "opacity": {
+        "type": "number",
+        "minimum": 0.2,
+        "maximum": 1,
+        "default": 1,
+        "description": "0.2–1.0. One releases the opacity override."
+      },
+      "clickThrough": {
+        "type": "boolean",
+        "default": false,
+        "description": "Ignore pointer events. Turn off in Manager to restore mouse input."
+      },
+      "allSpaces": {
+        "type": "boolean",
+        "default": false,
+        "description": "Join all Spaces outside full screen."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "windowNumber": 0,
+    "alwaysOnTop": true,
+    "opacity": 1,
+    "clickThrough": false,
+    "allSpaces": false
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.terminal-copy-on-select",
+  "name": "MacFoundry Terminal Copy on Select",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Copy a completed terminal mouse selection to the local pasteboard.",
+  "abiVersion": 1,
+  "entryDylib": "libTerminalCopyOnSelect.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.Terminal",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.hosts-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "copyOnSelect": {
+        "type": "boolean",
+        "default": true,
+        "description": "Copy a completed terminal mouse selection to the local pasteboard."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "copyOnSelect": true
+  }
+}

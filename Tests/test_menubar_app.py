@@ -148,6 +148,63 @@ class MenubarAppContractTests(unittest.TestCase):
             checks = {check["name"]: check for check in json.loads(result.stdout)["checks"]}
             self.assertEqual(checks["frida_venv"]["details"]["python"], sys.executable)
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires Swift Foundation and CryptoKit")
+    def test_offline_manual_session_review_and_live_identity(self):
+        editor = "com.apple.TextEdit"
+        preview = "com.apple.Preview"
+        fixture = "com.macfoundry.ecosystem.fixture"
+        digest = "b" * 64
+        legacy = {"id": "org.example.editor", "targets": [editor, {"bundleId": preview}, fixture],
+                  "approvedTargets": [editor], "approved": True, "dylibSha256": digest}
+        native = dict(legacy, manualSessionTargets=[editor, preview], stagingTargets=[preview, editor])
+        live = {"bundleId": editor, "pid": 37, "processStart": "unit-identity", "approved": True,
+                "state": "disabled", "activeHooks": 0}
+        cases = {
+            "legacy": legacy,
+            "fixture_only": dict(native, approvedTargets=[fixture]),
+            "native": native,
+            "undeclared": dict(native, targets=[preview]),
+            "wrong_digest": dict(native, dylibSha256="z" * 64),
+            "connected": dict(native, instances=[live]),
+            "disconnected": dict(native, enabled=True, instances=[live], runtimeState={"ipcConnected": False}),
+            "absent": dict(native, instances=[dict(live, state="host_absent")]),
+            "missing_start": dict(native, instances=[dict(live, processStart=" ")]),
+            "other_target": dict(native, instances=[dict(live, bundleId=preview)]),
+            "dock": dict(native, id="com.macfoundry.dock-zero-slot"),
+        }
+        with tempfile.TemporaryDirectory(prefix="mf-module-review-") as tmp:
+            main = Path(tmp) / "main.swift"
+            main.write_text(r'''
+import Foundation
+let data = FileHandle.standardInput.readDataToEndOfFile()
+let modules = try JSONDecoder().decode([String: ModuleDescriptor].self, from: data)
+let results = modules.mapValues { module -> [String: Any] in
+    let inputs = ["", "0", "-1", "+8", "3.5", "37a", "2147483648", "37"]
+    let requests = inputs.compactMap { ManualSessionRequest(module: module, target: "com.apple.TextEdit", pidText: $0) }
+    return ["prompt": module.needsManualSession, "choices": module.approvedManualSessionTargets,
+            "copies": module.stagingTargets.filter(module.canStageTarget), "pids": requests.map(\.pid),
+            "digests": requests.map(\.sha256)]
+}
+FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: results))
+''', encoding="utf-8")
+            exe = Path(tmp) / "review"
+            sources = APP_DIR / "Sources"
+            subprocess.run(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5",
+                            sources / "Models.swift", sources / "CatalogModels.swift", main, "-o", exe],
+                           check=True, timeout=30)
+            run = subprocess.run([exe], input=json.dumps(cases), text=True, capture_output=True, timeout=5, check=True)
+        results = json.loads(run.stdout)
+        self.assertEqual(results["native"], {"prompt": True, "choices": [editor], "copies": [editor],
+                                             "pids": [37], "digests": [digest]})
+        for key in ("legacy", "fixture_only", "undeclared", "dock"):
+            self.assertEqual(results[key], {"prompt": False, "choices": [], "copies": [],
+                                            "pids": [], "digests": []}, key)
+        self.assertEqual(results["wrong_digest"]["pids"], [])
+        self.assertEqual(results["wrong_digest"]["copies"], [])
+        self.assertFalse(results["connected"]["prompt"])
+        for key in ("disconnected", "absent", "missing_start", "other_target"):
+            self.assertTrue(results[key]["prompt"], key)
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS-only SwiftUI app build, codesign, and Swift parser tests")
     def test_macos_build_codesign_resolve_and_parser_boundaries(self):
         identity=os.environ.get('CODESIGN_IDENTITY','').strip()

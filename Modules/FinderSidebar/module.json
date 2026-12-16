@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.finder-sidebar",
+  "name": "MacFoundry Finder Sidebar",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Color standard Finder sidebar locations with system symbols.",
+  "abiVersion": 1,
+  "entryDylib": "libFinderSidebar.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.finder",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.hosts-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "windowNumber": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 2147483647,
+        "default": 0,
+        "description": "One live Finder window number; zero applies to all Finder windows."
+      },
+      "colorIcons": {
+        "type": "boolean",
+        "default": true,
+        "description": "Color standard Finder sidebar locations with system symbols."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "windowNumber": 0,
+    "colorIcons": true
+  }
+}

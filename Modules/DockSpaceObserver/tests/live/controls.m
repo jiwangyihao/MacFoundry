@@ -68,12 +68,20 @@ int main(int argc, const char **argv) { @autoreleasepool {
     }
     if (!list || NSScreen.screens.count != 1) return 4;
     for (id obj in items) if (!ordinary(obj)) return 4;
+#ifdef MF_APPEND_SPACE_TEST
+    if ([cmd isEqual:@"add"] && items.count >= 1) return perform((__bridge AXUIElementRef)add,kAXPressAction);
+#else
     if ([cmd isEqual:@"add"] && items.count == 1) return perform((__bridge AXUIElementRef)add,kAXPressAction);
+#endif
     if (argc != 3) return 4;
     int idx=atoi(argv[2])-1; if (idx<0 || idx >= (int)items.count) return 4;
     AXUIElementRef item=(__bridge AXUIElementRef)items[idx];
     if ([cmd isEqual:@"choose"]) return perform(item,kAXPressAction);
+#ifdef MF_APPEND_SPACE_TEST
+    if ([cmd isEqual:@"remove"] && items.count>=2 && idx==(int)items.count-1) {
+#else
     if ([cmd isEqual:@"remove"] && items.count==2 && idx==1) {
+#endif
         for (NSString *act in actions(item)) {
             CFStringRef desc=NULL; AXUIElementCopyActionDescription(item,(__bridge CFStringRef)act,&desc);
             NSString *d=CFBridgingRelease(desc);

@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.menu-finder",
+  "name": "MacFoundry Menu Finder",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "abiVersion": 1,
+  "entryDylib": "libMenuFinder.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch3-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_layout",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "shortcutEnabled": {
+        "type": "boolean",
+        "default": true,
+        "description": "Enable the Find Menu Command shortcut."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "shortcutEnabled": true
+  }
+}
