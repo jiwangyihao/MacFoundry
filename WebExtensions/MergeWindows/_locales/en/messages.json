@@ -1,0 +1,27 @@
+{
+  "name": { "message": "Merge Windows" },
+  "description": { "message": "Review and move tabs from other regular windows into this window." },
+  "destination": { "message": "Destination" },
+  "current": { "message": "This window" },
+  "sources": { "message": "Other regular windows" },
+  "checking": { "message": "Counting tabs…" },
+  "review": { "message": "Pinned tabs stay pinned. Each window closes when its last tab moves." },
+  "empty": { "message": "No other regular windows to merge." },
+  "regularOnly": { "message": "Open Merge Windows in a regular, non-private window." },
+  "mergeOne": { "message": "Merge 1 tab" },
+  "mergeMany": {
+    "message": "Merge $count$ tabs",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "merging": { "message": "Merging…" },
+  "merged": { "message": "Tabs merged" },
+  "success": { "message": "All reviewed tabs moved to this window." },
+  "partial": {
+    "message": "Skipped or failed: $count$. Reopen Merge Windows to review the remaining tabs.",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "changed": { "message": "The active window changed. Merge stopped." },
+  "unavailable": { "message": "Couldn’t check the windows. No tabs moved." },
+  "cancel": { "message": "Cancel" },
+  "done": { "message": "Done" }
+}

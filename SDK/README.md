@@ -81,7 +81,7 @@ Build and verify the classic module packages in `build/classic-window-modules/` 
 python3 Verification/ClassicWindowModules/run.py --arch all
 make -f Verification/ModuleHost/Makefile
 python3 Verification/ModuleHost/verify.py --report build/module-host/acceptance.json
-make -f Apps/MacFoundryApp/Makefile verify-sign
+make manager-app && make verify-manager-app
 make -f Verification/ModuleHost/Makefile ui-probe
 python3 Verification/ModuleHost/verify_manager.py
 ```

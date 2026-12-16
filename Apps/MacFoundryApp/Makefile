@@ -12,12 +12,14 @@ APP_BUNDLE := $(BUILD_DIR)/MacFoundry.app
 APP_CONTENTS := $(APP_BUNDLE)/Contents
 APP_EXE := $(APP_CONTENTS)/MacOS/MacFoundry
 APP_PLIST := $(APP_CONTENTS)/Info.plist
-APP_SEAL := $(APP_CONTENTS)/_CodeSignature/CodeResources
 APP_CATALOG := $(APP_CONTENTS)/Resources/EcosystemCatalog.json
+UNSIGNED_APP := $(BUILD_DIR)/unsigned/MacFoundry.app
+UNSIGNED_CONTENTS := $(UNSIGNED_APP)/Contents
 
 ARCH ?= $(shell uname -m)
 MIN_MACOS ?= 14.0
 SWIFTC ?= xcrun --sdk macosx swiftc
+export CODESIGN_IDENTITY
 SWIFT_FLAGS := -swift-version 5 -target $(ARCH)-apple-macosx$(MIN_MACOS) -O
 
 SOURCES := \
@@ -27,6 +29,7 @@ SOURCES := \
 	$(APP_DIR)/Sources/ModuleInstancesView.swift \
 	$(APP_DIR)/Sources/EwctlBridge.swift \
 	$(APP_DIR)/Sources/WorkbenchStore.swift \
+	$(APP_DIR)/Sources/LogTailReader.swift \
 	$(APP_DIR)/Sources/EnvironmentView.swift \
 	$(APP_DIR)/Sources/ModulesView.swift \
 	$(APP_DIR)/Sources/ActivityLogsView.swift \
@@ -34,28 +37,38 @@ SOURCES := \
 	$(APP_DIR)/Sources/AppDelegate.swift \
 	$(APP_DIR)/Sources/main.swift
 
-.PHONY: all app verify-sign clean
+.PHONY: all app unsigned _bundle verify-sign check-signing-identity clean
 all: app
 
-app: $(APP_SEAL)
+app:
+	@python3 "$(REPO_ROOT)/Scripts/sign_manager.py" --identity "$$CODESIGN_IDENTITY" --build-dir "$(BUILD_DIR)"
 
-$(APP_PLIST): $(APP_DIR)/Resources/Info.plist
+# The signer requests the bundle only after resolving the selected identity.
+_bundle: $(APP_EXE) $(APP_PLIST) $(APP_CATALOG)
+
+unsigned: $(UNSIGNED_CONTENTS)/MacOS/MacFoundry $(UNSIGNED_CONTENTS)/Info.plist $(UNSIGNED_CONTENTS)/Resources/EcosystemCatalog.json
+	@echo "Unsigned build only: $(UNSIGNED_APP)"
+
+check-signing-identity:
+	@python3 "$(REPO_ROOT)/Scripts/sign_manager.py" --identity "$$CODESIGN_IDENTITY" --check
+
+$(APP_PLIST) $(UNSIGNED_CONTENTS)/Info.plist: $(APP_DIR)/Resources/Info.plist
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
-$(APP_CATALOG): $(APP_DIR)/Resources/EcosystemCatalog.json
+$(APP_CATALOG) $(UNSIGNED_CONTENTS)/Resources/EcosystemCatalog.json: $(APP_DIR)/Resources/EcosystemCatalog.json
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
-$(APP_EXE): $(SOURCES)
+# The arm64 linker otherwise emits an implicit ad-hoc signature.
+$(UNSIGNED_CONTENTS)/MacOS/MacFoundry: SWIFT_FLAGS += -Xlinker -no_adhoc_codesign
+$(APP_EXE) $(UNSIGNED_CONTENTS)/MacOS/MacFoundry: $(SOURCES)
 	@mkdir -p "$(@D)"
 	$(SWIFTC) $(SWIFT_FLAGS) $(SOURCES) -framework SwiftUI -framework AppKit -framework Foundation -o "$@"
 
-$(APP_SEAL): $(APP_EXE) $(APP_PLIST) $(APP_CATALOG)
-	/usr/bin/codesign --force --sign - --timestamp=none --identifier com.macfoundry.Manager "$(APP_BUNDLE)"
 
-verify-sign: app
-	/usr/bin/codesign --verify --deep --strict "$(APP_BUNDLE)"
+verify-sign:
+	python3 "$(REPO_ROOT)/Scripts/sign_manager.py" --verify --app "$(APP_BUNDLE)"
 
 clean:
 	rm -rf "$(BUILD_DIR)"

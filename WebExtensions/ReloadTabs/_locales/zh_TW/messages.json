@@ -1,0 +1,25 @@
+{
+  "name": { "message": "重新載入分頁" },
+  "description": { "message": "確認後，重新載入目前視窗或所有一般視窗中的分頁。" },
+  "scope": { "message": "重新載入範圍" },
+  "current": { "message": "目前視窗" },
+  "privateWindow": { "message": "目前的私密瀏覽視窗" },
+  "regular": { "message": "所有一般視窗" },
+  "warning": { "message": "重新載入可能會遺失尚未儲存的內容。" },
+  "cancel": { "message": "取消" },
+  "checking": { "message": "正在計算分頁數量…" },
+  "empty": { "message": "沒有可重新載入的分頁" },
+  "reloadOne": { "message": "重新載入 1 個分頁" },
+  "reloadMany": {
+    "message": "重新載入 $count$ 個分頁",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "reloading": { "message": "正在重新載入…" },
+  "result": {
+    "message": "重新載入要求：成功 $ok$，失敗 $failed$。",
+    "placeholders": { "ok": { "content": "$1" }, "failed": { "content": "$2" } }
+  },
+  "changed": { "message": "已切換視窗。請重新開啟延伸功能彈出式視窗再試。" },
+  "unavailable": { "message": "無法確認所選分頁，未執行重新載入。" },
+  "done": { "message": "完成" }
+}

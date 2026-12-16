@@ -1,0 +1,27 @@
+{
+  "name": { "message": "合併視窗" },
+  "description": { "message": "確認後，將其他一般視窗的分頁移至目前視窗。" },
+  "destination": { "message": "合併至" },
+  "current": { "message": "目前視窗" },
+  "sources": { "message": "其他一般視窗" },
+  "checking": { "message": "正在計算分頁數量…" },
+  "review": { "message": "保留分頁的釘選狀態。移出所有分頁後，原視窗會關閉。" },
+  "empty": { "message": "沒有其他可合併的一般視窗。" },
+  "regularOnly": { "message": "請在一般視窗中開啟「合併視窗」。私密視窗不會合併。" },
+  "mergeOne": { "message": "合併 1 個分頁" },
+  "mergeMany": {
+    "message": "合併 $count$ 個分頁",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "merging": { "message": "正在合併…" },
+  "merged": { "message": "已合併分頁" },
+  "success": { "message": "已將確認的分頁全部移至目前視窗。" },
+  "partial": {
+    "message": "已略過或合併失敗：$count$ 個。重新開啟「合併視窗」可確認剩餘數量。",
+    "placeholders": { "count": { "content": "$1" } }
+  },
+  "changed": { "message": "已切換使用中的視窗，合併已停止。" },
+  "unavailable": { "message": "無法確認視窗，未移動分頁。" },
+  "cancel": { "message": "取消" },
+  "done": { "message": "完成" }
+}

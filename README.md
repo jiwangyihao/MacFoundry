@@ -48,6 +48,16 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 ./Scripts/macfoundry disable
 ```
 
+To build the Manager, select an existing valid code-signing identity in `CODESIGN_IDENTITY`, then run `make manager-app`. Missing or ambiguous identities fail; there is no ad-hoc fallback. `make deploy-runtime` updates only the external Python runtime, without compiling Swift, signing the App, or changing its embedded resources.
+
+`make manager-app-unsigned` builds `build/manager-app/unsigned/MacFoundry.app` without a certificate. Tag pushes and **Unsigned release validation** on GitHub-hosted macOS produce only `unsigned-validation` workflow artifacts, never a release or Homebrew formula.
+
+To publish, manually dispatch **Publish signed release** from protected `main` with an existing version tag pointing to that exact commit. Restrict a dedicated `self-hosted, macOS, ARM64, macfoundry-signing` runner group to this workflow on `main` and protect the `macfoundry-signing` environment. The runner must already have the valid signing certificate and private key, Xcode, Python, Ruby and `gh`. Set the environment variable `CODESIGN_IDENTITY` in GitHub Actions variables to select that identity; the name alone is not a signing credential. No runner means no signed build; a missing identity fails before compilation. The workflow publishes the verified archives, checksums and formula as assets of a new release.
+
+`make -f Apps/MacFoundryApp/Makefile verify-sign` only verifies an existing bundle and its designated requirement. It does not build, select a signing identity, or sign; a missing bundle fails. Repeating `make manager-app` with unchanged contents and the same actual certificate does not sign again, including when that certificate is selected by an equivalent name instead of its fingerprint.
+
+Moving an ad-hoc installation to certificate signing may require one standard Accessibility confirmation. Subsequent builds keep the same designated requirement while the bundle ID and certificate remain the same; certificate rotation or expiry can require a new review.
+
 ## Requirements
 
 - Apple Silicon Mac running macOS 14+ with Xcode Command Line Tools (`xcode-select --install`).

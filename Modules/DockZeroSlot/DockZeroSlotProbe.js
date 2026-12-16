@@ -134,7 +134,11 @@ rpc.exports = {
     },
     sdkStatus() {
         if (!fnSdkStatus) throw new Error('Module not loaded');
-        return callJsonBuf((buf, cap) => fnSdkStatus(buf, cap));
+        const result = callJsonBuf((buf, cap) => fnSdkStatus(buf, cap));
+        result.runtimePid = Process.id;
+        result.nativePid = nativeGetPid();
+        result.nativeUid = nativeGetUid();
+        return result;
     },
     applyDecision(bundleId, decision, targetFilter) {
         if (!fnApply) throw new Error('Module not loaded');

@@ -14,6 +14,8 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DIR = REPO_ROOT / "Runtime"
@@ -33,19 +35,46 @@ from ew_framework.policy import (
     ZeroSlotPolicyStore,
 )
 from ew_framework.probes import DOCK_ZERO_SLOT, ProbeSpec
+from ew_framework.app_observer_session import SessionError
+
+
+class _FakeAppSessions:
+    """Controller-test dependency; actual authenticated session behavior is tested separately."""
+    def __init__(self):
+        self.calls = []
+
+    def ensure(self):
+        self.calls.append("ensure")
+        return {"ready": True, "reader": {"pid": 90002}, "owner": {"pid": 11000}}
+
+    def wait_ready(self, manager, timeout):
+        self.calls.append("wait_ready")
+        return manager.status()
+
+    def stop(self):
+        self.calls.append("stop")
+        return {"stopped": True}
 
 
 class _FakeExports:
     def __init__(self):
         self.calls = []
+        self.configs = []
+        self.hidden = set()
+
+    def sdk_configure(self, payload):
+        self.configs.append(json.loads(payload))
+        return {"returnCode": 0}
 
     def apply_decision(self, bundle, decision, reason=""):
         self.calls.append(("apply_decision", bundle, decision, reason))
+        self.hidden.add(bundle) if decision == "hide" else self.hidden.discard(bundle)
         action = "hidden" if decision == "hide" else "restored"
         return {"returnCode": 0, "data": {"action": action, "bundleId": bundle}}
 
     def drop_dead(self, bundle):
         self.calls.append(("drop_dead", bundle))
+        self.hidden.discard(bundle)
         return {"returnCode": 0, "data": {"action": "dropped", "bundleId": bundle}}
 
     def uninstall(self):
@@ -54,7 +83,7 @@ class _FakeExports:
 
     def status(self):
         self.calls.append(("status",))
-        return {"ok": True}
+        return {"returnCode": 0, "data": {"stashedBundles": sorted(self.hidden)}}
 
 
 class _FakeScript:
@@ -257,6 +286,72 @@ class AsymmetricDebounceAndObserverRestartTests(unittest.TestCase):
         backend._apply_observer_record({"bundle": bundle, "decision": "show", "reason": "normal_on_current_desktop"}, handle, self.policy)
         self.assertNotIn(bundle, handle["hidden_set"])
 
+    def test_exited_pinned_scope_preserves_a_pending_last_window_hide(self):
+        bundle = "com.example.PinnedFixture"
+        for mode in ("all_running", "scoped"):
+            with self.subTest(mode=mode):
+                self.policy.update(mode=mode, add_include=[bundle],
+                                   hide_debounce_ms=MAX_HIDE_DEBOUNCE_MS)
+                backend = FridaPersistentBackend(REPO_ROOT, policy_store=self.policy)
+                handle = _make_fake_handle()
+                self.addCleanup(backend._cancel_all_pending_hides_locked, handle)
+                backend._apply_observer_record(
+                    {"bundle": bundle, "decision": "hide", "reason": "no_current_windows"},
+                    handle, self.policy)
+                backend._apply_observer_record(
+                    {"bundle": bundle, "decision": "hide", "reason": "no_running_instance"},
+                    handle, self.policy)
+                pending = handle["pending_hides"][bundle]
+                pending["timer"].cancel()
+                backend._fire_debounced_hide(handle, bundle, pending["token"], self.policy)
+                self.assertIn(bundle, handle["script"].exports_sync.hidden)
+                self.assertIn(bundle, handle["hidden_set"])
+                self.assertEqual(handle["desired_decisions"][bundle],
+                                 ("hide", "no_running_instance"))
+                self.assertNotIn(("drop_dead", bundle), handle["script"].exports_sync.calls)
+
+    def test_exited_stashed_pin_is_rehidden_after_dock_reinserts_it(self):
+        bundle = "com.example.PinnedFixture"
+        self.policy.update(mode="scoped", add_include=[bundle], hide_debounce_ms=0)
+        backend = FridaPersistentBackend(REPO_ROOT, policy_store=self.policy)
+        handle = _make_fake_handle()
+        exports = handle["script"].exports_sync
+        present = {bundle}
+        original_apply = exports.apply_decision
+
+        def apply(bundle_id, decision, reason=""):
+            result = original_apply(bundle_id, decision, reason)
+            if decision == "hide":
+                present.discard(bundle_id)
+            else:
+                present.add(bundle_id)
+            return result
+
+        def status():
+            return {"returnCode": 0, "data": {
+                "stashedBundles": sorted(exports.hidden),
+                "presentAppBundles": sorted(present)}}
+
+        exports.apply_decision = apply
+        exports.status = status
+        backend._apply_observer_record(
+            {"bundle": bundle, "decision": "hide", "reason": "no_current_windows"},
+            handle, self.policy)
+        backend._apply_observer_record(
+            {"bundle": bundle, "decision": "hide", "reason": "no_running_instance"},
+            handle, self.policy)
+        self.assertIn(bundle, exports.hidden)
+        self.assertFalse(present)
+        present.add(bundle)
+        active = SimpleNamespace(module_kind=DOCK_ZERO_SLOT, handle=handle)
+        result = backend.sync_policy(active, self.policy)
+        self.assertEqual(result["applied"], [bundle])
+        self.assertFalse(present)
+        self.assertIn(bundle, handle["hidden_set"])
+        self.policy.update(mode="all_non_pinned")
+        backend.sync_policy(active, self.policy)
+        self.assertNotIn(bundle, handle["desired_decisions"])
+
     def test_exited_stashed_bundle_is_pruned_and_relaunch_is_rehidden(self):
         self.policy.update(hide_debounce_ms=0)
         backend = FridaPersistentBackend(REPO_ROOT, policy_store=self.policy)
@@ -385,7 +480,9 @@ class EwctlOfflineCommandTests(unittest.TestCase):
         (self.repo / "build" / "frida-verification").mkdir(parents=True)
         (self.repo / "Verification" / "DockZeroSlot" / "DockZeroSlotProbe.js").write_text("// probe\n", encoding="utf-8")
         (self.repo / "build" / "dock-zero-slot" / "libew_dock_zero_slot_arm64e.dylib").write_bytes(b"DYLIB_ARM64E")
-        (self.repo / "build" / "dock-space-observer" / "space-observer").write_bytes(b"OBS_BIN")
+        observer = self.repo / "build/dock-space-observer/MacFoundry Observer.app/Contents/MacOS/space-observer"
+        observer.parent.mkdir(parents=True)
+        observer.write_bytes(b"OBS_BIN")
         (self.repo / "build" / "ew-preflight").write_bytes(b"PF_BIN")
         (self.repo / "build" / "frida-verification" / "DockHealthProbe").write_bytes(b"HP_BIN")
         self.fake_py = self.root / "fake-python"
@@ -477,7 +574,124 @@ class EwctlOfflineCommandTests(unittest.TestCase):
             platform_name="darwin",
             machine_name="arm64",
             uid_fn=lambda: 501,
+            observer_sessions=_FakeAppSessions(),
         )
+
+    def test_enable_intent_does_not_claim_readiness_when_actual_session_is_unready(self):
+        for failure in ('ensure', 'wait_ready'):
+            with self.subTest(failure=failure):
+                ctrl = self._make_controller()
+                ctrl.install(skip_build=True)
+                with patch.object(ctrl.observer_sessions, failure, side_effect=SessionError('actual reader/watch not ready')):
+                    result = ctrl.enable(wait_ready=0.01)
+                self.assertTrue(AdmissionStore(ctrl.cfg.store_path).status()['env_opt_in'])
+                self.assertFalse(result['enabled'])
+                self.assertEqual(result['exitCode'], 3)
+                ctrl.disable(wait_stop=0.01)
+
+    def test_brief_status_reads_state_and_revision_without_refreshing_module_configurations(self):
+        ctrl=self._make_controller()
+        ctrl.install(skip_build=True)
+        root=ctrl.registry.modules_dir
+        root.mkdir(parents=True,exist_ok=True)
+        with patch.object(ctrl,'_enriched_modules_list',side_effect=AssertionError('brief state must not enrich module configurations')):
+            first=ctrl.status(include_modules=False)
+            self.assertNotIn('modules',first)
+            self.assertIn('launchctl',first)
+            self.assertEqual(ctrl.status(include_modules=False)['modulesRevision'],first['modulesRevision'])
+            (root/'changed.module').mkdir()
+            self.assertNotEqual(ctrl.status(include_modules=False)['modulesRevision'],first['modulesRevision'])
+
+    def test_app_session_exists_before_watch_subscription_and_after_real_sha_approval(self):
+        ctrl = self._make_controller()
+        ctrl.install(skip_build=True)
+        created = []
+        original_start = ctrl.mgr.start
+        def ensure():
+            admission = AdmissionStore(ctrl.cfg.store_path)
+            self.assertTrue(admission.status()['env_opt_in'])
+            for module,path in ((ctrl.cfg.module_id,ctrl.cfg.module_path),(ctrl.cfg.dylib_module_id,ctrl.cfg.dylib_path)):
+                self.assertTrue(admission.evaluate(module,ctrl.cfg.target_bundle_id,module_path=path).allowed)
+            created.append(True)
+            return {'ready':True}
+        def start(**kwargs):
+            if not created:
+                raise AssertionError('watch subscribed before the App component existed')
+            return original_start(**kwargs)
+        with patch.object(ctrl.observer_sessions,'ensure',side_effect=ensure), patch.object(ctrl.mgr,'start',side_effect=start):
+            result=ctrl.enable(wait_ready=0.01)
+        self.assertTrue(result['enabled'])
+        self.assertEqual(len(created),1)
+        ctrl.disable(wait_stop=0.01)
+
+    def test_doctor_exposes_native_ax_and_actual_cli_origin_without_starting_service(self):
+        missing = object()
+        cases = (
+            ("true", True, "true", 0, False),
+            ("false_with_old_manager_pid", False, "false", 0, False),
+            ("missing", missing, "unknown", 0, False),
+            ("null", None, "unknown", 0, False),
+            ("string", "true", "unknown", 0, False),
+            ("number_one", 1, "unknown", 0, False),
+            ("number_zero", 0, "unknown", 0, False),
+            ("array", [], "unknown", 0, False),
+            ("object", {}, "unknown", 0, False),
+            ("preflight_nonzero", True, "unknown", 1, False),
+            ("preflight_bad_json", True, "unknown", 0, True),
+        )
+        for name, trusted, label, preflight_exit, bad_json in cases:
+            with self.subTest(case=name):
+                ctrl = self._make_controller()
+                original_run = ctrl._run
+
+                def native_observation(argv, cwd=None, timeout=60.0):
+                    rc, out, err = original_run(argv, cwd=cwd, timeout=timeout)
+                    if str(argv[0]) == str(ctrl.cfg.repo_root / "build" / "ew-preflight"):
+                        report = json.loads(out)
+                        if trusted is missing:
+                            report["observations"].pop("accessibilityTrusted", None)
+                        else:
+                            report["observations"]["accessibilityTrusted"] = trusted
+                        rc = preflight_exit
+                        out = "{" if bad_json else json.dumps(report)
+                        err = "native preflight refused" if rc else ""
+                    return rc, out, err
+
+                ctrl._run = native_observation
+                output = io.StringIO()
+                parent_pid = 98666 if name == "false_with_old_manager_pid" else 11000
+                with patch("ew_framework.ewctl.os.getpid", return_value=12001), \
+                     patch("ew_framework.ewctl.os.getppid", return_value=parent_pid), \
+                     patch("sys.stdout", output):
+                    rc = run_ewctl(["doctor", "--json"], controller_factory=lambda *args, **kwargs: ctrl)
+                report = json.loads(output.getvalue())
+                self.assertEqual(rc, report["exitCode"])
+                dock = next(check for check in report["checks"] if check["name"] == "dock_identity")
+                self.assertEqual(dock["details"]["cliPid"], 12001)
+                self.assertEqual(dock["details"]["cliParentPid"], parent_pid)
+                self.assertIn(f"AX={label}", dock["summary"])
+                self.assertIn("cliPid=12001", dock["summary"])
+                self.assertIn(f"parentPid={parent_pid}", dock["summary"])
+                if preflight_exit:
+                    self.assertFalse(dock["ok"])
+                    self.assertEqual(dock["details"]["exitCode"], preflight_exit)
+                    self.assertEqual(dock["details"]["stderr"], "native preflight refused")
+                    self.assertNotIn("accessibilityTrusted", dock["details"])
+                elif bad_json:
+                    self.assertFalse(dock["ok"])
+                    self.assertIn("parseError", dock["details"])
+                else:
+                    self.assertTrue(dock["ok"])  # Dock identity is distinct from AX authorization.
+                    original = None if trusted is missing else trusted
+                    self.assertEqual(dock["details"]["accessibilityTrusted"], original)
+                    self.assertIs(type(dock["details"]["accessibilityTrusted"]), type(original))
+                    self.assertEqual(dock["details"]["dockPid"], 719)
+                    self.assertEqual(dock["details"]["bundleVersion"], "2571.1.32.402")
+                    self.assertEqual(dock["details"]["cdhash"], "a" * 40)
+                    self.assertTrue(dock["details"]["originalSystemDockVerified"])
+                    self.assertTrue(dock["summary"].startswith("Apple Dock verified ("))
+                self.assertEqual(self.launchctl_calls, [])
+                self.assertFalse(self.loaded)
 
     def test_full_lifecycle_doctor_install_enable_status_policy_disable_rollback_uninstall(self):
         ctrl = self._make_controller()

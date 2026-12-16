@@ -3,7 +3,7 @@
 
 Regression modes:
 - --mode sync: pull clean source tree to $EW_MANAGED_DIR (default ~/Developer/ExtensionWorkbench-managed)
-- --mode offline: build + strict codesign + offline unit/replay/SDK/policy/LaunchAgent/ewctl/hygiene/Frida/DockZeroSlot suite (zero Dock attach, zero Space switch)
+- --mode offline: build the unsigned Manager and run offline unit/replay/SDK/policy/LaunchAgent/ewctl/hygiene/Frida/DockZeroSlot checks (zero Dock attach, zero Space switch)
 - --mode fixture-daemon: offline suite + real ExecutableMemoryHost restart/reload/revoke daemon test (zero Dock attach)
 - --mode live --owner-opt-in: non-disruptive live suite (offline + fixture-daemon + live fixture + default-deny + Dock quad + verify_multi_window_alignment + verify-complex-nondisruptive; zero Space switch, zero killall Dock)
 - --mode live-desktop-spaces --owner-opt-in: off-peak Spaces + native fullscreen live suite via ew_framework (verify-spaces-fullscreen)
@@ -127,6 +127,19 @@ def sync_from_server(sync_source, managed_dir):
     return run_step("sync-managed-tree", cmd, cwd=None, timeout=120)
 
 
+def _manager_app_step(managed_dir, *, signed):
+    if signed:
+        # Independent goals in one parallel make could verify an absent or stale bundle.
+        command = ["/bin/sh", "-c", "make manager-app && make verify-manager-app"]
+        name = "live-build-and-verify-macfoundry-app"
+    else:
+        command = ["make", "manager-app-unsigned"]
+        name = "macfoundry-app-build-unsigned"
+    step = run_step(name, command, cwd=managed_dir, timeout=120)
+    step["signingMode"] = "signed" if signed else "unsigned"
+    return step
+
+
 def run_offline_suite(managed_dir, venv_python, system_python):
     steps = []
     runtime_env = {**os.environ, "PYTHONPATH": str(managed_dir / "Runtime")}
@@ -196,11 +209,7 @@ def run_offline_suite(managed_dir, venv_python, system_python):
         ["/bin/sh", "-c", "make -C Modules/WindowEnhancer && make -C Modules/WindowEnhancer verify"],
         cwd=managed_dir, timeout=90,
     ))
-    steps.append(run_step(
-        "macfoundry-app-build-and-sign",
-        ["make", "-f", "Apps/MacFoundryApp/Makefile", "verify-sign"],
-        cwd=managed_dir, timeout=120,
-    ))
+    steps.append(_manager_app_step(managed_dir, signed=False))
     steps.append(run_step(
         "menubar-app-tests",
         [system_python, "-m", "unittest", "discover", "-s", "Tests", "-p", "test_menubar_app.py", "-v"],
@@ -574,11 +583,7 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
                     if we_j.get("completed") is not True:
                         we_step["passed"] = False
                 steps.append(we_step)
-            app_build = run_step(
-                "live-build-macfoundry-app",
-                ["make", "-f", "Apps/MacFoundryApp/Makefile", "verify-sign"],
-                cwd=managed_dir, timeout=120,
-            )
+            app_build = _manager_app_step(managed_dir, signed=True)
             steps.append(app_build)
             if app_build["passed"]:
                 app = managed_dir / "build/manager-app/MacFoundry.app"
@@ -1093,7 +1098,7 @@ def run_live_soak_suite(managed_dir, venv_python, system_python, owner_opt_in, s
             inst["passed"] = bool(
                 inst["exitCode"] == 0 and ij.get("installed") is True and ij.get("injected") is False
                 and ij.get("gate1Enabled") is False and (ij.get("policy") or {}).get("hide_debounce_ms") == 250
-                and ij.get("protectedDefaultsCount") == 11 and plist_path.is_file()
+                and ij.get("protectedDefaultsCount") == len(PROTECTED_DEFAULTS) and plist_path.is_file()
             )
             inst["summary"] = {"installed": ij.get("installed"), "injected": ij.get("injected"), "hideDebounceMs": (ij.get("policy") or {}).get("hide_debounce_ms"), "plutilExit": (ij.get("launchAgent") or {}).get("plutilLintExitCode")}
             steps.append(inst)

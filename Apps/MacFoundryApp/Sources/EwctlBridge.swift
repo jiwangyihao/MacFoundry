@@ -297,17 +297,17 @@ final class EwctlBridge: @unchecked Sendable {
 
     func fetchDoctor() async -> Result<DoctorReport, Error> {
         let res = await runEwctl(subcommand: ["doctor"], timeout: 20.0)
-        return decodeJSON(DoctorReport.self, from: res)
+        return decodeJSON(DoctorReport.self, from: res, allowNonzeroExit: true)
     }
 
     func fetchStatus() async -> Result<ServiceStatusReport, Error> {
-        let res = await runEwctl(subcommand: ["status"], timeout: 15.0)
-        return decodeJSON(ServiceStatusReport.self, from: res)
+        let res = await runEwctl(subcommand: ["status", "--brief"], timeout: 15.0)
+        return decodeJSON(ServiceStatusReport.self, from: res, allowNonzeroExit: true)
     }
 
     func fetchPolicy() async -> Result<PolicyReport, Error> {
         let res = await runEwctl(subcommand: ["policy", "show"], timeout: 10.0)
-        return decodeJSON(PolicyReport.self, from: res)
+        return decodeJSON(PolicyReport.self, from: res, allowNonzeroExit: false)
     }
 
     func updatePolicy(
@@ -324,7 +324,7 @@ final class EwctlBridge: @unchecked Sendable {
         for b in addExclude { cmd += ["--add-exclude", b] }
         for b in removeExclude { cmd += ["--remove-exclude", b] }
         let res = await runEwctl(subcommand: cmd, timeout: 15.0)
-        return decodeJSON(PolicyReport.self, from: res)
+        return decodeJSON(PolicyReport.self, from: res, allowNonzeroExit: false)
     }
 
     func enableService(note: String = "MacFoundry.app") async -> CLIExecutionResult {
@@ -337,7 +337,7 @@ final class EwctlBridge: @unchecked Sendable {
 
     func rollbackService() async -> Result<RollbackReport, Error> {
         let res = await runEwctl(subcommand: ["rollback"], timeout: 30.0)
-        return decodeJSON(RollbackReport.self, from: res)
+        return decodeJSON(RollbackReport.self, from: res, allowNonzeroExit: true)
     }
 
     enum ModuleListResult: Sendable {
@@ -379,12 +379,6 @@ final class EwctlBridge: @unchecked Sendable {
         await runEwctl(subcommand: ["module-config", id, "--set-json", configJSON], timeout: 15.0)
     }
 
-    func sampleProcessCPU(pid: Int) async -> Double? {
-        guard pid > 0 else { return nil }
-        let res = await runProcess(executable: URL(fileURLWithPath: "/bin/ps"), arguments: ["-p", String(pid), "-o", "%cpu="], timeout: 3.0)
-        guard res.exitCode == 0 else { return nil }
-        return Double(res.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
 
     func scanInstalledModuleManifests() -> [ModuleDescriptor] {
         let fm = FileManager.default
@@ -434,7 +428,8 @@ final class EwctlBridge: @unchecked Sendable {
 
         let dylibApproved = (dylibDec?["gate2ModuleApproved"]?.boolValue) ?? (status?.admission.dylibAllowed ?? false)
         let probeApproved = (probeDec?["gate2ModuleApproved"]?.boolValue) ?? (status?.admission.probeAllowed ?? false)
-        let daemonLoaded = status?.daemon.loaded ?? false
+        let daemonLoaded = status?.serviceResident ?? false
+        let streamReady = status?.windowStreamReady ?? false
 
         var sharedConfig: [String: JSONValue] = [
             "mode": .string(policy?.mode ?? status?.policy.mode ?? "all_non_pinned"),
@@ -458,7 +453,7 @@ final class EwctlBridge: @unchecked Sendable {
                 enabled: daemonLoaded && dylibApproved,
                 installedPath: "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib",
                 config: sharedConfig,
-                runtimeState: daemonLoaded ? "active" : "disabled",
+                runtimeState: streamReady ? "active" : (daemonLoaded ? "resident" : "disabled"),
                 source: "legacy-fallback"
             ),
             ModuleDescriptor(
@@ -473,7 +468,7 @@ final class EwctlBridge: @unchecked Sendable {
                 enabled: daemonLoaded && probeApproved,
                 installedPath: "Verification/DockZeroSlot/DockZeroSlotProbe.js",
                 config: sharedConfig,
-                runtimeState: daemonLoaded ? "active" : "disabled",
+                runtimeState: streamReady ? "active" : (daemonLoaded ? "resident" : "disabled"),
                 source: "legacy-fallback"
             ),
         ]
@@ -508,31 +503,13 @@ final class EwctlBridge: @unchecked Sendable {
         return urls.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    func readLogEntries(from url: URL, maxLines: Int = 200) -> [LogEntry] {
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        let allLines = raw.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        let slice = allLines.suffix(maxLines)
-        var entries: [LogEntry] = []
-        for (idx, line) in slice.enumerated() {
-            if line.hasPrefix("{"),
-               let data = line.data(using: .utf8),
-               let obj = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
-                let ts = obj["timestampUTC"]?.stringValue ?? obj["ts"]?.stringValue ?? obj["at"]?.stringValue
-                let event = obj["event"]?.stringValue ?? obj["action"]?.stringValue ?? "event"
-                let dec = obj["decisionCode"]?.stringValue ?? obj["decision"]?.stringValue
-                let level = (event.contains("fail") || event.contains("error") || event.contains("denied") || event.contains("circuit")) ? "WARN" : "INFO"
-                let summary = dec != nil ? "\(event) (\(dec!))" : event
-                entries.append(LogEntry(id: idx, timestamp: ts, level: level, summary: summary, rawLine: line))
-            } else {
-                let lower = line.lowercased()
-                let level = (lower.contains("error") || lower.contains("traceback") || lower.contains("exception")) ? "ERROR" : (lower.contains("warn") ? "WARN" : "INFO")
-                entries.append(LogEntry(id: idx, timestamp: nil, level: level, summary: line, rawLine: line))
-            }
-        }
-        return entries
-    }
 
-    func decodeJSON<T: Decodable>(_ type: T.Type, from res: CLIExecutionResult) -> Result<T, Error> {
+    func decodeJSON<T: Decodable>(_ type: T.Type, from res: CLIExecutionResult, allowNonzeroExit: Bool) -> Result<T, Error> {
+        guard res.exitCode == 0 || allowNonzeroExit else {
+            let error = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(NSError(domain: "MacFoundryBridge", code: Int(res.exitCode),
+                                    userInfo: [NSLocalizedDescriptionKey: error.isEmpty ? "CLI failed (exit \(res.exitCode)): \(res.stdout)" : error]))
+        }
         let trimmed = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
             let msg = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -550,18 +527,19 @@ final class EwctlBridge: @unchecked Sendable {
         }
     }
 
-    static func computeBadgeState(doctor: DoctorReport?, status: ServiceStatusReport?, safeModeTriggered: Bool) -> ManagerBadgeState {
+    static func computeBadgeState(doctor: DoctorReport?, status: ServiceStatusReport?, safeModeTriggered: Bool, isStale: Bool) -> ManagerBadgeState {
         if safeModeTriggered {
             return .safeMode
         }
         if let st = status, (st.admission.corrupt || st.policy.corrupt) {
             return .envWarning
         }
+        if isStale { return .stale }
         if let doc = doctor, !doc.environmentReady {
             return .envWarning
         }
-        if let st = status, st.launchctl.loaded && st.daemon.loaded && st.admission.envOptIn {
-            return .active
+        if let st = status, st.serviceResident {
+            return st.windowStreamReady ? .active : .resident
         }
         return .disabled
     }

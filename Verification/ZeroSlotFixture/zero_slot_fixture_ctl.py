@@ -406,6 +406,7 @@ def main() -> int:
     p_open = sub.add_parser("open-window", help="Open one non-activating standard window")
     p_open.add_argument("--id", dest="win_id", default=None, help="Named window ID (default: w1, then w2...)")
     p_open.add_argument("--title", default=None, help="Optional explicit window title")
+    p_open.add_argument("--kind", choices=("standard", "auxiliary", "offscreen", "invisible"), default="standard", help="Actual AppKit window kind for visibility edge cases")
 
     p_close = sub.add_parser("close-window", help="Close a single named window")
     p_close.add_argument("--id", dest="win_id", required=True, help="Window ID to close")
@@ -444,6 +445,8 @@ def main() -> int:
             body["id"] = args.win_id
         if args.title:
             body["title"] = args.title
+        if args.kind != "standard":
+            body["kind"] = args.kind
         return cmd_json(args, sock_path, "open-window", body)
     if args.command == "close-window":
         return cmd_json(args, sock_path, "close-window", {"cmd": "close-window", "id": args.win_id})

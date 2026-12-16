@@ -1,0 +1,72 @@
+name: Publish signed release
+
+"on":
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Existing release tag at the protected main commit (e.g. v0.2.1)"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: [self-hosted, macOS, ARM64, macfoundry-signing]
+    environment: macfoundry-signing
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Require an existing version tag on this exact commit
+        id: tag
+        run: |
+          python3 -c 'import os; from Scripts.package_release import validate_version; validate_version(os.environ["RELEASE_VERSION"])'
+          tag_commit=$(git rev-parse --verify "refs/tags/$RELEASE_VERSION^{commit}")
+          test "$tag_commit" = "$GITHUB_SHA"
+
+      - name: Build the Manager with the runner's pre-provisioned identity
+        id: build
+        env:
+          CODESIGN_IDENTITY: ${{ vars.CODESIGN_IDENTITY }}
+        run: make manager-app
+
+      - name: Verify the signed Manager without rebuilding
+        id: verify
+        run: make verify-manager-app
+
+      - name: Build the accompanying native components
+        run: make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer
+
+      - name: Package the signed Manager and release formula
+        id: package
+        run: |
+          python3 Scripts/package_release.py \
+            --version "$RELEASE_VERSION" --repo-slug "$GITHUB_REPOSITORY" \
+            --output-dir dist --include-app build/manager-app/MacFoundry.app --json
+
+      - name: Validate release archives and formula
+        id: checksums
+        working-directory: dist
+        run: |
+          test -s "MacFoundry-$RELEASE_VERSION-macos-arm64.dmg"
+          shasum -a 256 -c SHA256SUMS.txt
+          ruby -c macfoundry.rb
+
+      - name: Publish the checked assets for the existing tag
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_VERSION" --verify-tag --generate-notes \
+            --title "MacFoundry $RELEASE_VERSION" \
+            "dist/MacFoundry-$RELEASE_VERSION-macos-arm64.tar.gz" \
+            "dist/MacFoundry-$RELEASE_VERSION-macos-arm64.dmg" \
+            dist/SHA256SUMS.txt dist/macfoundry.rb

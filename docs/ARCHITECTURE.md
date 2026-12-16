@@ -40,7 +40,7 @@ No module or target is admitted by default. Every load requires two independent 
 
 ## 2. Native Menu Bar & SwiftUI App (`Apps/MacFoundryApp/`)
 
-- Built via `make -f Apps/MacFoundryApp/Makefile verify-sign` into `build/manager-app/MacFoundry.app` (`com.macfoundry.Manager`, `LSUIElement = true`, macOS 14+, Swift 5.9+, zero Xcode GUI).
+- `make manager-app && make verify-manager-app` builds then checks `build/manager-app/MacFoundry.app` (`com.macfoundry.Manager`, `LSUIElement = true`, macOS 14+, Swift 5.9+, zero Xcode GUI). Verification alone is read-only.
 - Pure UI orchestration layer: discovers `Scripts/macfoundry` / `MF_*` first (falling back to `Scripts/ewctl` / `EW_*`) and communicates solely via structured CLI JSON. Never invokes `sudo`, `killall Dock`, `task_for_pid`, or direct `frida.attach`.
 - Provides Environment/Doctor checks, Module registry controls (install, approve, toggle, hot config, revoke, uninstall), Zero-Slot policy management, one-click Emergency Rollback, and Activity Logs.
 

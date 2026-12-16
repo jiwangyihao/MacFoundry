@@ -22,11 +22,14 @@ import sys
 import tempfile
 
 from .admission import AdmissionStore, StoreCorruptionError, ValidationError, sha256_file
+from .app_observer_session import AppSessionManager, SessionError
+from .observer_identity import IdentityError
 from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, default_repo_root, environment_debugging_ready
 from .launchagent import (
     DEFAULT_DYLIB_MODULE_ID,
     DEFAULT_PROBE_MODULE_ID,
     DEFAULT_SERVICE_LABEL,
+    NATIVE_STATUS_MAX_AGE_MS,
     LaunchAgentManager,
     ServiceConfig,
     default_venv_python,
@@ -119,6 +122,7 @@ class EwctlController:
         uid_fn=None,
         modules_dir=None,
         registry=None,
+        observer_sessions=None,
     ):
         self.cfg = config.resolved()
         self._run = run_cmd_fn or _default_run_cmd
@@ -126,6 +130,7 @@ class EwctlController:
         self._machine = machine_name if machine_name is not None else platform.machine()
         self._uid = uid_fn or os.getuid
         self.mgr = manager if manager is not None else LaunchAgentManager(self.cfg, uid_fn=self._uid)
+        self.observer_sessions = observer_sessions if observer_sessions is not None else AppSessionManager(self.cfg)
         self._modules_dir = Path(modules_dir) if modules_dir is not None else None
         self.registry = (
             registry
@@ -333,13 +338,17 @@ class EwctlController:
                 dock_details = {"exitCode": rc_pf, "stderr": err_pf.strip()[:200]}
         else:
             dock_details = {"skipped": True, "reason": "ew-preflight missing or non-darwin"}
+        dock_details["cliPid"] = os.getpid()
+        dock_details["cliParentPid"] = os.getppid()
+        ax_trusted = dock_details.get("accessibilityTrusted")
+        ax_display = "true" if ax_trusted is True else "false" if ax_trusted is False else "unknown"
         _add(
             "dock_identity",
             dock_ok,
             (
                 f"Apple Dock verified (pid={dock_details.get('dockPid')}, version={dock_details.get('bundleVersion')})"
                 if dock_ok else "Native Apple Dock identity not yet verified"
-            ),
+            ) + f"; AX={ax_display}, cliPid={dock_details['cliPid']}, parentPid={dock_details['cliParentPid']}",
             dock_details,
             None if dock_ok else "Build ew-preflight via Scripts/ewctl install and run inside a logged-in macOS GUI session.",
         )
@@ -632,13 +641,29 @@ class EwctlController:
         app_builtin = None
         if builtin_reg is not None:
             app_builtin = self.registry.approve_module(BUILTIN_DOCK_MODULE_ID, note=reason_note)
+        try:
+            observer_session = self.observer_sessions.ensure()
+        except (SessionError, IdentityError, OSError) as exc:
+            return {
+                "schemaVersion": 1, "command": "enable", "enabled": False, "exitCode": 3,
+                "reason": "app_observer_not_ready", "error": str(exc),
+                "details": getattr(exc, "details", {}),
+                "gate1": {"env_opt_in": gate1["env_opt_in"]},
+            }
         start_res = self.mgr.start(wait_ready=wait_ready, auto_install=True)
         ok = bool(start_res.get("started"))
+        svc_after = None
+        if ok:
+            try:
+                svc_after = self.observer_sessions.wait_ready(self.mgr, wait_ready)
+                start_res["status"] = svc_after
+            except (SessionError, IdentityError, OSError) as exc:
+                ok = False
+                start_res = dict(start_res, exitCode=3, observerError=str(exc))
         if builtin_reg is not None:
-            svc_after = self.mgr.status() if ok else None
             self._sync_builtin_dock_state(
                 enabled=ok,
-                state_str="active" if ok else "disabled",
+                state_str="active" if ok else "not_ready",
                 service_status=svc_after,
             )
         return {
@@ -652,6 +677,7 @@ class EwctlController:
             "dylibSha256": dylib_sha,
             "gate1": {"env_opt_in": gate1["env_opt_in"]},
             "approvals": {"probe": app_probe, "dylib": app_dylib, "builtinModule": app_builtin},
+            "observerSession": observer_session,
             "service": start_res,
         }
 
@@ -666,8 +692,12 @@ class EwctlController:
         except Exception as exc:
             env_err = f"{type(exc).__name__}: {exc}"
         stop_res = self.mgr.stop(wait_stop=wait_stop)
+        try:
+            observer_stop = self.observer_sessions.stop()
+        except (SessionError, IdentityError, OSError) as exc:
+            observer_stop = {"stopped": False, "error": str(exc)}
         self._sync_builtin_dock_state(enabled=False, state_str="disabled")
-        ok = env_disabled and bool(stop_res.get("stopped"))
+        ok = env_disabled and bool(stop_res.get("stopped")) and bool(observer_stop.get("stopped"))
         return {
             "schemaVersion": 1,
             "command": "disable",
@@ -679,9 +709,10 @@ class EwctlController:
             "plistPreserved": self.cfg.plist_path.is_file(),
             "plistPath": str(self.cfg.plist_path),
             "stop": stop_res,
+            "observerSession": observer_stop,
         }
 
-    def status(self):
+    def status(self, include_modules=True):
         st = self.mgr.status()
         store = AdmissionStore(self.cfg.store_path)
         probe_dec = store.evaluate(self.cfg.module_id, self.cfg.target_bundle_id, module_path=self.cfg.module_path)
@@ -691,12 +722,24 @@ class EwctlController:
         st["admission"]["probeCode"] = probe_dec.code
         st["admission"]["dylibAllowed"] = dylib_dec.allowed
         st["admission"]["dylibCode"] = dylib_dec.code
-        mods = self._enriched_modules_list(svc_status=st)
-        st["modules"] = {
-            "count": len(mods),
-            "activeIds": [m["id"] for m in mods if m.get("runtimeState") == "active"],
-            "dockZeroSlot": next((m for m in mods if m["id"] == BUILTIN_DOCK_MODULE_ID), None),
-        }
+        revision_paths = [self.cfg.store_path, self.registry.modules_dir]
+        if self.registry.modules_dir.is_dir():
+            revision_paths.extend(path for path in sorted(self.registry.modules_dir.iterdir()) if path.is_dir() and not path.name.startswith('.'))
+        revision = []
+        for path in revision_paths:
+            try:
+                info = path.stat()
+                revision.append(f'{path.name}:{info.st_mtime_ns}')
+            except FileNotFoundError:
+                revision.append(f'{path.name}:missing')
+        st['modulesRevision'] = '|'.join(revision)
+        if include_modules:
+            mods = self._enriched_modules_list(svc_status=st)
+            st["modules"] = {
+                "count": len(mods),
+                "activeIds": [m["id"] for m in mods if m.get("runtimeState") == "active"],
+                "dockZeroSlot": next((m for m in mods if m["id"] == BUILTIN_DOCK_MODULE_ID), None),
+            }
         st["exitCode"] = 4 if (st["admission"]["corrupt"] or st["policy"]["corrupt"]) else 0
         return st
 
@@ -860,11 +903,15 @@ class EwctlController:
         dm = (svc_status or {}).get("daemon") or {}
         po = (svc_status or {}).get("policy") or {}
         ad = (svc_status or {}).get("admission") or {}
-        is_active = bool(lc.get("loaded") and dm.get("loaded") and ad.get("env_opt_in"))
+        native = dm.get("nativeStatus") or {}
+        age = dm.get("nativeStatusAgeMs")
+        native_confirmed = (native.get("state") == "enabled" and dm.get("nativeStatusPid") == dm.get("watchedDockPid")
+                            and type(age) in (int, float) and 0 <= age <= NATIVE_STATUS_MAX_AGE_MS and not dm.get("nativeStatusError"))
+        is_active = bool(lc.get("loaded") and ad.get("env_opt_in") and dm.get("windowStreamReady") is True and native_confirmed)
         rt = dict(base_rt or {})
         rt["state"] = "active" if is_active else ("enabled" if rt.get("enabled") else "disabled")
         rt["enabled"] = is_active or bool(rt.get("enabled"))
-        rt["activeHooks"] = 1 if is_active else 0
+        rt["activeHooks"] = int(native.get("activeHooks", 0)) if native_confirmed else 0
         rt["launchctlLoaded"] = bool(lc.get("loaded"))
         rt["launchctlPid"] = lc.get("pid")
         rt["launchctlState"] = lc.get("state")
@@ -875,6 +922,18 @@ class EwctlController:
         rt["restartReadmissionCount"] = dm.get("restartReadmissionCount", 0)
         rt["observerRestartCount"] = dm.get("observerRestartCount", 0)
         rt["daemonRssKb"] = dm.get("daemonRssKb")
+        rt["metrics"] = {
+            "watchedDockPid": dm.get("watchedDockPid"), "hiddenBundles": list(dm.get("hiddenBundles") or []),
+            "hideDebounceMs": rt["hideDebounceMs"], "restartReadmissionCount": rt["restartReadmissionCount"],
+            "observerRestartCount": rt["observerRestartCount"], "launchctlPid": lc.get("pid"),
+            "launchctlLoaded": bool(lc.get("loaded")),
+            "nativeStatus": native, "nativeStatusPid": dm.get("nativeStatusPid"),
+            "nativeStatusObservedUTC": dm.get("nativeStatusObservedUTC"),
+            "nativeStatusAgeMs": age, "nativeStatusError": dm.get("nativeStatusError"),
+            "windowStreamReady": dm.get("windowStreamReady") is True,
+            "observer": dict(dm.get("observer") or {}),
+        }
+        rt["runtimeSource"] = "daemon_status"
         return rt, is_active
 
     def _enriched_modules_list(self, svc_status=None):
@@ -1221,6 +1280,7 @@ def build_ewctl_parser(prog=None):
 
     p_st = sub.add_parser("status", help="Show LaunchAgent, Dock PID, hidden slots, debounce, restarts, RSS, and gates")
     _add_common_flags(p_st, suppress_defaults=True)
+    p_st.add_argument('--brief', action='store_true', help='State and configuration revisions only; do not read or enrich module configurations')
 
     p_rb = sub.add_parser("rollback", help="Emergency rollback: env-disable -> bootout -> remove plist -> verify Dock AX health")
     _add_common_flags(p_rb, suppress_defaults=True)
@@ -1345,7 +1405,7 @@ def run_ewctl(argv=None, controller_factory=None):
         elif cmd == "disable":
             res = ctrl.disable(note=args.note, wait_stop=args.wait_stop)
         elif cmd == "status":
-            res = ctrl.status()
+            res = ctrl.status(include_modules=False) if args.brief else ctrl.status()
         elif cmd == "rollback":
             res = ctrl.rollback(wait_stop=args.wait_stop, skip_dock_health=args.skip_dock_health)
         elif cmd == "uninstall":

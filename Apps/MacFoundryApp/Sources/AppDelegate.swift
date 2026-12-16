@@ -134,8 +134,8 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         openItem.target = self
         menu.addItem(openItem)
 
-        let isActive = (store.badgeState == .active)
-        let toggleItem = NSMenuItem(title: isActive ? "Disable Dock Zero-Slot" : "Enable Dock Zero-Slot", action: #selector(menuQuickToggle), keyEquivalent: "t")
+        let isResident = store.status?.serviceResident == true
+        let toggleItem = NSMenuItem(title: isResident ? "Disable Dock Zero-Slot" : "Enable Dock Zero-Slot", action: #selector(menuQuickToggle), keyEquivalent: "t")
         toggleItem.target = self
         menu.addItem(toggleItem)
 
@@ -171,7 +171,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     }
 
     @objc private func menuQuickToggle() {
-        let enable = (store.badgeState != .active)
+        let enable = !(store.status?.serviceResident == true)
         Task { @MainActor in
             await store.toggleService(enable: enable)
         }
@@ -184,7 +184,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
     @objc private func menuRefresh() {
         Task { @MainActor in
-            await store.refreshAll()
+            await store.refreshStatus()
         }
     }
 

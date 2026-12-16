@@ -93,11 +93,11 @@ struct MainWorkbenchView: View {
 
             Spacer()
 
-            let isActive = (store.badgeState == .active)
+            let isResident = store.status?.serviceResident == true
             Button {
-                Task { await store.toggleService(enable: !isActive) }
+                Task { await store.toggleService(enable: !isResident) }
             } label: {
-                Label(isActive ? "Disable" : "Enable", systemImage: isActive ? "pause.circle" : "play.circle")
+                Label(isResident ? "Disable" : "Enable", systemImage: isResident ? "pause.circle" : "play.circle")
             }
             .buttonStyle(.bordered)
             .disabled(store.isPerformingAction || store.isRefreshing)
@@ -207,9 +207,12 @@ struct MainWorkbenchView: View {
             }
             Spacer()
             if let ts = store.lastUpdated {
-                Text("Updated \(ts.formatted(date: .omitted, time: .standard))")
+                Text("\(store.isStale ? "Stale · last success" : "Updated") \(ts.formatted(date: .omitted, time: .standard))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+            if store.isStale && store.lastUpdated == nil {
+                Text("Stale · no successful refresh").font(.caption2).foregroundStyle(.orange)
             }
         }
         .padding(.horizontal, 16)
@@ -220,6 +223,8 @@ struct MainWorkbenchView: View {
     private var badgeColor: Color {
         switch store.badgeState {
         case .active: return .green
+        case .resident: return .orange
+        case .stale: return .orange
         case .disabled: return .secondary
         case .safeMode: return .orange
         case .envWarning: return .yellow

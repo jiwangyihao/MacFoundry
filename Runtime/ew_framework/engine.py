@@ -638,7 +638,7 @@ class FrameworkEngine:
         script = self.repo_root / "Verification" / "DockZeroSlot" / "dock_zero_slot.py"
         dzs_mode = opts.get("dzs_mode", "verify-5-states")
         target_app = opts.get("fixture_bundle_id", "com.extensionworkbench.ZeroSlotFixture")
-        observer = opts.get("space_observer") or (self.repo_root / "build" / "dock-space-observer" / "space-observer")
+        observer = opts.get("space_observer") or (self.repo_root / "build" / "dock-space-observer" / "MacFoundry Observer.app" / "Contents" / "MacOS" / "space-observer")
         fixture_ctl = opts.get("fixture_ctl") or (self.repo_root / "Verification" / "ZeroSlotFixture" / "zero_slot_fixture_ctl.py")
         tile_inspector = opts.get("tile_inspector") or (self.repo_root / "build" / "zero-slot-fixture" / "DockTileInspector")
         mc_controls = opts.get("mc_controls") or (self.repo_root / "build" / "dock-zero-slot" / "mc-controls")

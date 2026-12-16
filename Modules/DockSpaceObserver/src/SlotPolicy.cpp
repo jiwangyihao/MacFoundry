@@ -81,7 +81,7 @@ bool Policy::apply(uint64_t generation, const std::vector<Instance>& instances,
         case Finding::localMini:
             result.decision = Decision::show; result.reason = "minimized_on_known_home"; break;
         case Finding::unreadable: result.reason = "window_census_unreadable"; break;
-        case Finding::unknownKind: result.reason = "minimized_attribute_unknown"; break;
+        case Finding::unknownKind: result.reason = "window_kind_or_minimization_unconfirmed"; break;
         case Finding::coldMini: result.reason = "minimized_home_unknown"; break;
         case Finding::away:
             result.decision = Decision::hide; result.reason = "minimized_on_other_desktop"; break;

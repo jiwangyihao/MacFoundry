@@ -1,4 +1,4 @@
-"""Tests for reproducible MacFoundry release packaging, SHA256SUMS, Homebrew formula, and GitHub workflows."""
+"""Reproducible signed-release and unsigned-validation archives, checksums, and formulas."""
 import importlib.util
 import json
 from pathlib import Path
@@ -81,7 +81,7 @@ class ReleasePackagingTests(unittest.TestCase):
             self.assertNotIn("/Users/", formula)
             self.assertNotIn("/root/", formula)
 
-    def test_tracked_homebrew_formula_and_github_workflows(self):
+    def test_tracked_homebrew_formula(self):
         self.assertTrue(FORMULA_PATH.is_file())
         rb_text = FORMULA_PATH.read_text(encoding="utf-8")
         self.assertIn("class Macfoundry < Formula", rb_text)
@@ -95,27 +95,49 @@ class ReleasePackagingTests(unittest.TestCase):
             proc = subprocess.run([ruby, "-c", str(FORMULA_PATH)], capture_output=True, text=True, timeout=15)
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
-        ci_yml = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-        rel_yml = REPO_ROOT / ".github" / "workflows" / "release.yml"
-        self.assertTrue(ci_yml.is_file())
-        self.assertTrue(rel_yml.is_file())
-        ci_text = ci_yml.read_text(encoding="utf-8")
-        rel_text = rel_yml.read_text(encoding="utf-8")
-        self.assertIn("test_oss_hygiene.py", ci_text)
-        self.assertIn("test_module_toolchain.py", ci_text)
-        self.assertIn("test_packaging.py", ci_text)
-        self.assertIn("Scripts/macfoundry", ci_text)
-        self.assertIn("macfoundry.rb", ci_text)
-        self.assertIn("package_release.py", rel_text)
-        self.assertIn("MacFoundry-", rel_text)
-        self.assertIn("SHA256SUMS.txt", rel_text)
-        self.assertIn('"v*"', rel_text)
+    def test_validation_never_uses_the_default_manager_or_writes_a_formula(self):
+        pkg = _load_packager()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            signed = root / 'build/manager-app/MacFoundry.app'
+            unsigned = signed.parent / 'unsigned/MacFoundry.app'
+            formula = root / 'Packaging/homebrew/macfoundry.rb'
+            formula.parent.mkdir(parents=True)
+            formula.write_text('existing release formula')
+            options = dict(version='v0.2.1', output_dir=root/'out', repo_root=root,
+                           unsigned_validation=True, skip_dmg=True)
+            for included in (None, signed):
+                with self.subTest(included=included), self.assertRaises(ValueError):
+                    pkg.package_release(**options, include_app=included)
+            with self.assertRaises(ValueError):
+                pkg.package_release(**options, include_app=unsigned, homebrew_out=formula)
+            with self.assertRaises(ValueError):
+                pkg.package_release(version='v0.2.1', repo_root=root, output_dir=root/'out',
+                                    include_app=unsigned, homebrew_out=formula, skip_dmg=True)
+            self.assertEqual(formula.read_text(), 'existing release formula')
+            self.assertFalse((root/'out').exists())
+
+    def test_validation_rejects_an_incomplete_manager_before_archiving(self):
+        pkg = _load_packager()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = root / 'build/manager-app/unsigned/MacFoundry.app'
+            contents = app / 'Contents'
+            contents.mkdir(parents=True)
+            (contents/'Info.plist').write_bytes(plistlib.dumps({
+                'CFBundleIdentifier': 'com.macfoundry.Manager', 'CFBundleShortVersionString': '0.2.1',
+            }))
+            with self.assertRaises(ValueError):
+                pkg.package_release(version='v0.2.1', output_dir=root/'out', repo_root=root,
+                                    include_app=app, unsigned_validation=True, skip_dmg=True)
+            self.assertFalse(any((root/'out').glob('*.tar.gz')))
 
     def test_rejects_invalid_version_string(self):
         pkg = _load_packager()
         with tempfile.TemporaryDirectory() as td:
-            with self.assertRaises(ValueError):
-                pkg.package_release(version="bad-version", output_dir=Path(td), repo_root=REPO_ROOT, skip_dmg=True)
+            for version in ('bad-version', 'v0.2.1\n', 'v0.2.1; false', 'v0.2.1/branch'):
+                with self.subTest(version=version), self.assertRaises(ValueError):
+                    pkg.package_release(version=version, output_dir=Path(td), repo_root=REPO_ROOT, skip_dmg=True)
 
     def test_bundle_version_must_match_release_before_writing_archive(self):
         pkg = _load_packager()

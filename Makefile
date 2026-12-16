@@ -66,7 +66,11 @@ window-enhancer:
 	$(MAKE) -C Modules/WindowEnhancer
 
 manager-app:
-	$(MAKE) -f Apps/MacFoundryApp/Makefile
+	$(MAKE) -f Apps/MacFoundryApp/Makefile app
+
+.PHONY: manager-app-unsigned
+manager-app-unsigned:
+	$(MAKE) -f Apps/MacFoundryApp/Makefile unsigned
 
 verify-manager-app:
 	$(MAKE) -f Apps/MacFoundryApp/Makefile verify-sign
@@ -79,6 +83,11 @@ check-menubar-app:
 
 check-module-toolchain:
 	PYTHONPATH=$(CURDIR)/Runtime python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
+
+.PHONY: deploy-runtime
+RUNTIME_INSTALL_ROOT ?= $(HOME)/.local/share/MacFoundry/runtime
+deploy-runtime:
+	python3 Scripts/deploy_runtime.py --install-root "$(RUNTIME_INSTALL_ROOT)"
 
 check-packaging:
 	python3 -m unittest discover -s Tests -p test_packaging.py -v

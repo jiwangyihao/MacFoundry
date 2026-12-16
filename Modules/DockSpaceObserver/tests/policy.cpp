@@ -75,7 +75,7 @@ void gapsAndLifetime() {
     t.apply("empty current census but still running", {app()}, hide, zero);
     t.apply("mini after absence not a proven transition", {app({mini})}, unknown, cold);
     t.apply("normal before attribute failure", {app({normal})}, show, local);
-    t.apply("unknown minimized attribute alone", {app({opaque})}, unknown, "minimized_attribute_unknown");
+    t.apply("unknown window or minimization evidence alone", {app({opaque})}, unknown, "window_kind_or_minimization_unconfirmed");
     t.apply("attribute failure breaks tentative evidence", {app({mini})}, unknown, cold);
     t.apply("normal before termination", {app({normal})}, show, local);
     t.apply("mini before termination", {app({mini})}, show, home);

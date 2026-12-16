@@ -62,8 +62,8 @@ private func runParserSelfTest(path: String) -> Int32 {
         }
 
         let synthesized = EwctlBridge.synthesizeLegacyModules(doctor: doctor, status: status, policy: policy)
-        let badgeNormal = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: false)
-        let badgeSafe = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: true)
+        let badgeNormal = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: false, isStale: false)
+        let badgeSafe = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: true, isStale: false)
 
         let summary: [String: Any] = [
             "ok": true,

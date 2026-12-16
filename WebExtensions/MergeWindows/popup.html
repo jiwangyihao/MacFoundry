@@ -1,0 +1,58 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title data-message="name"></title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="mark"><img src="icons/merge.svg" width="26" height="26" alt=""></span>
+      <h1 data-message="name"></h1>
+    </header>
+
+    <dl id="details" hidden>
+      <div>
+        <dt>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2.5" y="4" width="19" height="16" rx="3"/>
+            <path d="M3 9h18"/>
+          </svg>
+          <span data-message="destination"></span>
+        </dt>
+        <dd data-message="current"></dd>
+      </div>
+      <div>
+        <dt>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 15V6a3 3 0 0 1 3-3h9"/>
+            <rect x="7.5" y="7.5" width="13.5" height="13.5" rx="2.5"/>
+            <path d="M8 12h12"/>
+          </svg>
+          <span id="scope" data-message="sources"></span>
+        </dt>
+        <dd id="count"></dd>
+      </div>
+    </dl>
+
+    <div id="notice" role="status" aria-atomic="true" class="info">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5"/>
+        <path class="info" d="M11 11h1v5m-1.5 0h3M12 7.5v.2"/>
+        <path class="warning" d="M12 7.5V13m0 3v.3"/>
+        <path class="success" d="m7.5 12.5 3 3 6-7"/>
+      </svg>
+      <span id="message" data-message="checking"></span>
+    </div>
+    <footer>
+      <button type="button" id="dismiss" data-message="cancel"></button>
+      <button type="button" id="merge" data-message="checking" aria-describedby="details message" disabled></button>
+    </footer>
+  </main>
+</body>
+</html>

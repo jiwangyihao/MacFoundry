@@ -7,6 +7,9 @@ Produces:
 - SHA256SUMS.txt                           (standard sha256sum manifest)
 - macfoundry.rb                            (Homebrew formula pointing to GitHub Release)
 
+--unsigned-validation packages only the isolated Manager, with distinct archive
+names, no optional native binaries and no Homebrew formula.
+
 Strictly ordinary-user, zero hardcoded personal paths or machine names.
 """
 import argparse
@@ -53,6 +56,9 @@ OPTIONAL_BUILD_ARTIFACTS = (
     "build/ew-preflight",
     "build/mf-catalog",
     "build/dock-space-observer/space-observer",
+    "build/dock-space-observer/MacFoundry Observer.app/Contents/Info.plist",
+    "build/dock-space-observer/MacFoundry Observer.app/Contents/MacOS/space-observer",
+    "build/dock-space-observer/MacFoundry Observer.app/Contents/_CodeSignature/CodeResources",
     "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib",
     "build/dock-zero-slot/mc-controls",
     "build/window-enhancer/libew_window_enhancer.dylib",
@@ -65,7 +71,7 @@ SKIP_SUFFIXES = frozenset({".pyc", ".pyo", ".o", ".d"})
 
 
 def validate_version(version):
-    if not isinstance(version, str) or not _VERSION_RE.match(version):
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
         raise ValueError(f"Invalid release version {version!r}; expected SemVer tag like 'v0.2.0'")
     return version
 
@@ -117,7 +123,7 @@ def _copy_app_bundle(app_src, dst_parent):
     return dst
 
 
-def stage_release_tree(repo_root, stage_dir, include_app=None):
+def stage_release_tree(repo_root, stage_dir, include_app=None, *, binaries=OPTIONAL_BUILD_ARTIFACTS):
     repo = Path(repo_root).resolve()
     stage = Path(stage_dir)
     stage.mkdir(parents=True, exist_ok=True)
@@ -133,7 +139,7 @@ def stage_release_tree(repo_root, stage_dir, include_app=None):
             _copy_tree_filtered(src_dir, stage / dname)
 
     included_binaries = []
-    for rel in OPTIONAL_BUILD_ARTIFACTS:
+    for rel in binaries:
         src_bin = repo / rel
         if src_bin.is_file():
             dst_bin = stage / rel
@@ -339,14 +345,26 @@ def package_release(
     homebrew_out=None,
     skip_dmg=False,
     platform_name=None,
+    unsigned_validation=False,
 ):
     validate_version(version)
     plat = platform_name if platform_name is not None else sys.platform
     repo = Path(repo_root).resolve() if repo_root else Path(__file__).resolve().parents[1]
+    unsigned_app = repo / 'build/manager-app/unsigned/MacFoundry.app'
+    uses_unsigned_app = include_app is not None and Path(include_app).resolve() == unsigned_app
+    if uses_unsigned_app and not unsigned_validation:
+        raise ValueError('The unsigned Manager can only be packaged with --unsigned-validation')
+    if unsigned_validation:
+        if not uses_unsigned_app:
+            raise ValueError('--unsigned-validation requires --include-app build/manager-app/unsigned/MacFoundry.app')
+        if homebrew_out is not None:
+            raise ValueError('Unsigned validation cannot write a Homebrew formula')
     out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     top_prefix = f"{PRODUCT_NAME}-{version}-macos-arm64"
+    if unsigned_validation:
+        top_prefix += '-unsigned-validation'
     tar_name = f"{top_prefix}.tar.gz"
     dmg_name = f"{top_prefix}.dmg"
     tar_path = out_dir / tar_name
@@ -354,11 +372,19 @@ def package_release(
 
     with tempfile.TemporaryDirectory(prefix="mf-release-stage-") as td:
         stage_dir = Path(td) / "stage"
-        stage_info = stage_release_tree(repo, stage_dir, include_app=include_app)
+        stage_info = stage_release_tree(repo, stage_dir, include_app=include_app,
+                                        binaries=() if unsigned_validation else OPTIONAL_BUILD_ARTIFACTS)
         if stage_info["includedApp"]:
-            plist = stage_dir / stage_info["includedApp"] / "Contents" / "Info.plist"
+            contents = stage_dir / stage_info['includedApp'] / 'Contents'
+            plist = contents / 'Info.plist'
             with plist.open("rb") as handle:
-                app_version = plistlib.load(handle).get("CFBundleShortVersionString")
+                info = plistlib.load(handle)
+            app_version = info.get('CFBundleShortVersionString')
+            if unsigned_validation:
+                exe = contents / 'MacOS/MacFoundry'
+                if (info.get('CFBundleIdentifier') != 'com.macfoundry.Manager' or
+                        not exe.is_file() or not exe.stat().st_size or not os.access(exe, os.X_OK)):
+                    raise ValueError('Expected a complete unsigned MacFoundry Manager bundle')
             # A prerelease suffix belongs to the archive tag, not the numeric bundle version.
             if app_version != version[1:].partition("-")[0]:
                 raise ValueError(f"App CFBundleShortVersionString {app_version!r} does not match release {version}")
@@ -368,7 +394,8 @@ def package_release(
         dmg_info = {"created": False, "verified": None, "reason": "skipped"}
         dmg_sha = None
         if not skip_dmg and plat == "darwin":
-            dmg_res = build_macos_dmg(stage_dir, version, dmg_path, include_app=include_app)
+            volume_version = f'{version} unsigned' if unsigned_validation else version
+            dmg_res = build_macos_dmg(stage_dir, volume_version, dmg_path, include_app=include_app)
             dmg_sha = sha256_file(dmg_path)
             dmg_info = {"created": True, "sha256": dmg_sha, **dmg_res}
         elif plat != "darwin":
@@ -383,24 +410,28 @@ def package_release(
     sums_lines = [f"{digest}  {name}\n" for digest, name in checksum_entries]
     sums_path.write_text("".join(sums_lines), encoding="utf-8")
 
-    formula_text = render_homebrew_formula(version, tar_sha, repo_slug=repo_slug)
-    out_formula = out_dir / FORMULA_FILENAME
-    out_formula.write_text(formula_text, encoding="utf-8")
-    written_formulas = [str(out_formula)]
-    if homebrew_out is not None:
-        hb_target = Path(homebrew_out)
-        if not hb_target.is_absolute():
-            hb_target = repo / hb_target
-        hb_target.parent.mkdir(parents=True, exist_ok=True)
-        hb_target.write_text(formula_text, encoding="utf-8")
-        written_formulas.append(str(hb_target))
-
-    ruby_check = check_ruby_syntax(out_formula)
+    written_formulas = []
+    if unsigned_validation:
+        ruby_check = {"checked": False, "ok": None, "reason": "unsigned_validation"}
+    else:
+        formula_text = render_homebrew_formula(version, tar_sha, repo_slug=repo_slug)
+        out_formula = out_dir / FORMULA_FILENAME
+        out_formula.write_text(formula_text, encoding="utf-8")
+        written_formulas.append(str(out_formula))
+        if homebrew_out is not None:
+            hb_target = Path(homebrew_out)
+            if not hb_target.is_absolute():
+                hb_target = repo / hb_target
+            hb_target.parent.mkdir(parents=True, exist_ok=True)
+            hb_target.write_text(formula_text, encoding="utf-8")
+            written_formulas.append(str(hb_target))
+        ruby_check = check_ruby_syntax(out_formula)
 
     return {
         "schemaVersion": 1,
         "product": PRODUCT_NAME,
         "version": version,
+        "unsignedValidation": unsigned_validation,
         "repoSlug": repo_slug,
         "outputDir": str(out_dir),
         "tarball": {"name": tar_name, "path": str(tar_path), "sha256": tar_sha, "sizeBytes": tar_path.stat().st_size},
@@ -420,6 +451,7 @@ def main(argv=None):
     ap.add_argument("--repo-root", type=Path, default=None, help="Repository root directory")
     ap.add_argument("--include-app", type=Path, default=None, help="Optional path to MacFoundry.app")
     ap.add_argument("--homebrew-out", type=Path, default=None, help="Optional additional path to write Homebrew formula")
+    ap.add_argument('--unsigned-validation', action='store_true', help='Package the isolated unsigned Manager for validation only, without Homebrew assets')
     ap.add_argument("--repo-slug", default=DEFAULT_REPO_SLUG, help="GitHub owner/repo slug")
     ap.add_argument("--skip-dmg", action="store_true", help="Skip macOS DMG generation even on darwin")
     ap.add_argument("--json", action="store_true", help="Print JSON summary")
@@ -433,6 +465,7 @@ def main(argv=None):
         repo_slug=args.repo_slug,
         homebrew_out=args.homebrew_out,
         skip_dmg=args.skip_dmg,
+        unsigned_validation=args.unsigned_validation,
     )
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
@@ -442,7 +475,8 @@ def main(argv=None):
         if result["dmg"].get("created"):
             print(f"  dmg:    {Path(result['dmg']['dmgPath']).name}  sha256={result['dmg']['sha256']} (verified={result['dmg']['verified']})")
         print(f"  sums:   {result['sha256sumsPath']}")
-        print(f"  brew:   {', '.join(result['homebrewFormulaPaths'])}")
+        if result['homebrewFormulaPaths']:
+            print(f"  brew:   {', '.join(result['homebrewFormulaPaths'])}")
     return 0
 
 

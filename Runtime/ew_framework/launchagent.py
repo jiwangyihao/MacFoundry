@@ -20,11 +20,47 @@ from .admission import AdmissionStore, ValidationError
 from .engine import DOCK_BUNDLE_ID, default_repo_root, run_dock_health_binary, run_preflight_binary
 from .policy import ZeroSlotPolicyStore
 from .probes import DOCK_ZERO_SLOT
+from .observer_identity import IdentityError, process_identity, same_identity
 
 DEFAULT_SERVICE_LABEL = "com.macfoundry.dock-watch"
 DEFAULT_PROBE_MODULE_ID = "dock-zero-slot-probe"
 DEFAULT_DYLIB_MODULE_ID = "dock-zero-slot-dylib"
+NATIVE_STATUS_MAX_AGE_MS = 5000
 _LABEL_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
+
+def _observation_age_ms(observed):
+    if isinstance(observed, str):
+        try:
+            at = datetime.fromisoformat(observed.replace('Z', '+00:00'))
+            if at.tzinfo is not None:
+                age = (datetime.now(timezone.utc) - at).total_seconds() * 1000
+                if age >= 0:
+                    return age
+        except ValueError:
+            pass
+    return None
+
+
+def window_stream_ready(daemon, watch):
+    observer = daemon.get('observer') or {}
+    native = daemon.get('nativeStatus') or {}
+    native_age = daemon.get('nativeStatusAgeMs')
+    census_age = observer.get('censusAgeMs')
+    return bool(watch is not None and same_identity(daemon.get('writerIdentity'), watch) and
+                daemon.get('loaded') and observer.get('alive') is True and observer.get('connected') is True and
+                observer.get('launchMethod') == 'main_app_session' and observer.get('backend') == 'accessibility' and
+                observer.get('axTrusted') is True and type(observer.get('pid')) is int and observer['pid'] > 0 and
+                observer.get('startTime') and type(observer.get('ownerAppPid')) is int and observer['ownerAppPid'] > 0 and
+                observer.get('ownerAppStart') and observer.get('brokerPid') and observer.get('brokerStart') and
+                type(observer.get('sourceGeneration')) is int and observer['sourceGeneration'] > 0 and
+                type(observer.get('censusCount')) is int and observer['censusCount'] > 0 and
+                observer.get('censusGeneration') == observer['sourceGeneration'] and
+                type(census_age) in (int, float) and 0 <= census_age <= NATIVE_STATUS_MAX_AGE_MS and
+                type(native_age) in (int, float) and 0 <= native_age <= NATIVE_STATUS_MAX_AGE_MS and
+                native.get('state') == 'enabled' and native.get('activeHooks') == 1 and native.get('faultCount') == 0 and
+                type(daemon.get('watchedDockPid')) is int and daemon['watchedDockPid'] > 0 and
+                daemon.get('nativeStatusPid') == daemon['watchedDockPid'] and not daemon.get('nativeStatusError'))
+
 
 
 def _utc_now():
@@ -102,7 +138,7 @@ class ServiceConfig:
             sdk_probe = root / "Modules" / "DockZeroSlot" / "DockZeroSlotProbe.js"
             mod_path = sdk_probe if sdk_probe.is_file() else (root / "Verification" / "DockZeroSlot" / "DockZeroSlotProbe.js")
         dy_path = Path(self.dylib_path) if self.dylib_path else (root / "build" / "dock-zero-slot" / "libew_dock_zero_slot_arm64e.dylib")
-        obs_path = Path(self.space_observer_path) if self.space_observer_path else (root / "build" / "dock-space-observer" / "space-observer")
+        obs_path = Path(self.space_observer_path) if self.space_observer_path else (root / "build" / "dock-space-observer" / "MacFoundry Observer.app" / "Contents" / "MacOS" / "space-observer")
         return ServiceConfig(
             label=lbl, repo_root=root, python_executable=py, launch_agents_dir=la_dir,
             log_dir=lg_dir, state_dir=st_dir, store_path=store, policy_path=policy,
@@ -379,7 +415,18 @@ class LaunchAgentManager:
         admission_st = AdmissionStore(self.cfg.store_path).status()
         policy_st = ZeroSlotPolicyStore(self.cfg.policy_path).status()
         counters = (daemon_st or {}).get("counters") or {}
-        return {
+        native_age_ms = _observation_age_ms((daemon_st or {}).get('nativeStatusObservedUTC'))
+        observer = dict((daemon_st or {}).get('observer') or {})
+        observer['censusAgeMs'] = _observation_age_ms(observer.get('lastCensusUTC'))
+        watch = None
+        if lc.get('loaded') and lc.get('pid'):
+            try:
+                candidate = process_identity(lc['pid'])
+                if candidate['uid'] == self._uid():
+                    watch = candidate
+            except IdentityError:
+                pass
+        result = {
             "schemaVersion": 1,
             "checkedAtUTC": _utc_now(),
             "label": self.cfg.label,
@@ -390,6 +437,7 @@ class LaunchAgentManager:
             "daemon": {
                 "statusFile": str(self.cfg.status_path),
                 "statusPresent": daemon_st is not None,
+                "writerIdentity": (daemon_st or {}).get("writerIdentity"),
                 "watchedDockPid": (daemon_st or {}).get("watchedDockPid"),
                 "loaded": bool((daemon_st or {}).get("loaded")),
                 "hiddenBundles": list((daemon_st or {}).get("hiddenBundles") or []),
@@ -397,10 +445,15 @@ class LaunchAgentManager:
                 "restartReadmissionCount": counters.get("restartReadmissionCount", 0),
                 "observerRestartCount": (daemon_st or {}).get("observerRestartCount", counters.get("observerRestartCount", 0)),
                 "daemonRssKb": (daemon_st or {}).get("daemonRssKb"),
-                "observer": (daemon_st or {}).get("observer"),
+                "observer": observer,
                 "debounce": (daemon_st or {}).get("debounce"),
                 "lastAction": (daemon_st or {}).get("lastAction"),
                 "lastError": (daemon_st or {}).get("lastError"),
+                "nativeStatus": (daemon_st or {}).get("nativeStatus"),
+                "nativeStatusPid": (daemon_st or {}).get("nativeStatusPid"),
+                "nativeStatusObservedUTC": (daemon_st or {}).get("nativeStatusObservedUTC"),
+                "nativeStatusAgeMs": native_age_ms,
+                "nativeStatusError": (daemon_st or {}).get("nativeStatusError"),
                 "counters": counters,
             },
             "admission": {
@@ -419,6 +472,9 @@ class LaunchAgentManager:
                 "includeCount": len(policy_st["include_bundles"]),
             },
         }
+        result['daemon']['watchIdentity'] = watch
+        result['daemon']['windowStreamReady'] = bool(lc.get('loaded') and window_stream_ready(result['daemon'], watch))
+        return result
 
     def stop(self, wait_stop=10.0):
         rc_before, out_before, err_before = self._launchctl(["print", self.service_target])

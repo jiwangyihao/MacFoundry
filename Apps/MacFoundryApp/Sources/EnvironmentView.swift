@@ -41,7 +41,7 @@ struct EnvironmentView: View {
             }
             Spacer()
             Button {
-                Task { await store.refreshAll() }
+                Task { await store.refreshEnvironment() }
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }

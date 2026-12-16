@@ -18,7 +18,7 @@ POLICY_SCHEMA_VERSION = 1
 PRIMARY_POLICY_ENV = "MF_POLICY_PATH"
 DEFAULT_POLICY_ENV = "EW_POLICY_PATH"
 DEFAULT_POLICY_PATH = Path.home() / ".config" / "MacFoundry" / "zero_slot_policy.json"
-ALLOWED_POLICY_MODES = ("all_non_pinned", "scoped")
+ALLOWED_POLICY_MODES = ("all_non_pinned", "all_running", "scoped")
 DEFAULT_HIDE_DEBOUNCE_MS = 250
 MIN_HIDE_DEBOUNCE_MS = 0
 MAX_HIDE_DEBOUNCE_MS = 5000
@@ -288,6 +288,6 @@ class ZeroSlotPolicyStore:
                 bundle_id=bid, observer_decision=obs, mode=mode, store_corrupt=False,
             )
         return PolicyDecision(
-            allow_hide=True, code="allowed_all_non_pinned", reason=f"{bid} permitted under all_non_pinned policy",
+            allow_hide=True, code=f"allowed_{mode}", reason=f"{bid} permitted under {mode} policy",
             bundle_id=bid, observer_decision=obs, mode=mode, store_corrupt=False,
         )

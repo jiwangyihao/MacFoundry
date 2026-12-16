@@ -25,6 +25,8 @@ import time
 
 from .admission import AdmissionStore, sha256_file
 from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, environment_debugging_ready, run_preflight_binary
+from .app_observer_session import AppObserverConnection, valid_window_census
+from .observer_identity import IdentityError, process_identity
 from .policy import DEFAULT_HIDE_DEBOUNCE_MS, PolicyCorruptionError, ZeroSlotPolicyStore
 from .probes import DOCK_ZERO_SLOT, NATIVE_DYLIB_PROBE, ProbeSpec, require, verify_identity_receipt
 
@@ -298,7 +300,7 @@ class FridaPersistentBackend(SessionBackend):
     ):
         self.repo_root = Path(repo_root).resolve()
         self.policy_store = policy_store
-        self._observer_popen = observer_popen_fn or subprocess.Popen
+        self._observer_popen = observer_popen_fn or AppObserverConnection
         self._timer_factory = timer_factory or threading.Timer
         self.observer_backoff_base = max(0.0, float(observer_backoff_base))
         self.observer_backoff_max = max(self.observer_backoff_base, float(observer_backoff_max))
@@ -371,11 +373,25 @@ class FridaPersistentBackend(SessionBackend):
         if not isinstance(data, dict) or not isinstance(data.get("stashedBundles"), list):
             return False
         actual = {b for b in data["stashedBundles"] if isinstance(b, str) and b}
+        actual.difference_update(data.get("presentAppBundles") or ())
         hidden = handle["hidden_set"]
         pruned = hidden - actual
         hidden.intersection_update(actual)
         hidden.update(actual)
         return bool(pruned)
+
+    def _sync_native_policy_locked(self, handle, policy_store):
+        status = policy_store.status()
+        if status.get("corrupt"):
+            return
+        config = {"policyMode": status["mode"].replace("_", "-"),
+                  "hideDebounceMs": status["hide_debounce_ms"]}
+        if handle.get("native_policy") == config:
+            return
+        result = handle["script"].exports_sync.sdk_configure(json.dumps(config))
+        require(isinstance(result, dict) and result.get("returnCode") == 0,
+                "Native Dock policy configuration was rejected")
+        handle["native_policy"] = config
 
     def _commit_hide_locked(self, handle, bundle):
         try:
@@ -454,6 +470,11 @@ class FridaPersistentBackend(SessionBackend):
     def _apply_observer_record(self, record, handle, pstore):
         if not isinstance(record, dict):
             return
+        if record.get("type") == "observer_status":
+            with handle["rpc_lock"]:
+                handle["observer_backend"] = record.get("backend")
+                handle["observer_ax_trusted"] = record.get("axTrusted") is True
+            return
         bundle = record.get("bundle")
         raw_dec = record.get("decision")
         decision = raw_dec if raw_dec in ("hide", "show", "unknown") else "unknown"
@@ -461,14 +482,24 @@ class FridaPersistentBackend(SessionBackend):
         if not isinstance(bundle, str) or not bundle:
             return
         pdec = pstore.evaluate_bundle(bundle, decision)
+        retain_exited_hide = (
+            reason == "no_running_instance" and decision == "hide" and pdec.allow_hide
+            and pstore.status()["mode"] in ("all_running", "scoped")
+        )
         debounce_ms = self._read_hide_debounce_ms(pstore)
         rpc_lock = handle["rpc_lock"]
         script = handle["script"]
         hidden = handle["hidden_set"]
         desired = handle.setdefault("desired_decisions", {})
         with rpc_lock:
+            if (valid_window_census(record) and
+                    record.get('sourceGeneration') == handle.get('observer_source_generation') and
+                    isinstance(record.get('observedAtUTC'), str)):
+                handle['observer_census_count'] = handle.get('observer_census_count', 0) + 1
+                handle['observer_last_census_utc'] = record['observedAtUTC']
+                handle['observer_census_generation'] = record['sourceGeneration']
             handle["hide_debounce_ms"] = debounce_ms
-            if reason == "no_running_instance":
+            if reason == "no_running_instance" and not retain_exited_hide:
                 desired.pop(bundle, None)
             else:
                 desired[bundle] = (decision, reason)
@@ -483,14 +514,14 @@ class FridaPersistentBackend(SessionBackend):
                     except Exception:
                         pass
                 return
-            if reason == "no_running_instance":
+            if reason == "no_running_instance" and not retain_exited_hide:
                 self._cancel_pending_hide_locked(handle, bundle, count_cancel=True)
                 if bundle in hidden:
                     try:
                         script.exports_sync.drop_dead(bundle)
                     except Exception:
                         pass
-                    hidden.discard(bundle)
+                    self._sync_hidden_from_module_locked(handle)
                 return
             if decision == "hide" and pdec.allow_hide:
                 if bundle in hidden:
@@ -508,154 +539,126 @@ class FridaPersistentBackend(SessionBackend):
                         pass
                     hidden.discard(bundle)
 
-    def _start_zero_slot_observer(self, observer_bin, spec, handle, pstore):
-        cmd = [str(observer_bin)]
+    def _observer_command(self, observer_bin, spec):
+        command = [str(observer_bin)]
         bundle_filter = (spec.options or {}).get("observer_bundle_filter")
         if bundle_filter:
-            cmd.extend(["--bundle", str(bundle_filter)])
-        stop_ev = handle["observer_stop"]
-        handle["hide_debounce_ms"] = self._read_hide_debounce_ms(pstore)
+            command.extend(["--bundle", str(bundle_filter)])
+        return command
 
-        def _supervise():
-            consecutive_exits = 0
-            while not stop_ev.is_set() and not handle["detached_event"].is_set():
-                try:
-                    proc = self._observer_popen(
-                        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        text=True, bufsize=1,
-                    )
-                except Exception as exc:
-                    with handle["rpc_lock"]:
-                        handle["observer_alive"] = False
-                        handle["observer_pid"] = None
-                        handle["observer_last_error"] = f"{type(exc).__name__}: {exc}"
-                    consecutive_exits += 1
-                    delay = min(self.observer_backoff_max, self.observer_backoff_base * (2 ** (consecutive_exits - 1))) if self.observer_backoff_base > 0 else 0.0
-                    if stop_ev.wait(delay):
+    def _observer_unavailable_locked(self, handle):
+        self._cancel_all_pending_hides_locked(handle, count_cancel=False)
+        handle.setdefault("desired_decisions", {}).clear()
+        handle["observer_alive"] = False
+        handle['observer_connected'] = False
+        handle['observer_census_count'] = 0
+        handle['observer_last_census_utc'] = None
+        handle['observer_census_generation'] = None
+        handle["observer_backend"] = None
+        handle["observer_ax_trusted"] = None
+        for bundle in list(handle["hidden_set"]):
+            try:
+                response = handle["script"].exports_sync.apply_decision(bundle, "show", "observer_unavailable")
+                if isinstance(response, dict) and response.get("returnCode") == 0:
+                    handle["hidden_set"].discard(bundle)
+            except Exception as exc:
+                handle["observer_last_error"] = f"slot restore failed: {exc}"
+
+    def _start_zero_slot_observer(self, observer_bin, spec, handle, pstore, initial_proc=None):
+        command = self._observer_command(observer_bin, spec)
+        stop = handle["observer_stop"]
+        first = [initial_proc] if initial_proc is not None else []
+        handle["hide_debounce_ms"] = self._read_hide_debounce_ms(pstore)
+        if initial_proc is not None:
+            handle["observer_proc"] = initial_proc
+
+        def supervise():
+            failures = 0
+            try:
+                while not stop.is_set() and not handle["detached_event"].is_set():
+                    proc = None
+                    try:
+                        proc = first.pop() if first else self._observer_popen(command)
+                        with handle["rpc_lock"]:
+                            handle["observer_proc"] = proc
+                            handle["observer_pid"] = proc.pid
+                            handle["observer_alive"] = True
+                            handle["observer_last_error"] = None
+                            handle["observer_start_time"] = getattr(proc, "start_time", None)
+                            handle["observer_launch_method"] = getattr(proc, "launch_method", "subprocess")
+                            handle["observer_owner_app"] = getattr(proc, "owner_app", {})
+                            handle['observer_connected'] = isinstance(proc, AppObserverConnection)
+                            handle['observer_source_generation'] = getattr(proc, 'generation', None)
+                            handle['observer_census_count'] = 0
+                            handle['observer_last_census_utc'] = None
+                            handle['observer_census_generation'] = None
+                            handle["observer_broker"] = getattr(proc, "broker", {})
+                        for line in proc.stdout:
+                            if stop.is_set() or handle["detached_event"].is_set():
+                                break
+                            record = json.loads(line)
+                            self._apply_observer_record(record, handle, pstore)
+                            failures = 0
+                    except Exception as exc:
+                        with handle["rpc_lock"]:
+                            handle["observer_last_error"] = f"{type(exc).__name__}: {exc}"
+                    finally:
+                        rc = proc.poll() if proc is not None else None
+                        if proc is not None:
+                            if isinstance(proc, AppObserverConnection):
+                                proc.close()
+                            else:
+                                for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+                                    if stream is not None:
+                                        stream.close()
+                        with handle["rpc_lock"]:
+                            self._observer_unavailable_locked(handle)
+                            handle["observer_proc"] = None
+                            handle["observer_pid"] = None
+                            handle["observer_last_exit_code"] = getattr(proc, "observer_returncode", rc)
+                            handle["observer_last_connection_exit_code"] = rc if isinstance(proc, AppObserverConnection) else None
+                    if stop.is_set() or handle["detached_event"].is_set():
                         break
-                    if handle["detached_event"].is_set() or handle["session"].is_detached:
+                    failures += 1
+                    delay = min(self.observer_backoff_max, self.observer_backoff_base * (2 ** min(failures - 1, 8)))
+                    if stop.wait(delay):
                         break
                     with handle["rpc_lock"]:
                         handle["observer_restart_count"] = int(handle.get("observer_restart_count", 0)) + 1
                         handle["observer_last_restart_utc"] = utc_now()
-                    continue
+            finally:
+                for proc in first:
+                    proc.close()
 
-                started_at = time.monotonic()
-                with handle["rpc_lock"]:
-                    handle["observer_proc"] = proc
-                    handle["observer_pid"] = getattr(proc, "pid", None)
-                    handle["observer_alive"] = True
-                    handle["observer_last_error"] = None
-                saw_record = False
-                try:
-                    if proc.stdout is not None:
-                        for line in proc.stdout:
-                            if stop_ev.is_set() or handle["detached_event"].is_set():
-                                break
-                            s = line.strip()
-                            if not s:
-                                continue
-                            try:
-                                rec = json.loads(s)
-                            except json.JSONDecodeError:
-                                continue
-                            saw_record = True
-                            consecutive_exits = 0
-                            self._apply_observer_record(rec, handle, pstore)
-                except Exception:
-                    pass
-
-                rc = proc.poll()
-                if rc is None and not stop_ev.is_set():
-                    try:
-                        rc = proc.wait(timeout=1.0)
-                    except Exception:
-                        rc = proc.poll()
-                for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
-                    try:
-                        if stream is not None:
-                            stream.close()
-                    except Exception:
-                        pass
-                with handle["rpc_lock"]:
-                    if handle.get("observer_proc") is proc:
-                        handle["observer_proc"] = None
-                    handle["observer_alive"] = False
-                    handle["observer_pid"] = None
-                    handle["observer_last_exit_code"] = rc
-                    self._cancel_all_pending_hides_locked(handle, count_cancel=False)
-
-                if stop_ev.is_set() or handle["detached_event"].is_set() or handle["session"].is_detached:
-                    break
-                if saw_record and (time.monotonic() - started_at) >= 5.0:
-                    consecutive_exits = 1
-                else:
-                    consecutive_exits += 1
-                delay = min(self.observer_backoff_max, self.observer_backoff_base * (2 ** (consecutive_exits - 1))) if self.observer_backoff_base > 0 else 0.0
-                if stop_ev.wait(delay):
-                    break
-                if handle["detached_event"].is_set() or handle["session"].is_detached:
-                    break
-                with handle["rpc_lock"]:
-                    handle["observer_restart_count"] = int(handle.get("observer_restart_count", 0)) + 1
-                    handle["observer_last_restart_utc"] = utc_now()
-
-        thread = threading.Thread(target=_supervise, name="ew-space-observer-supervisor", daemon=True)
+        thread = threading.Thread(target=supervise, name="ew-app-observer-consumer", daemon=True)
         handle["observer_thread"] = thread
         thread.start()
 
     def _stop_zero_slot_observer(self, handle):
-        stop_ev = handle.get("observer_stop")
-        if stop_ev is not None:
-            stop_ev.set()
-        rpc_lock = handle.get("rpc_lock")
-        proc = None
-        if rpc_lock is not None:
-            with rpc_lock:
-                self._cancel_all_pending_hides_locked(handle, count_cancel=False)
-                proc = handle.get("observer_proc")
-        else:
+        handle["observer_stop"].set()
+        with handle["rpc_lock"]:
+            self._cancel_all_pending_hides_locked(handle, count_cancel=False)
             proc = handle.get("observer_proc")
-        stopped = True
         if proc is not None:
-            if proc.poll() is None:
+            if isinstance(proc, AppObserverConnection):
+                proc.close()  # Stop consuming; only the App session owns its reader.
+            elif proc.poll() is None:
+                proc.terminate()
                 try:
-                    proc.terminate()
                     proc.wait(timeout=2.5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                    proc.wait(timeout=2.0)
-                except OSError:
-                    pass
-            stopped = proc.poll() is not None
-            for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
-                try:
-                    if stream is not None:
-                        stream.close()
-                except Exception:
-                    pass
+                    proc.wait(timeout=2)
         thread = handle.get("observer_thread")
         if thread is not None and thread.is_alive():
-            thread.join(timeout=3.0)
-        if rpc_lock is not None:
-            with rpc_lock:
-                stray = handle.get("observer_proc")
+            thread.join(timeout=3)
+        stopped = thread is None or not thread.is_alive()
+        with handle["rpc_lock"]:
+            handle["observer_alive"] = False
+            if stopped:
                 handle["observer_proc"] = None
-                handle["observer_alive"] = False
                 handle["observer_pid"] = None
-                self._cancel_all_pending_hides_locked(handle, count_cancel=False)
-            if stray is not None and stray is not proc and stray.poll() is None:
-                try:
-                    stray.terminate()
-                    stray.wait(timeout=1.5)
-                except Exception:
-                    try:
-                        stray.kill()
-                    except Exception:
-                        pass
-        else:
-            handle["observer_proc"] = None
-        handle["observer_thread"] = None
+                handle["observer_thread"] = None
         return stopped
 
     def load(self, host, spec, expected_sha256, expected_dylib_sha256=None):
@@ -669,13 +672,16 @@ class FridaPersistentBackend(SessionBackend):
         observer_bin = None
         if spec.kind == DOCK_ZERO_SLOT:
             require(host.target_bundle_id == DOCK_BUNDLE_ID, "dock_zero_slot resident mode only supports com.apple.dock")
-            observer_bin = Path((spec.options or {}).get("space_observer") or (self.repo_root / "build" / "dock-space-observer" / "space-observer"))
+            observer_bin = Path((spec.options or {}).get("space_observer") or (self.repo_root / "build" / "dock-space-observer" / "MacFoundry Observer.app" / "Contents" / "MacOS" / "space-observer"))
             require(observer_bin.is_file(), f"Compiled space-observer binary not found: {observer_bin}")
-        frida_mod, cache_info = self._ensure_frida_ready()
+        initial_proc = None
         session = None
         script = None
         handle = None
         try:
+            if spec.kind == DOCK_ZERO_SLOT:
+                initial_proc = self._observer_popen(self._observer_command(observer_bin, spec))
+            frida_mod, cache_info = self._ensure_frida_ready()
             detached_event = threading.Event()
             detach_reason = []
             session = frida_mod.get_local_device().attach(host.pid)
@@ -730,7 +736,10 @@ class FridaPersistentBackend(SessionBackend):
                 require(mprobe.get("challenge") == challenge and mprobe.get("modulePid") == host.pid, "DockZeroSlot module probe receipt mismatch")
                 receipt = load_res
                 pstore = self._resolve_policy_store(spec)
-                self._start_zero_slot_observer(observer_bin, spec, handle, pstore)
+                with rpc_lock:
+                    self._sync_native_policy_locked(handle, pstore)
+                self._start_zero_slot_observer(observer_bin, spec, handle, pstore, initial_proc=initial_proc)
+                initial_proc = None
             else:
                 if hasattr(exports, "identity"):
                     receipt = exports.identity(challenge)
@@ -755,6 +764,8 @@ class FridaPersistentBackend(SessionBackend):
                 handle=handle,
             )
         except BaseException:
+            if initial_proc is not None:
+                initial_proc.close()
             if handle is not None:
                 self._stop_zero_slot_observer(handle)
             if script is not None:
@@ -779,7 +790,8 @@ class FridaPersistentBackend(SessionBackend):
         if h["detached_event"].is_set() or h["session"].is_detached:
             return False
         obs_thread = h.get("observer_thread")
-        if active.module_kind == DOCK_ZERO_SLOT and obs_thread is not None and not obs_thread.is_alive():
+        if active.module_kind == DOCK_ZERO_SLOT and (not h.get("observer_alive") or
+                (obs_thread is not None and not obs_thread.is_alive())):
             return False
         try:
             os.kill(active.host.pid, 0)
@@ -793,15 +805,51 @@ class FridaPersistentBackend(SessionBackend):
         h = active.handle
         lock = h.get("rpc_lock")
         def _extract():
+            now = time.monotonic()
+            if active.module_kind == DOCK_ZERO_SLOT and ("native_status_checked" not in h or now - h["native_status_checked"] >= 1.0):
+                h["native_status_checked"] = now
+                try:
+                    response = h["script"].exports_sync.sdk_status()
+                    require(isinstance(response, dict) and response.get("returnCode") == 0,
+                            "Native Dock status returned a nonzero result")
+                    require(response.get("nativePid") == active.host.pid and response.get("runtimePid") == active.host.pid,
+                            "Native Dock status PID does not match the admitted host")
+                    h["native_status"] = response["data"]
+                    h["native_status_pid"] = response["nativePid"]
+                    h["native_status_observed"] = now
+                    h["native_status_utc"] = utc_now()
+                    h["native_status_error"] = None
+                except Exception as exc:
+                    h["native_status_error"] = f"{type(exc).__name__}: {exc}"
             return {
                 "observerRestartCount": int(h.get("observer_restart_count", 0)),
                 "observerAlive": bool(h.get("observer_alive", False)),
                 "observerPid": h.get("observer_pid"),
                 "observerLastExitCode": h.get("observer_last_exit_code"),
                 "observerLastRestartUTC": h.get("observer_last_restart_utc"),
+                "observerBackend": h.get("observer_backend"),
+                "observerAXTrusted": h.get("observer_ax_trusted"),
+                "observerStartTime": h.get("observer_start_time"),
+                "observerLaunchMethod": h.get("observer_launch_method"),
+                "observerLastConnectionExitCode": h.get("observer_last_connection_exit_code"),
+                "observerOwnerAppPid": (h.get("observer_owner_app") or {}).get("pid"),
+                "observerOwnerAppStart": (h.get("observer_owner_app") or {}).get("startTime"),
+                "observerBrokerPid": (h.get("observer_broker") or {}).get("pid"),
+                "observerBrokerStart": (h.get("observer_broker") or {}).get("startTime"),
+                "observerConnected": bool(h.get("observer_connected", False)),
+                "observerSourceGeneration": h.get("observer_source_generation"),
+                "observerCensusCount": h.get("observer_census_count", 0),
+                "observerLastCensusUTC": h.get("observer_last_census_utc"),
+                "observerCensusGeneration": h.get("observer_census_generation"),
+                "observerLastError": h.get("observer_last_error"),
                 "hideDebounceMs": h.get("hide_debounce_ms", DEFAULT_HIDE_DEBOUNCE_MS),
                 "pendingHideCount": len(h.get("pending_hides") or {}),
                 "debounceStats": dict(h.get("debounce_stats") or {}),
+                "nativeStatus": h.get("native_status"),
+                "nativeStatusPid": h.get("native_status_pid"),
+                "nativeStatusObservedUTC": h.get("native_status_utc"),
+                "nativeStatusAgeMs": (now - h["native_status_observed"]) * 1000 if "native_status_observed" in h else None,
+                "nativeStatusError": h.get("native_status_error"),
             }
         if lock is not None:
             with lock:
@@ -831,6 +879,7 @@ class FridaPersistentBackend(SessionBackend):
             if h["detached_event"].is_set() or h["session"].is_detached:
                 return {"restored": restored}
             h["hide_debounce_ms"] = debounce_ms
+            self._sync_native_policy_locked(h, policy_store)
             hidden = h["hidden_set"]
             if hidden:
                 self._sync_hidden_from_module_locked(h)
@@ -848,7 +897,12 @@ class FridaPersistentBackend(SessionBackend):
                         restored.append(bundle)
                     except Exception:
                         pass
-            for bundle, (dec, _) in list((h.get("desired_decisions") or {}).items()):
+            for bundle, (dec, reason) in list((h.get("desired_decisions") or {}).items()):
+                if (reason == "no_running_instance" and
+                        h["native_policy"]["policyMode"] not in ("all-running", "scoped")):
+                    h["desired_decisions"].pop(bundle, None)
+                    self._cancel_pending_hide_locked(h, bundle, count_cancel=True)
+                    continue
                 if dec == "hide" and bundle not in hidden:
                     pdec = policy_store.evaluate_bundle(bundle, "hide")
                     if pdec.allow_hide:
@@ -976,6 +1030,10 @@ class ReconcileDaemon:
         self.events_path = Path(events_path) if events_path is not None else None
         self.status_path = Path(status_path) if status_path is not None else None
         self._clock = clock or time.monotonic
+        try:
+            self._status_writer = process_identity(os.getpid())
+        except IdentityError:
+            self._status_writer = None
         self.active = None
         self.last_host = None
         self.last_loaded_host_key = None
@@ -1099,6 +1157,7 @@ class ReconcileDaemon:
         return {
             "schemaVersion": 1,
             "updatedAtUTC": utc_now(),
+            "writerIdentity": self._status_writer,
             "moduleId": self.spec.module_id,
             "moduleKind": self.spec.kind,
             "target": self.spec.target_bundle_id,
@@ -1115,12 +1174,32 @@ class ReconcileDaemon:
                 "restartCount": obs_restarts,
                 "lastExitCode": metrics.get("observerLastExitCode"),
                 "lastRestartUTC": metrics.get("observerLastRestartUTC"),
+                "backend": metrics.get("observerBackend"),
+                "axTrusted": metrics.get("observerAXTrusted"),
+                "startTime": metrics.get("observerStartTime"),
+                "launchMethod": metrics.get("observerLaunchMethod"),
+                "lastConnectionExitCode": metrics.get("observerLastConnectionExitCode"),
+                "ownerAppPid": metrics.get("observerOwnerAppPid"),
+                "ownerAppStart": metrics.get("observerOwnerAppStart"),
+                "brokerPid": metrics.get("observerBrokerPid"),
+                "brokerStart": metrics.get("observerBrokerStart"),
+                "connected": bool(metrics.get("observerConnected", False)),
+                "sourceGeneration": metrics.get("observerSourceGeneration"),
+                "censusCount": metrics.get("observerCensusCount", 0),
+                "lastCensusUTC": metrics.get("observerLastCensusUTC"),
+                "censusGeneration": metrics.get("observerCensusGeneration"),
+                "lastError": metrics.get("observerLastError"),
             },
             "debounce": {
                 "hideDebounceMs": debounce_ms,
                 "pendingHideCount": int(metrics.get("pendingHideCount", 0)),
                 "stats": dict(metrics.get("debounceStats") or {}),
             },
+            "nativeStatus": metrics.get("nativeStatus"),
+            "nativeStatusPid": metrics.get("nativeStatusPid"),
+            "nativeStatusObservedUTC": metrics.get("nativeStatusObservedUTC"),
+            "nativeStatusAgeMs": metrics.get("nativeStatusAgeMs"),
+            "nativeStatusError": metrics.get("nativeStatusError"),
             "lastAction": self.last_action,
             "lastError": self.last_error,
             "admitted": bool(self.last_decision and self.last_decision.get("allowed")),

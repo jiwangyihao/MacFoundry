@@ -12,6 +12,8 @@
  */
 #include <ew_module_sdk.h>
 #include <ew_hooks.h>
+#include "PinnedAppLifecycle.h"
+#include <CoreFoundation/CoreFoundation.h>
 
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -64,9 +66,12 @@ typedef void (*SetNeedUpdateImp)(id, SEL, BOOL);
 
 typedef struct {
     bool in_use;
+    bool pinned;
     id tile;
     char bundle_id[256];
     pid_t pid;
+    MF_PinnedIdentity app_identity;
+    id app_path;
     EwPSN psn;
     bool has_psn;
     long saved_index;
@@ -88,11 +93,26 @@ static SetNeedUpdateImp g_orig_set_need_update = NULL;
 static uint64_t g_layout_pass_hits = 0;
 static uint64_t g_configure_count = 0;
 static char g_config_json[1024] = "{\"policyMode\":\"all-non-pinned\",\"hideDebounceMs\":250}";
+static bool g_include_pinned = false;
 
 static StashedTile g_stash[MAX_STASHED_TILES];
 static int g_hide_ops = 0;
 static int g_restore_ops = 0;
 static int g_drop_ops = 0;
+
+typedef struct {
+    const char *stage;
+    uint64_t generation;
+    unsigned long candidates;
+    bool path_known;
+    bool bundle_matched;
+    bool executable_matched;
+    pid_t pid;
+    uint32_t uid;
+    uint64_t start_us;
+    int bsd_result;
+} PinIdentityDiagnostic;
+static PinIdentityDiagnostic g_pin_identity = { .stage = "not-sampled" };
 
 static inline id msg_id_0(id obj, const char *sel) {
     return ((id (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
@@ -182,7 +202,7 @@ static void ew_dock_set_need_update_swizzle(id self, SEL _cmd, BOOL flag) {
     }
 }
 
-static bool is_unpinned_running_tile(id tile, bool *out_is_pinned) {
+static bool is_eligible_running_tile(id tile, bool *out_is_pinned) {
     if (out_is_pinned) *out_is_pinned = false;
     if (!tile) return false;
     const char *cname = object_getClassName(tile);
@@ -193,7 +213,7 @@ static bool is_unpinned_running_tile(id tile, bool *out_is_pinned) {
         BOOL acting = msg_bool_0(tile, "actingAsProcess");
         if (!is_recent) {
             if (out_is_pinned) *out_is_pinned = true;
-            return false;
+            return __atomic_load_n(&g_include_pinned, __ATOMIC_ACQUIRE);
         }
         return acting ? true : false;
     }
@@ -244,12 +264,15 @@ static void release_stash_entry(StashedTile *entry) {
     if (entry->saved_indicator_super) { objc_release(entry->saved_indicator_super); entry->saved_indicator_super = nil; }
     if (entry->saved_progress) { objc_release(entry->saved_progress); entry->saved_progress = nil; }
     if (entry->saved_progress_super) { objc_release(entry->saved_progress_super); entry->saved_progress_super = nil; }
+    if (entry->app_path) { objc_release(entry->app_path); entry->app_path = nil; }
     if (entry->tile) { objc_release(entry->tile); entry->tile = nil; }
     entry->bundle_id[0] = '\0';
     entry->pid = 0;
+    entry->app_identity = mf_pin_unknown((uint32_t)geteuid());
     entry->psn.hi = 0;
     entry->psn.lo = 0;
     entry->has_psn = false;
+    entry->pinned = false;
     entry->saved_index = 0;
     entry->in_use = false;
 }
@@ -356,6 +379,7 @@ static int prune_dead_stashed_locked(void) {
     int dropped = 0;
     for (int s = 0; s < MAX_STASHED_TILES; ++s) {
         if (g_stash[s].in_use && is_stashed_entry_dead(&g_stash[s])) {
+            if (g_stash[s].pinned) continue;
             release_stash_entry(&g_stash[s]);
             g_drop_ops += 1;
             dropped += 1;
@@ -365,15 +389,16 @@ static int prune_dead_stashed_locked(void) {
 }
 
 static void detach_tile_layer(id tile, ptrdiff_t offset, id *out_layer, id *out_super) {
-    *out_layer = nil;
-    *out_super = nil;
     id layer = read_ivar_id(tile, offset);
     if (!layer) return;
     id sup = msg_id_0(layer, "superlayer");
-    if (!sup) return;
-    *out_layer = objc_retain(layer);
-    *out_super = objc_retain(sup);
-    msg_void_0(layer, "removeFromSuperlayer");
+    id next_layer = objc_retain(layer);
+    id next_super = sup ? objc_retain(sup) : (*out_super ? objc_retain(*out_super) : nil);
+    if (*out_layer) objc_release(*out_layer);
+    if (*out_super) objc_release(*out_super);
+    *out_layer = next_layer;
+    *out_super = next_super;
+    if (sup) msg_void_0(layer, "removeFromSuperlayer");
 }
 
 static void reattach_tile_layer(id dock_bar, id layer, id saved_super) {
@@ -407,14 +432,159 @@ static long compute_safe_restore_index(id dock_bar, long preferred_index) {
     return idx;
 }
 
-static bool restore_stashed_entry_locked(id dock_bar, StashedTile *entry) {
+static id pin_value(id object, const char *key) {
+    if (!object || CFGetTypeID((CFTypeRef)object) != CFDictionaryGetTypeID()) return nil;
+    return ((id (*)(id, SEL, id))objc_msgSend)(object, sel_registerName("objectForKey:"), make_nsstring(key));
+}
+
+static id canonical_app_path(id url) {
+    if (!url || !msg_bool_0(url, "isFileURL")) return nil;
+    id resolved = msg_id_0(url, "URLByResolvingSymlinksInPath");
+    return msg_id_0(msg_id_0(resolved, "path"), "stringByStandardizingPath");
+}
+
+static bool app_paths_equal(id a, id b) {
+    return a && b && ((BOOL (*)(id, SEL, id))objc_msgSend)(a, sel_registerName("isEqualToString:"), b);
+}
+
+static id pinned_app_path(const char *bundle_id) {
+    g_pin_identity.stage = "pin-preferences-unavailable";
+    CFPropertyListRef preferences = CFPreferencesCopyAppValue(CFSTR("persistent-apps"), CFSTR("com.apple.dock"));
+    if (!preferences || CFGetTypeID(preferences) != CFArrayGetTypeID()) {
+        if (preferences) CFRelease(preferences);
+        return nil;
+    }
+    g_pin_identity.stage = "pin-bundle-not-found";
+    id found = nil;
+    bool ambiguous = false;
+    unsigned long count = msg_ulong_0((id)preferences, "count");
+    for (unsigned long i = 0; i < count; ++i) {
+        id data = pin_value(msg_id_ulong((id)preferences, "objectAtIndex:", i), "tile-data");
+        id identifier = pin_value(data, "bundle-identifier");
+        if (!identifier || CFGetTypeID((CFTypeRef)identifier) != CFStringGetTypeID()) continue;
+        const char *bid = nsstring_utf8(identifier);
+        if (!bid || strcmp(bid, bundle_id) != 0) continue;
+        id text = pin_value(pin_value(data, "file-data"), "_CFURLString");
+        if (!text || CFGetTypeID((CFTypeRef)text) != CFStringGetTypeID()) {
+            g_pin_identity.stage = "pin-url-invalid";
+            ambiguous = true;
+            break;
+        }
+        id url = ((id (*)(id, SEL, id))objc_msgSend)((id)objc_getClass("NSURL"), sel_registerName("URLWithString:"), text);
+        id path = canonical_app_path(url);
+        if (!path || (found && !app_paths_equal(found, path))) {
+            g_pin_identity.stage = path ? "pin-url-ambiguous" : "pin-url-unavailable";
+            ambiguous = true;
+            break;
+        }
+        found = path;
+        g_pin_identity.stage = "pin-path-known";
+    }
+    CFRelease(preferences);
+    return ambiguous ? nil : found;
+}
+
+static MF_PinnedIdentity running_pinned_app(const char *bundle_id, id expected_path, pid_t preferred_pid) {
+    uint32_t uid = (uint32_t)geteuid();
+    g_pin_identity = (PinIdentityDiagnostic){
+        .stage = expected_path ? "app-list" : g_pin_identity.stage,
+        .generation = g_pin_identity.generation + 1,
+        .path_known = expected_path != nil
+    };
+    if (!expected_path) return mf_pin_unknown(uid);
+    Class app_class = objc_getClass("NSRunningApplication");
+    id apps = ((id (*)(id, SEL, id))objc_msgSend)(
+        (id)app_class, sel_registerName("runningApplicationsWithBundleIdentifier:"), make_nsstring(bundle_id));
+    if (!apps) {
+        g_pin_identity.stage = app_class ? "app-list-unavailable" : "appkit-class-unavailable";
+        return mf_pin_unknown(uid);
+    }
+    MF_PinnedIdentity result = mf_pin_inactive(uid);
+    bool uncertain = false;
+    unsigned long count = msg_ulong_0(apps, "count");
+    g_pin_identity.candidates = count;
+    for (unsigned long i = 0; i < count; ++i) {
+        id app = msg_id_ulong(apps, "objectAtIndex:", i);
+        if (msg_bool_0(app, "isTerminated")) continue;
+        id path = canonical_app_path(msg_id_0(app, "bundleURL"));
+        if (!path) { g_pin_identity.stage = "bundle-url-unavailable"; uncertain = true; continue; }
+        if (!app_paths_equal(path, expected_path)) { g_pin_identity.stage = "bundle-url-mismatch"; continue; }
+        g_pin_identity.bundle_matched = true;
+        pid_t pid = ((pid_t (*)(id, SEL))objc_msgSend)(app, sel_registerName("processIdentifier"));
+        g_pin_identity.pid = pid;
+        struct proc_bsdinfo bsd;
+        int rc = pid > 0 ? proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd)) : 0;
+        g_pin_identity.bsd_result = rc;
+        if (rc != (int)sizeof(bsd)) { g_pin_identity.stage = "kernel-identity-unavailable"; uncertain = true; continue; }
+        g_pin_identity.uid = bsd.pbi_uid;
+        g_pin_identity.start_us = (uint64_t)bsd.pbi_start_tvsec * 1000000ULL + bsd.pbi_start_tvusec;
+        if (bsd.pbi_uid != uid) { g_pin_identity.stage = "uid-mismatch"; uncertain = true; continue; }
+#ifdef SZOMB
+        if (bsd.pbi_status == SZOMB) continue;
+#endif
+        char process_path[PROC_PIDPATHINFO_MAXSIZE];
+        if (proc_pidpath(pid, process_path, sizeof(process_path)) <= 0) {
+            g_pin_identity.stage = "kernel-executable-unavailable";
+            uncertain = true;
+            continue;
+        }
+        id kernel_url = ((id (*)(id, SEL, id))objc_msgSend)(
+            (id)objc_getClass("NSURL"), sel_registerName("fileURLWithPath:"), make_nsstring(process_path));
+        if (!app_paths_equal(canonical_app_path(kernel_url), canonical_app_path(msg_id_0(app, "executableURL")))) {
+            g_pin_identity.stage = "executable-url-mismatch";
+            uncertain = true;
+            continue;
+        }
+        g_pin_identity.executable_matched = true;
+        uint64_t start = (uint64_t)bsd.pbi_start_tvsec * 1000000ULL + bsd.pbi_start_tvusec;
+        MF_PinnedIdentity candidate = mf_pin_running(pid, bsd.pbi_uid, start);
+        if (!mf_pin_identity_known(candidate)) { g_pin_identity.stage = "start-unavailable"; uncertain = true; continue; }
+        if (pid == preferred_pid) { g_pin_identity.stage = "running"; return candidate; }
+        if (result.state == MF_PIN_INACTIVE) result = candidate;
+    }
+    if (!uncertain) g_pin_identity.stage = result.state == MF_PIN_RUNNING ? "running" : "confirmed-inactive";
+    return uncertain ? mf_pin_unknown(uid) : result;
+}
+
+static bool restore_stashed_entry_locked(id dock_bar, StashedTile *entry, bool module_cleanup) {
     if (!entry || !entry->in_use || !entry->tile) return false;
-    if (is_stashed_entry_dead(entry)) {
+    MF_PinnedIdentity current = mf_pin_unknown((uint32_t)geteuid());
+    if (entry->pinned) current = running_pinned_app(entry->bundle_id, entry->app_path, entry->app_identity.pid);
+    const bool dead = entry->pinned ? current.state != MF_PIN_RUNNING : is_stashed_entry_dead(entry);
+    if (dead && !entry->pinned) {
         release_stash_entry(entry);
         g_drop_ops += 1;
         return false;
     }
+    MF_PinnedRestore pin_decision = entry->pinned
+        ? mf_pin_restore(entry->app_identity, current, entry->app_path != nil) : MF_PIN_RESTORE_OWNED;
+    if (entry->pinned && mf_pin_keep_recovery(pin_decision, module_cleanup)) {
+        /* A successor's live tile does not take ownership of the persistent pin snapshot. */
+        return false;
+    }
+    if (entry->pinned && pin_decision == MF_PIN_RELEASE_OWNED) {
+        release_stash_entry(entry);
+        g_restore_ops += 1;
+        return true;
+    }
     id tiles = msg_id_0(dock_bar, "tiles");
+    bool comparable_pin = entry->pinned && mf_pin_identity_known(entry->app_identity) &&
+        mf_pin_identity_known(current) && entry->app_identity.uid == current.uid;
+    id configured_path = comparable_pin ? pinned_app_path(entry->bundle_id) : nil;
+    if (comparable_pin && tiles && app_paths_equal(configured_path, entry->app_path)) {
+        unsigned long count = msg_ulong_0(tiles, "count");
+        for (unsigned long i = 0; i < count; ++i) {
+            id other = msg_id_ulong(tiles, "objectAtIndex:", i);
+            bool other_pinned = false;
+            (void)is_eligible_running_tile(other, &other_pinned);
+            const char *bid = nsstring_utf8(msg_id_0(other, "bundleIdentifier"));
+            if (other != entry->tile && other_pinned && bid && strcmp(bid, entry->bundle_id) == 0) {
+                release_stash_entry(entry);
+                g_restore_ops += 1;
+                return true;
+            }
+        }
+    }
     unsigned long existing = tiles ? msg_ulong_id(tiles, "indexOfObjectIdenticalTo:", entry->tile) : (unsigned long)-1;
     if (existing == (unsigned long)0x7fffffffffffffffULL || existing >= (tiles ? msg_ulong_0(tiles, "count") : 0)) {
         long insert_idx = compute_safe_restore_index(dock_bar, entry->saved_index);
@@ -422,8 +592,10 @@ static bool restore_stashed_entry_locked(id dock_bar, StashedTile *entry) {
         msg_void_id_long_id(dock_bar, "insertTile:atIndex:forReason:", entry->tile, insert_idx, reason);
     }
     reattach_tile_layer(dock_bar, entry->saved_layer, entry->saved_layer_super);
-    reattach_tile_layer(dock_bar, entry->saved_indicator, entry->saved_indicator_super);
-    reattach_tile_layer(dock_bar, entry->saved_progress, entry->saved_progress_super);
+    if (!dead) {
+        reattach_tile_layer(dock_bar, entry->saved_indicator, entry->saved_indicator_super);
+        reattach_tile_layer(dock_bar, entry->saved_progress, entry->saved_progress_super);
+    }
     msg_void_0(entry->tile, "update");
     msg_void_bool(dock_bar, "setNeedUpdate:", YES);
     release_stash_entry(entry);
@@ -506,6 +678,9 @@ typedef struct {
     pid_t stashed_pids[MAX_STASHED_TILES];
     int present_n;
     char present_bundles[MAX_STASHED_TILES][128];
+    PinIdentityDiagnostic pin_identity;
+    bool pin_class_available;
+    bool include_pinned;
 } StatusSnapshot;
 
 static int capture_status_snapshot(id dock_bar, StatusSnapshot *snap) {
@@ -513,6 +688,9 @@ static int capture_status_snapshot(id dock_bar, StatusSnapshot *snap) {
     StatusSnapshot *snap_ptr = snap;
     return run_on_dock_animation_thread(dock_bar, ^{
         snap_ptr->pruned_dead = prune_dead_stashed_locked();
+        snap_ptr->pin_identity = g_pin_identity;
+        snap_ptr->pin_class_available = objc_getClass("NSRunningApplication") != (Class)0;
+        snap_ptr->include_pinned = __atomic_load_n(&g_include_pinned, __ATOMIC_ACQUIRE);
         id tiles = msg_id_0(dock_bar, "tiles");
         unsigned long cnt = tiles ? msg_ulong_0(tiles, "count") : 0;
         snap_ptr->tile_count = cnt;
@@ -566,7 +744,7 @@ static int restore_all_stashed_and_barrier(id dock_bar, int *out_restored, int *
             order[b + 1] = key;
         }
         for (int k = 0; k < order_n; ++k) {
-            if (restore_stashed_entry_locked(dock_bar, &g_stash[order[k]])) {
+            if (restore_stashed_entry_locked(dock_bar, &g_stash[order[k]], true)) {
                 restored += 1;
             }
         }
@@ -628,7 +806,35 @@ EW_SDK_EXPORT int ew_module_init_v1(const ew_host_context_v1_t *ctx) {
     return EW_OK;
 }
 
+static int read_pinned_policy(const char *json, bool *include_pinned) {
+    if (!json || !json[0]) return EW_OK;
+    void *pool = objc_autoreleasePoolPush();
+    id text = make_nsstring(json);
+    id data = ((id (*)(id, SEL, unsigned long))objc_msgSend)(text, sel_registerName("dataUsingEncoding:"), 4);
+    id dict = ((id (*)(id, SEL, id, unsigned long, id *))objc_msgSend)(
+        (id)objc_getClass("NSJSONSerialization"), sel_registerName("JSONObjectWithData:options:error:"), data, 0, NULL);
+    BOOL valid = dict && ((BOOL (*)(id, SEL, Class))objc_msgSend)(dict, sel_registerName("isKindOfClass:"), objc_getClass("NSDictionary"));
+    int rc = valid ? EW_OK : EW_ERR_INVALID_ARG;
+    if (valid) {
+        id mode = ((id (*)(id, SEL, id))objc_msgSend)(dict, sel_registerName("objectForKey:"), make_nsstring("policyMode"));
+        if (mode) {
+            if (!((BOOL (*)(id, SEL, Class))objc_msgSend)(mode, sel_registerName("isKindOfClass:"), objc_getClass("NSString"))) rc = EW_ERR_INVALID_ARG;
+            else {
+                const char *value = nsstring_utf8(mode);
+                if (!strcmp(value, "all-non-pinned")) *include_pinned = false;
+                else if (!strcmp(value, "all-running") || !strcmp(value, "scoped")) *include_pinned = true;
+                else rc = EW_ERR_INVALID_ARG;
+            }
+        }
+    }
+    objc_autoreleasePoolPop(pool);
+    return rc;
+}
+
 EW_SDK_EXPORT int ew_module_enable_v1(const char *config_json) {
+    bool include_pinned = false;
+    int config_rc = read_pinned_policy(config_json, &include_pinned);
+    if (config_rc != EW_OK) return config_rc;
     pthread_mutex_lock(&g_sdk_lock);
     if (!g_sdk_initialized) {
         pthread_mutex_unlock(&g_sdk_lock);
@@ -641,6 +847,7 @@ EW_SDK_EXPORT int ew_module_enable_v1(const char *config_json) {
     if (config_json && config_json[0]) {
         snprintf(g_config_json, sizeof(g_config_json), "%s", config_json);
     }
+    __atomic_store_n(&g_include_pinned, include_pinned, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_sdk_lock);
 
     /* Install read-only DockBar layout update counter via SDK v1 ew_hook_objc_swizzle when DockBar exists. */
@@ -659,14 +866,29 @@ EW_SDK_EXPORT int ew_module_enable_v1(const char *config_json) {
 
 EW_SDK_EXPORT int ew_module_configure_v1(const char *config_json) {
     if (!config_json || !config_json[0]) return EW_ERR_INVALID_ARG;
+    const bool previous_include_pinned = __atomic_load_n(&g_include_pinned, __ATOMIC_ACQUIRE);
+    bool include_pinned = previous_include_pinned;
+    int config_rc = read_pinned_policy(config_json, &include_pinned);
+    if (config_rc != EW_OK) return config_rc;
     pthread_mutex_lock(&g_sdk_lock);
     if (!g_sdk_initialized) {
         pthread_mutex_unlock(&g_sdk_lock);
         return EW_ERR_NOT_INITIALIZED;
     }
     snprintf(g_config_json, sizeof(g_config_json), "%s", config_json);
+    __atomic_store_n(&g_include_pinned, include_pinned, __ATOMIC_RELEASE);
     g_configure_count += 1;
     pthread_mutex_unlock(&g_sdk_lock);
+    if (previous_include_pinned && !include_pinned) {
+        void *pool = objc_autoreleasePoolPush();
+        id dock_bar = find_live_dock_bar(NULL);
+        int rc = dock_bar ? run_on_dock_animation_thread(dock_bar, ^{
+            for (int s = 0; s < MAX_STASHED_TILES; ++s)
+                if (g_stash[s].in_use && g_stash[s].pinned) restore_stashed_entry_locked(dock_bar, &g_stash[s], true);
+        }) : -5;
+        objc_autoreleasePoolPop(pool);
+        if (rc != 0) return EW_ERR_RUNTIME;
+    }
     return EW_OK;
 }
 
@@ -711,16 +933,25 @@ EW_SDK_EXPORT int ew_module_status_v1(char *out_buf, size_t out_cap) {
     char *cur = out_buf;
     size_t rem = out_cap;
     out_buf[0] = '\0';
-    char hdr[448];
+    char hdr[1024];
     snprintf(
         hdr, sizeof(hdr),
         "{\"state\":\"%s\",\"activeHooks\":%zu,\"faultCount\":%" PRIu64 ","
         "\"metrics\":{\"dockBarFound\":%s,\"tileCount\":%lu,\"barWidth\":%.2f,"
         "\"stashedCount\":%d,\"hideOps\":%d,\"restoreOps\":%d,\"dropOps\":%d,"
-        "\"layoutPassHits\":%" PRIu64 ",\"configureCount\":%" PRIu64 "}}",
+        "\"layoutPassHits\":%" PRIu64 ",\"configureCount\":%" PRIu64 ","
+        "\"includePinned\":%s,\"pinIdentityClassAvailable\":%s,\"pinIdentityStage\":\"%s\","
+        "\"pinCaptureGeneration\":%" PRIu64 ",\"pinAppCandidates\":%lu,\"pinPathKnown\":%s,"
+        "\"pinBundleMatched\":%s,\"pinExecutableMatched\":%s,\"pinObservedPid\":%d,"
+        "\"pinObservedUid\":%u,\"pinStartUs\":%" PRIu64 ",\"pinBsdResult\":%d}}",
         st, active_hooks, faults, have_dock ? "true" : "false",
         snap.tile_count, snap.bar_width, snap.stashed_n,
-        snap.hide_ops, snap.restore_ops, snap.drop_ops, layout_hits, cfg_n
+        snap.hide_ops, snap.restore_ops, snap.drop_ops, layout_hits, cfg_n,
+        snap.include_pinned ? "true" : "false", snap.pin_class_available ? "true" : "false",
+        snap.pin_identity.stage ? snap.pin_identity.stage : "not-sampled",
+        snap.pin_identity.generation, snap.pin_identity.candidates, snap.pin_identity.path_known ? "true" : "false",
+        snap.pin_identity.bundle_matched ? "true" : "false", snap.pin_identity.executable_matched ? "true" : "false",
+        (int)snap.pin_identity.pid, snap.pin_identity.uid, snap.pin_identity.start_us, snap.pin_identity.bsd_result
     );
     int rc = append_raw(&cur, &rem, hdr);
     objc_autoreleasePoolPop(pool);
@@ -867,6 +1098,7 @@ EW_SDK_EXPORT int ew_dzs_apply_decision_v1(const char *bundle_id, const char *de
     __block bool changed = false;
     __block int affected = 0;
     __block bool skipped_pinned = false;
+    __block bool identity_unavailable = false;
     __block int pruned_dead = 0;
     __block int stashed_after = 0;
     __block int drop_ops_after = 0;
@@ -887,30 +1119,69 @@ EW_SDK_EXPORT int ew_dzs_apply_decision_v1(const char *bundle_id, const char *de
                 const char *tbid = nsstring_utf8(msg_id_0(tile, "bundleIdentifier"));
                 if (!tbid || strcmp(tbid, bundle_id) != 0) continue;
                 bool is_pinned = false;
-                if (!is_unpinned_running_tile(tile, &is_pinned)) {
-                    if (is_pinned) skipped_pinned = true;
+                if (!is_eligible_running_tile(tile, &is_pinned)) {
+                    if (is_pinned) {
+                        skipped_pinned = true;
+                        g_pin_identity = (PinIdentityDiagnostic){ .stage = "pinned-ineligible",
+                            .generation = g_pin_identity.generation + 1 };
+                    }
                     continue;
                 }
+                id app_path = nil;
+                MF_PinnedIdentity owner = mf_pin_unknown((uint32_t)geteuid());
+                if (is_pinned) {
+                    app_path = pinned_app_path(bundle_id);
+                    owner = running_pinned_app(bundle_id, app_path, 0);
+                    if (!mf_pin_can_hide(owner, app_path != nil)) {
+                        identity_unavailable = true;
+                        continue;
+                    }
+                }
                 bool dup_tile = false;
+                StashedTile *existing_stash = NULL;
                 for (int s = 0; s < MAX_STASHED_TILES; ++s) {
-                    if (g_stash[s].in_use && g_stash[s].tile == tile) { dup_tile = true; break; }
+                    if (g_stash[s].in_use && g_stash[s].tile == tile) {
+                        dup_tile = true;
+                        existing_stash = &g_stash[s];
+                        break;
+                    }
                 }
-                if (dup_tile) continue;
-                int slot = -1;
-                for (int s = 0; s < MAX_STASHED_TILES; ++s) {
-                    if (!g_stash[s].in_use) { slot = s; break; }
+                if (!dup_tile) {
+                    int slot = -1;
+                    for (int s = 0; s < MAX_STASHED_TILES; ++s) {
+                        if (!g_stash[s].in_use) { slot = s; break; }
+                    }
+                    if (slot < 0) { action = "stash_full"; break; }
+                    StashedTile *st = &g_stash[slot];
+                    memset(st, 0, sizeof(*st));
+                    st->in_use = true;
+                    st->pinned = is_pinned;
+                    st->tile = objc_retain(tile);
+                    snprintf(st->bundle_id, sizeof(st->bundle_id), "%s", bundle_id);
+                    if (st->pinned) {
+                        st->app_identity = owner;
+                        st->app_path = objc_retain(app_path);
+                        st->pid = owner.pid;
+                    } else {
+                        resolve_tile_pid_psn(tile, &st->pid, &st->psn, &st->has_psn);
+                    }
+                    st->saved_index = (long)(i - 1);
+                    detach_tile_layer(tile, layer_off, &st->saved_layer, &st->saved_layer_super);
+                    detach_tile_layer(tile, ind_off, &st->saved_indicator, &st->saved_indicator_super);
+                    detach_tile_layer(tile, prog_off, &st->saved_progress, &st->saved_progress_super);
+                } else {
+                    if (is_pinned) {
+                        id next_path = objc_retain(app_path);
+                        if (existing_stash->app_path) objc_release(existing_stash->app_path);
+                        existing_stash->app_path = next_path;
+                        existing_stash->app_identity = owner;
+                        existing_stash->pid = owner.pid;
+                    }
+                    existing_stash->saved_index = (long)(i - 1);
+                    detach_tile_layer(tile, layer_off, &existing_stash->saved_layer, &existing_stash->saved_layer_super);
+                    detach_tile_layer(tile, ind_off, &existing_stash->saved_indicator, &existing_stash->saved_indicator_super);
+                    detach_tile_layer(tile, prog_off, &existing_stash->saved_progress, &existing_stash->saved_progress_super);
                 }
-                if (slot < 0) { action = "stash_full"; break; }
-                StashedTile *st = &g_stash[slot];
-                memset(st, 0, sizeof(*st));
-                st->in_use = true;
-                st->tile = objc_retain(tile);
-                snprintf(st->bundle_id, sizeof(st->bundle_id), "%s", bundle_id);
-                resolve_tile_pid_psn(tile, &st->pid, &st->psn, &st->has_psn);
-                st->saved_index = (long)(i - 1);
-                detach_tile_layer(tile, layer_off, &st->saved_layer, &st->saved_layer_super);
-                detach_tile_layer(tile, ind_off, &st->saved_indicator, &st->saved_indicator_super);
-                detach_tile_layer(tile, prog_off, &st->saved_progress, &st->saved_progress_super);
                 id reason = make_nsstring("DockZeroSlot.hide");
                 msg_void_id_id(dock_bar, "removeTilesIdenticalTo:forReason:", tile, reason);
                 msg_void_bool(dock_bar, "setNeedUpdate:", YES);
@@ -920,7 +1191,9 @@ EW_SDK_EXPORT int ew_dzs_apply_decision_v1(const char *bundle_id, const char *de
                 action = "hidden";
             }
             if (!changed) {
-                if (skipped_pinned) {
+                if (identity_unavailable) {
+                    action = "identity_unavailable";
+                } else if (skipped_pinned) {
                     action = "skipped_pinned";
                 } else {
                     for (int s = 0; s < MAX_STASHED_TILES; ++s) {
@@ -934,7 +1207,7 @@ EW_SDK_EXPORT int ew_dzs_apply_decision_v1(const char *bundle_id, const char *de
         } else {
             for (int s = 0; s < MAX_STASHED_TILES; ++s) {
                 if (g_stash[s].in_use && strcmp(g_stash[s].bundle_id, bundle_id) == 0) {
-                    if (restore_stashed_entry_locked(dock_bar, &g_stash[s])) {
+                    if (restore_stashed_entry_locked(dock_bar, &g_stash[s], false)) {
                         affected += 1;
                         changed = true;
                         action = "restored";
@@ -996,6 +1269,7 @@ EW_SDK_EXPORT int ew_dzs_drop_dead_v1(const char *bundle_id, char *out_buf, size
         if (bundle_id[0] != '\0' && strcmp(bundle_id, "*") != 0) {
             for (int s = 0; s < MAX_STASHED_TILES; ++s) {
                 if (g_stash[s].in_use && strcmp(g_stash[s].bundle_id, bundle_id) == 0) {
+                    if (g_stash[s].pinned) continue;
                     release_stash_entry(&g_stash[s]);
                     g_drop_ops += 1;
                     dropped += 1;

@@ -23,6 +23,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DIR = REPO_ROOT / "Runtime"
@@ -43,6 +45,7 @@ from ew_framework.manifest import (
     validate_manifest,
 )
 from ew_framework.registry import default_modules_dir
+from Tests.test_ewctl_and_debounce import _FakeAppSessions
 
 
 def _sample_manifest(
@@ -217,6 +220,7 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                 machine_name="arm64",
                 uid_fn=lambda: 501,
                 modules_dir=modules_dir,
+                observer_sessions=_FakeAppSessions(),
             )
         return _factory, store_path, modules_dir
 
@@ -434,7 +438,9 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
             )
             (repo / "Modules" / "DockZeroSlot" / "DockZeroSlotProbe.js").write_text("// sdk v1 probe\n", encoding="utf-8")
             (repo / "build" / "dock-zero-slot" / "libew_dock_zero_slot_arm64e.dylib").write_bytes(b"FAKE_DZS_ARM64E")
-            (repo / "build" / "dock-space-observer" / "space-observer").write_bytes(b"OBS")
+            observer = repo / "build/dock-space-observer/MacFoundry Observer.app/Contents/MacOS/space-observer"
+            observer.parent.mkdir(parents=True)
+            observer.write_bytes(b"OBS")
             (repo / "build" / "ew-preflight").write_bytes(b"PF")
             (repo / "build" / "frida-verification" / "DockHealthProbe").write_bytes(b"HP")
             fake_py = tmp / "py"
@@ -461,12 +467,16 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                     cfg.status_path.write_text(json.dumps({
                         "watchedDockPid": 29441,
                         "loaded": True,
+                        "writerIdentity": {"pid": 9001, "uid": 501, "executable": str(fake_py), "startTime": "100.000001"},
                         "hiddenBundles": ["com.example.Idle"],
                         "hideDebounceMs": 250,
                         "restartReadmissionCount": 1,
                         "observerRestartCount": 0,
                         "daemonRssKb": 12000,
-                        "counters": {"restartReadmissionCount": 1, "observerRestartCount": 0},
+                        "nativeStatus": {"state": "enabled", "activeHooks": 1, "faultCount": 0},
+                        "nativeStatusPid": 29441, "nativeStatusAgeMs": 0, "nativeStatusError": None,
+                        "nativeStatusObservedUTC": datetime.now(timezone.utc).isoformat(),
+                        "counters": {"reconcileCycles": 1, "restartReadmissionCount": 1, "observerRestartCount": 0},
                     }), encoding="utf-8")
                     return 0, "", ""
                 if args[0] == "bootout":
@@ -492,6 +502,7 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                 machine_name="arm64",
                 uid_fn=lambda: 501,
                 modules_dir=tmp / "modules",
+                observer_sessions=_FakeAppSessions(),
             )
 
             inst = ctrl.install(skip_build=True)
@@ -510,13 +521,42 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
             self.assertEqual(m_dzs["id"], BUILTIN_DOCK_MODULE_ID)
             self.assertTrue(m_dzs["approved"])
             self.assertTrue(m_dzs["enabled"])
-            self.assertEqual(m_dzs["runtimeState"], "active")
+            self.assertEqual(m_dzs["runtimeState"], "enabled")
             self.assertEqual(m_dzs["runtimeDetails"]["watchedDockPid"], 29441)
             self.assertEqual(m_dzs["runtimeDetails"]["hiddenBundles"], ["com.example.Idle"])
             self.assertEqual(m_dzs["runtimeDetails"]["hideDebounceMs"], 250)
             self.assertEqual(m_dzs["runtimeDetails"]["restartReadmissionCount"], 1)
             st = ctrl.status()
-            self.assertEqual(st["modules"]["activeIds"], [BUILTIN_DOCK_MODULE_ID])
+            self.assertEqual(st["modules"]["activeIds"], [])
+            self.assertEqual(st["daemon"]["writerIdentity"], {"pid": 9001, "uid": 501, "executable": str(fake_py), "startTime": "100.000001"})
+
+            # A stopped publisher must not keep a cached nativeStatusAgeMs=0 active forever.
+            original_status = cfg.status_path.read_text()
+            snapshot = json.loads(original_status)
+            now = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
+            cases = (
+                ("2026-12-14T11:59:59Z", 1000, True),
+                ("2026-12-14T11:59:55Z", 5000, True),
+                ("2026-12-14T11:59:54Z", 6000, False),
+                ("2026-12-14T11:50:00Z", 600000, False),
+                ("2026-12-14T12:00:01Z", None, False),
+                ("2026-12-14T12:00:00", None, False),
+                ("invalid", None, False),
+                (None, None, False),
+            )
+            with patch("ew_framework.launchagent.datetime") as clock:
+                clock.now.return_value = now
+                clock.fromisoformat.side_effect = datetime.fromisoformat
+                for observed, age, active in cases:
+                    with self.subTest(observed=observed):
+                        snapshot["nativeStatusObservedUTC"] = observed
+                        cfg.status_path.write_text(json.dumps(snapshot))
+                        status = ctrl.status()
+                        self.assertEqual(status["daemon"]["nativeStatusAgeMs"], age)
+                        module = status["modules"]["dockZeroSlot"]
+                        self.assertNotEqual(module["runtimeState"], "active")
+                        self.assertEqual(module["runtimeDetails"]["activeHooks"], int(active))
+            cfg.status_path.write_text(original_status)
 
             t_off = ctrl.toggle_module(BUILTIN_DOCK_MODULE_ID, enabled=False)
             self.assertEqual(t_off["exitCode"], 0)
@@ -526,7 +566,7 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
             t_on = ctrl.toggle_module(BUILTIN_DOCK_MODULE_ID, enabled=True)
             self.assertEqual(t_on["exitCode"], 0)
             self.assertTrue(loaded["on"])
-            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "active")
+            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "enabled")
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Real arm64e clang/codesign toolchain verification runs on macOS")

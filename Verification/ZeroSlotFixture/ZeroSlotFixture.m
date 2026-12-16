@@ -55,6 +55,15 @@ static BOOL windowIsFullscreen(NSWindow *w) {
     return (w.styleMask & NSWindowStyleMaskFullScreen) != 0;
 }
 
+@interface EWOffscreenWindow : NSWindow
+@end
+
+@implementation EWOffscreenWindow
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    return frameRect;
+}
+@end
+
 @interface EWManagedWindow : NSObject
 @property(copy) NSString *windowId;
 @property(strong) NSWindow *window;
@@ -425,6 +434,7 @@ static BOOL windowIsFullscreen(NSWindow *w) {
     NSString *cmd = line;
     NSString *requestedId = nil;
     NSString *requestedTitle = nil;
+    NSString *requestedKind = @"standard";
     if ([line hasPrefix:@"{"]) {
         NSData *raw = [line dataUsingEncoding:NSUTF8StringEncoding];
         id parsed = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
@@ -435,6 +445,8 @@ static BOOL windowIsFullscreen(NSWindow *w) {
             if ([wid isKindOfClass:NSString.class] && [wid length] > 0) requestedId = wid;
             id t = parsed[@"title"];
             if ([t isKindOfClass:NSString.class] && [t length] > 0) requestedTitle = t;
+            id kind = parsed[@"kind"];
+            if ([kind isKindOfClass:NSString.class]) requestedKind = kind;
         }
     }
 
@@ -465,13 +477,23 @@ static BOOL windowIsFullscreen(NSWindow *w) {
                                   NSWindowStyleMaskClosable |
                                   NSWindowStyleMaskMiniaturizable |
                                   NSWindowStyleMaskResizable;
-        NSWindow *w = [[NSWindow alloc] initWithContentRect:frame
+        BOOL auxiliary = [requestedKind isEqualToString:@"auxiliary"];
+        if (auxiliary) style |= NSWindowStyleMaskUtilityWindow;
+        Class windowClass = auxiliary ? NSPanel.class : ([requestedKind isEqualToString:@"offscreen"] ? EWOffscreenWindow.class : NSWindow.class);
+        NSWindow *w = [[windowClass alloc] initWithContentRect:frame
                                                   styleMask:style
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
         w.releasedWhenClosed = NO;
         w.delegate = self;
         w.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        if (auxiliary) {
+            NSPanel *panel = (NSPanel *)w;
+            panel.floatingPanel = YES;
+            panel.hidesOnDeactivate = NO;
+            panel.level = NSNormalWindowLevel;
+        }
+        if ([requestedKind isEqualToString:@"invisible"]) w.alphaValue = 0.0;
         NSString *prefix = _defaultTitle.length > 0 ? _defaultTitle : @"ZeroSlotFixture Window";
         w.title = requestedTitle ?: [NSString stringWithFormat:@"%@ (%@)", prefix, winId];
         NSString *labelText = [NSString stringWithFormat:@"%@ [%@] (non-activating)", prefix, winId];
@@ -485,6 +507,10 @@ static BOOL windowIsFullscreen(NSWindow *w) {
         [_entries addObject:entry];
         // Strictly non-activating: order behind other windows without stealing foreground focus.
         [w orderBack:nil];
+        if ([requestedKind isEqualToString:@"offscreen"]) {
+            NSRect screen = NSScreen.screens.firstObject.frame;
+            [w setFrameOrigin:NSMakePoint(NSMaxX(screen) + 1024.0, NSMaxY(screen) + 1024.0)];
+        }
 
         NSMutableDictionary *resp = [self baseStatusForCommand:@"open-window" ok:YES];
         resp[@"id"] = winId;

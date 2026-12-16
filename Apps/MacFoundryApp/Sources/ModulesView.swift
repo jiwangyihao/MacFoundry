@@ -377,9 +377,10 @@ struct ModuleConfigSheet: View {
                 Form {
                     Picker("Zero-Slot Mode / 作用范围", selection: $mode) {
                         Text("All Non-Pinned Apps (all_non_pinned)").tag("all_non_pinned")
+                        Text("All Running Apps, Including Pinned (all_running)").tag("all_running")
                         Text("Scoped Allowlist Only (scoped)").tag("scoped")
                     }
-                    Toggle("Protect System & Critical Defaults (Finder, Dock, SystemUIServer, etc.)", isOn: $protectDefaults)
+                    Toggle("Protect defaults (WeChat, Edge, TeRN, Terminal and system apps)", isOn: $protectDefaults)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("Hide Debounce / 隐藏防抖延迟")
@@ -392,6 +393,9 @@ struct ModuleConfigSheet: View {
                     }
                 }
                 .formStyle(.grouped)
+                Text("Pinned apps are covered by All Running or an explicit scoped allowlist. Protected and excluded apps stay visible; Finder and Dock are always protected. Real minimized windows retain their verified desktop ownership.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Protected Exclusion List / 受保护排除名单")

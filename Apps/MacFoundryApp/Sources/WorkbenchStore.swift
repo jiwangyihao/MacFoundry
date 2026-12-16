@@ -1,11 +1,22 @@
 import Foundation
 import SwiftUI
 
+private struct RefreshParts: OptionSet {
+    let rawValue: Int
+    static let status = Self(rawValue: 1)
+    static let doctor = Self(rawValue: 2)
+    static let policy = Self(rawValue: 4)
+    static let modules = Self(rawValue: 8)
+    static let all: Self = [.status, .doctor, .policy, .modules]
+}
+
 @MainActor
 final class WorkbenchStore: ObservableObject {
     let bridge: EwctlBridge
 
-    @Published var selectedTab: WorkbenchTab = .environment
+    @Published var selectedTab: WorkbenchTab = .environment {
+        didSet { refreshLogsIfNeeded() }
+    }
     @Published var badgeState: ManagerBadgeState = .disabled
     @Published var doctor: DoctorReport? = nil
     @Published var status: ServiceStatusReport? = nil
@@ -18,11 +29,14 @@ final class WorkbenchStore: ObservableObject {
     @Published var selectedLogURL: URL? = nil
     @Published var logEntries: [LogEntry] = []
     @Published var logSearchText: String = ""
-    @Published var autoRefreshLogs: Bool = true
+    @Published var autoRefreshLogs: Bool = true {
+        didSet { if autoRefreshLogs { refreshLogsIfNeeded() } }
+    }
 
     @Published var isRefreshing: Bool = false
     @Published var isPerformingAction: Bool = false
     @Published var lastUpdated: Date? = nil
+    @Published var isStale: Bool = true
     @Published var banner: BannerNotice? = nil
     @Published var lastRollbackReport: RollbackReport? = nil
     @Published var showRollbackConfirm: Bool = false
@@ -36,17 +50,25 @@ final class WorkbenchStore: ObservableObject {
     var onStateChanged: (() -> Void)?
 
     private var refreshTimer: Timer?
+    private var refreshTask: Task<Void, Never>?
+    private var activeParts: RefreshParts = []
+    private var pendingParts: RefreshParts = []
+    private var failedParts: RefreshParts = []
+    private var modulesRevision: String?
+    private let logReader: LogTailReader
 
-    init(bridge: EwctlBridge = EwctlBridge()) {
+    init(bridge: EwctlBridge = EwctlBridge(), logReader: LogTailReader = LogTailReader()) {
         self.bridge = bridge
+        self.logReader = logReader
     }
 
     func startAutoRefresh(interval: TimeInterval = 5.0) {
         stopAutoRefresh()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.autoRefreshLogs, !self.isRefreshing, !self.isPerformingAction else { return }
-                await self.refreshAll(silent: true)
+                guard let self, !self.isRefreshing, !self.isPerformingAction else { return }
+                await self.refreshStatus()
+                self.refreshLogsIfNeeded()
             }
         }
     }
@@ -57,82 +79,113 @@ final class WorkbenchStore: ObservableObject {
     }
 
     func refreshAll(silent: Bool = false) async {
-        if !silent { isRefreshing = true }
-        defer { if !silent { isRefreshing = false } }
+        await refresh(.all, force: false, silent: silent)
+    }
 
-        async let docRes = bridge.fetchDoctor()
-        async let stRes = bridge.fetchStatus()
-        async let polRes = bridge.fetchPolicy()
-        async let modRes = bridge.fetchModulesList()
+    func refreshStatus() async {
+        await refresh(.status, force: false, silent: true)
+    }
 
-        let (doc, st, pol, mods) = await (docRes, stRes, polRes, modRes)
+    func refreshEnvironment() async {
+        await refresh([.status, .doctor], force: false, silent: false)
+    }
 
+    private func refreshAfterAction(_ parts: RefreshParts) async {
+        await refresh(parts, force: true, silent: true)
+    }
+
+    private func refresh(_ parts: RefreshParts, force: Bool, silent: Bool) async {
+        pendingParts.formUnion(force ? parts : parts.subtracting(activeParts))
+        if let running = refreshTask { await running.value; return }
+        guard !pendingParts.isEmpty else { return }
+        isRefreshing = true
+        let task = Task { @MainActor in
+            defer { self.refreshTask = nil; self.isRefreshing = false }
+            while !self.pendingParts.isEmpty {
+                let batch = self.pendingParts
+                self.pendingParts = []
+                self.activeParts = batch
+                await self.performRefresh(batch, silent: silent)
+                self.activeParts = []
+            }
+            if !self.isStale { self.lastUpdated = Date() }
+        }
+        refreshTask = task
+        await task.value
+    }
+
+    private func performRefresh(_ parts: RefreshParts, silent: Bool) async {
+        var failures: RefreshParts = []
         var errors: [String] = []
-        switch doc {
-        case .success(let report): self.doctor = report
-        case .failure(let err): errors.append("doctor: \(err.localizedDescription)")
+        if parts.contains(.status) {
+            switch await bridge.fetchStatus() {
+            case .success(let report):
+                if let old = status, old.policy != report.policy, !parts.contains(.policy) { pendingParts.insert(.policy) }
+                if let revision = report.modulesRevision, revision != modulesRevision {
+                    modulesRevision = revision
+                    if !parts.contains(.modules) { pendingParts.insert(.modules) }
+                }
+                status = report
+                daemonCpuPercent = report.daemon.daemonCpuPercent
+                for index in modules.indices where modules[index].isDockModule {
+                    let state = report.windowStreamReady ? "active" : (modules[index].enabled ? "enabled" : "disabled")
+                    if modules[index].runtimeState != state { modules[index].runtimeState = state }
+                }
+            case .failure(let error): failures.insert(.status); errors.append("status: \(error.localizedDescription)")
+            }
         }
-        switch st {
-        case .success(let report): self.status = report
-        case .failure(let err): errors.append("status: \(err.localizedDescription)")
+        if parts.contains(.doctor) {
+            switch await bridge.fetchDoctor() {
+            case .success(let report): doctor = report
+            case .failure(let error): failures.insert(.doctor); errors.append("doctor: \(error.localizedDescription)")
+            }
         }
-        switch pol {
-        case .success(let report): self.policy = report
-        case .failure(let err): errors.append("policy: \(err.localizedDescription)")
+        if parts.contains(.policy) {
+            switch await bridge.fetchPolicy() {
+            case .success(let report): policy = report
+            case .failure(let error): failures.insert(.policy); errors.append("policy: \(error.localizedDescription)")
+            }
         }
-
-        switch mods {
-        case .live(let liveModules):
-            self.supportsModuleSubcommands = true
-            self.modules = liveModules
-        case .unsupportedSubcommand:
-            self.supportsModuleSubcommands = false
-            var merged = EwctlBridge.synthesizeLegacyModules(doctor: self.doctor, status: self.status, policy: self.policy)
-            let diskManifests = bridge.scanInstalledModuleManifests()
-            let existingIds = Set(merged.map { $0.id })
-            merged.append(contentsOf: diskManifests.filter { !existingIds.contains($0.id) })
-            self.modules = merged
-        case .failed(let msg):
-            self.supportsModuleSubcommands = false
-            self.modules = bridge.scanInstalledModuleManifests()
-            if !silent { errors.append("list-modules: \(msg)") }
+        if parts.contains(.modules) {
+            switch await bridge.fetchModulesList() {
+            case .live(let reports): supportsModuleSubcommands = true; modules = reports
+            case .unsupportedSubcommand:
+                supportsModuleSubcommands = false
+                var merged = EwctlBridge.synthesizeLegacyModules(doctor: doctor, status: status, policy: policy)
+                let ids = Set(merged.map { $0.id })
+                merged.append(contentsOf: bridge.scanInstalledModuleManifests().filter { !ids.contains($0.id) })
+                modules = merged
+            case .failed(let message): failures.insert(.modules); errors.append("list-modules: \(message)")
+            }
         }
-
-        if let pid = self.status?.launchctl.pid, pid > 0 {
-            self.daemonCpuPercent = await bridge.sampleProcessCPU(pid: pid)
-        } else {
-            self.daemonCpuPercent = self.status?.daemon.daemonCpuPercent
-        }
-
-        reloadLogs()
-        if self.status?.launchctl.loaded == true && self.status?.daemon.loaded == true && self.status?.admission.envOptIn == true {
-            self.safeModeTriggered = false
-        }
-        self.badgeState = EwctlBridge.computeBadgeState(doctor: self.doctor, status: self.status, safeModeTriggered: self.safeModeTriggered)
-        self.lastUpdated = Date()
-        if !errors.isEmpty && !silent {
-            self.banner = BannerNotice(severity: .warning, title: "Partial Refresh Warning", detail: errors.joined(separator: " · "))
-        }
+        failedParts.subtract(parts)
+        failedParts.formUnion(failures)
+        isStale = !failedParts.isEmpty || !pendingParts.isEmpty
+        if !isStale && status?.windowStreamReady == true { safeModeTriggered = false }
+        badgeState = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: safeModeTriggered, isStale: isStale)
+        if !errors.isEmpty && !silent { banner = BannerNotice(severity: .warning, title: "Partial Refresh Warning", detail: errors.joined(separator: " · ")) }
         onStateChanged?()
+    }
+
+    func refreshLogsIfNeeded() {
+        if selectedTab == .activity && autoRefreshLogs { reloadLogs() }
     }
 
     func reloadLogs() {
         let files = bridge.discoverLogFiles()
-        self.availableLogFiles = files
-        if let current = selectedLogURL, files.contains(current) {
-            self.logEntries = bridge.readLogEntries(from: current)
-        } else if let first = files.first {
-            self.selectedLogURL = first
-            self.logEntries = bridge.readLogEntries(from: first)
-        } else {
-            self.selectedLogURL = nil
-            self.logEntries = []
-        }
+        availableLogFiles = files
+        let chosen = selectedLogURL.flatMap { files.contains($0) ? $0 : nil } ?? files.first
+        guard let chosen else { selectedLogURL = nil; logReader.reset(); logEntries = []; return }
+        if selectedLogURL != chosen { logReader.reset(); selectedLogURL = chosen }
+        do { if let entries = try logReader.read(from: chosen) { logEntries = entries } }
+        catch { banner = BannerNotice(severity: .warning, title: "Log Read Failed", detail: error.localizedDescription) }
     }
 
     func selectLogFile(_ url: URL) {
+        if selectedLogURL != url { logReader.reset() }
         selectedLogURL = url
-        logEntries = bridge.readLogEntries(from: url)
+        do { if let entries = try logReader.read(from: url) { logEntries = entries } }
+        catch { banner = BannerNotice(severity: .warning, title: "Log Read Failed", detail: error.localizedDescription) }
     }
 
     var filteredLogEntries: [LogEntry] {
@@ -163,7 +216,7 @@ final class WorkbenchStore: ObservableObject {
                 detail: extractErrorMessage(from: res)
             )
         }
-        await refreshAll(silent: true)
+        await refreshAfterAction([.status, .doctor, .modules])
     }
 
     func executeEmergencyRollback() async {
@@ -184,7 +237,7 @@ final class WorkbenchStore: ObservableObject {
             safeModeTriggered = true
             banner = BannerNotice(severity: .error, title: "Rollback Error", detail: err.localizedDescription)
         }
-        await refreshAll(silent: true)
+        await refreshAfterAction([.status, .modules])
     }
 
     func importModule(directory: URL) async {
@@ -195,7 +248,7 @@ final class WorkbenchStore: ObservableObject {
         handleCLIActionResult(res, successTitle: "Module Installed — Disabled",
                               failTitle: "Install Failed",
                               detail: "Review the installed SHA-256 and approve each intended target. Import does not enable code.")
-        await refreshAll(silent: true)
+        await refreshAfterAction([.status, .modules])
     }
 
     func approveModule(_ mod: ModuleDescriptor, target: String) async -> Bool {
@@ -211,7 +264,7 @@ final class WorkbenchStore: ObservableObject {
         }
         handleCLIActionResult(res, successTitle: "Target Approved", failTitle: "Approve Failed",
                               detail: "Approved reviewed SHA-256 of \(mod.id) for \(target) only.")
-        await refreshAll(silent: true)
+        await refreshAfterAction([.status, .modules])
         return res.exitCode == 0
     }
 
@@ -227,7 +280,7 @@ final class WorkbenchStore: ObservableObject {
         }
         handleCLIActionResult(res, successTitle: "Target Approval Revoked", failTitle: "Revoke Failed",
                               detail: "Revoked \(target); module disabled. See live state for host acknowledgement.")
-        await refreshAll(silent: true)
+        await refreshAfterAction([.status, .modules])
         return res.exitCode == 0
     }
 
@@ -243,7 +296,7 @@ final class WorkbenchStore: ObservableObject {
             let res = enabled ? await bridge.enableService(note: "toggle \(mod.id) on") : await bridge.disableService(note: "toggle \(mod.id) off")
             handleCLIActionResult(res, successTitle: enabled ? "Enabled" : "Disabled", failTitle: "Toggle Failed", detail: "Updated \(mod.id) via MacFoundry CLI.")
         }
-        await refreshAll(silent: true)
+        await refreshAfterAction([.status, .modules])
     }
 
     func savePolicyConfig(mode: String, protectDefaults: Bool, hideDebounceMs: Int, addExclude: [String], removeExclude: [String]) async {
@@ -267,7 +320,7 @@ final class WorkbenchStore: ObservableObject {
         case .failure(let err):
             banner = BannerNotice(severity: .error, title: "Policy Save Failed", detail: err.localizedDescription)
         }
-        await refreshAll(silent: true)
+        await refreshAfterAction([.status, .policy, .modules])
     }
 
     func saveModuleConfig(_ mod: ModuleDescriptor, configJSON: String) async -> Bool {
@@ -276,7 +329,7 @@ final class WorkbenchStore: ObservableObject {
         let res = await bridge.setModuleConfig(id: mod.id, configJSON: configJSON)
         handleCLIActionResult(res, successTitle: "Module Config Saved", failTitle: "Config Save Failed",
                               detail: "Saved configuration for \(mod.id). Disk delivery alone does not prove a running host applied it.")
-        await refreshAll(silent: true)
+        await refreshAfterAction([.status, .modules])
         return res.exitCode == 0
     }
 

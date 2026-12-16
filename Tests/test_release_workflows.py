@@ -1,0 +1,195 @@
+"""Exercise the checked-in release jobs with no runner credentials or remote operations."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def workflow(filename):
+    return yaml.safe_load((ROOT / '.github/workflows' / filename).read_text())
+
+
+HOSTED = workflow('release.yml')
+TRUSTED = workflow('release-signed.yml')
+
+
+def job(flow):
+    only_job, = flow['jobs'].values()
+    return only_job
+
+
+def steps(flow):
+    return {s['id']: s for s in job(flow)['steps'] if 'id' in s}
+
+
+class ReleaseAuthorityTests(unittest.TestCase):
+    def test_automatic_jobs_cannot_publish_or_access_the_signing_environment(self):
+        self.assertIn('push', HOSTED['on'])
+        for flow in (HOSTED, workflow('ci.yml')):
+            for spec in flow['jobs'].values():
+                self.assertEqual(spec.get('permissions', flow['permissions']), {'contents': 'read'})
+                self.assertTrue(spec['runs-on'].startswith(('macos-', 'ubuntu-')))
+                self.assertNotIn('environment', spec)
+        allowed_actions = {'actions/checkout', 'actions/upload-artifact'}
+        for step in job(HOSTED)['steps']:
+            if 'uses' in step:
+                self.assertIn(step['uses'].split('@')[0], allowed_actions)
+            self.assertFalse(step.get('env'))
+        self.assertEqual(set(job(HOSTED)['env']), {'RELEASE_VERSION'})
+        self.assertFalse(HOSTED.get('env'))
+
+    def test_only_manual_dispatch_reaches_the_dedicated_signer(self):
+        self.assertEqual(set(TRUSTED['on']), {'workflow_dispatch'})
+        self.assertTrue(TRUSTED['on']['workflow_dispatch']['inputs']['version']['required'])
+        self.assertFalse(TRUSTED['permissions'])
+        signer = job(TRUSTED)
+        # All required guards must hold before GitHub can assign the runner.
+        guards = {tuple(shlex.split(term)) for term in signer['if'].split('&&')}
+        self.assertIn(('github.ref_protected',), guards)
+        self.assertIn(('github.ref', '==', 'refs/heads/main'), guards)
+        self.assertTrue({'self-hosted', 'macOS', 'ARM64', 'macfoundry-signing'} <= set(signer['runs-on']))
+        self.assertEqual(signer['environment'], 'macfoundry-signing')
+        self.assertEqual(signer['permissions'], {'contents': 'write'})
+        self.assertEqual(set(signer['env']), {'RELEASE_VERSION'})
+        for step in signer['steps']:
+            if 'uses' in step:
+                self.assertEqual(step['uses'].split('@')[0], 'actions/checkout')
+                self.assertFalse(step['with']['persist-credentials'])
+                self.assertNotIn('ref', step['with'])
+            self.assertFalse(step.get('continue-on-error'))
+            self.assertNotIn('${{', step.get('run', ''), 'Inputs must cross the environment boundary')
+        stages = steps(TRUSTED)
+        for key, permitted_stage in [('CODESIGN_IDENTITY', 'build'), ('GH_TOKEN', 'publish')]:
+            self.assertEqual([s.get('id') for s in signer['steps'] if key in s.get('env', {})], [permitted_stage])
+        order = [list(stages).index(stage) for stage in ('tag', 'build', 'verify', 'package', 'checksums', 'publish')]
+        self.assertEqual(order, sorted(order))
+
+
+class ReleaseCommandTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for path in ('Makefile', 'Native/build.mk', 'Sources/Preflight/build.mk',
+                     'Scripts/sign_manager.py', 'Scripts/package_release.py'):
+            dest = self.root / path
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(ROOT / path, dest)
+        shutil.copytree(ROOT / 'Apps/MacFoundryApp', self.root / 'Apps/MacFoundryApp',
+                        ignore=shutil.ignore_patterns('build', '.build'))
+        plist = self.root / 'Apps/MacFoundryApp/Resources/Info.plist'
+        self.version = 'v' + plistlib.loads(plist.read_bytes())['CFBundleShortVersionString']
+        self.manager = self.root / 'build/manager-app/MacFoundry.app'
+        self.unsigned = self.manager.parent / 'unsigned/MacFoundry.app'
+        # Only replace the platform compiler. Run the real make, identity gate and packager.
+        (self.root / 'compiler.py').write_text('''import sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index('-o') + 1])
+out.write_text('unsigned compiler fixture' if '-no_adhoc_codesign' in sys.argv else 'default compiler fixture')
+out.chmod(0o755)
+''')
+        self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.root), 'MAKEFLAGS': '-j',
+                    'SWIFTC': f'"{sys.executable}" compiler.py', 'PYTHONDONTWRITEBYTECODE': '1',
+                    'RELEASE_VERSION': self.version, 'GITHUB_REPOSITORY': 'example/MacFoundry'}
+
+    def invoke(self, flow, stage, *, success=True, prelude=''):
+        step = steps(flow)[stage]
+        result = subprocess.run(['bash', '-eo', 'pipefail', '-c', prelude + step['run']],
+                                cwd=self.root / step.get('working-directory', '.'), env=self.env,
+                                text=True, capture_output=True, timeout=8)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_hosted_build_and_package_choose_only_unsigned_outputs(self):
+        self.invoke(HOSTED, 'build')
+        self.assertFalse(self.manager.exists())
+        self.assertEqual((self.unsigned/'Contents/MacOS/MacFoundry').read_text(), 'unsigned compiler fixture')
+        # Pre-existing formal outputs must not leak into the validation tarball.
+        shutil.copytree(self.unsigned, self.manager)
+        (self.manager/'Contents/MacOS/MacFoundry').write_text('formal path fixture')
+        (self.root/'build/ew-preflight').write_bytes(b'unrelated prebuilt binary')
+        result = json.loads(self.invoke(HOSTED, 'package'))
+        archive = Path(result['tarball']['path'])
+        self.assertTrue(result['unsignedValidation'])
+        self.assertEqual(result['homebrewFormulaPaths'], [])
+        self.assertFalse(list(self.root.rglob('macfoundry.rb')))
+        self.assertTrue(archive.name.endswith('-unsigned-validation.tar.gz'))
+        self.assertEqual(result['checksums'][archive.name], hashlib.sha256(archive.read_bytes()).hexdigest())
+        with tarfile.open(archive) as tar:
+            prefix = archive.name[:-len('.tar.gz')]
+            self.assertEqual(tar.extractfile(prefix + '/MacFoundry.app/Contents/MacOS/MacFoundry').read(), b'unsigned compiler fixture')
+            self.assertNotIn(prefix + '/build/ew-preflight', tar.getnames())
+        upload, = [s['with'] for s in job(HOSTED)['steps'] if s.get('uses', '').split('@')[0] == 'actions/upload-artifact']
+        self.assertIn('unsigned-validation', upload['name'])
+        files = {p for pattern in upload['path'].splitlines() for p in self.root.glob(pattern)}
+        self.assertEqual(files, {archive, Path(result['sha256sumsPath']), *archive.parent.glob('*-unsigned-validation.dmg')})
+
+    def test_hosted_inspection_rejects_signed_or_unreadable_load_commands(self):
+        self.invoke(HOSTED, 'build')
+        # Exercise the workflow's decision on tool output, not a native signature claim.
+        tools = '''
+plutil() { python3 -c 'import plistlib,sys; plistlib.load(open(sys.argv[1], "rb"))' "$2"; }
+xcrun() {
+    case "$1" in
+        lipo) test -x "$2" ;;
+        otool) printf '%s\\n' "$LOAD_COMMANDS" ;;
+        *) return 1 ;;
+    esac
+}
+'''
+        for commands, expected in [('  cmd LC_SEGMENT_64', True), ('', False),
+                                   ('  cmd LC_SEGMENT_64\n  cmd LC_CODE_SIGNATURE', False)]:
+            with self.subTest(commands=commands):
+                self.env['LOAD_COMMANDS'] = commands
+                self.invoke(HOSTED, 'inspect', prelude=tools, success=expected)
+
+    def test_trusted_missing_identity_cannot_use_unsigned_build_or_package_it_instead(self):
+        self.invoke(HOSTED, 'build')
+        self.invoke(TRUSTED, 'build', success=False)
+        self.assertFalse(self.manager.exists())
+        self.invoke(TRUSTED, 'verify', success=False)
+        self.invoke(TRUSTED, 'package', success=False)
+        self.assertFalse(list(self.root.rglob('*.tar.gz')))
+
+    def test_trusted_package_consumes_the_formal_directory_and_produces_matching_formula(self):
+        # Packaging input only: no claim of a native signature, signing runner or release.
+        self.invoke(HOSTED, 'build')
+        shutil.copytree(self.unsigned, self.manager)
+        (self.manager/'Contents/MacOS/MacFoundry').write_bytes(b'formal path fixture')
+        result = json.loads(self.invoke(TRUSTED, 'package'))
+        self.assertFalse(result['unsignedValidation'])
+        prefix = f'MacFoundry-{self.version}-macos-arm64'
+        archive = self.root / 'dist' / (prefix + '.tar.gz')
+        with tarfile.open(archive) as tar:
+            self.assertEqual(tar.extractfile(prefix + '/MacFoundry.app/Contents/MacOS/MacFoundry').read(), b'formal path fixture')
+        formula = (archive.parent/'macfoundry.rb').read_text()
+        self.assertIn(f'example/MacFoundry/releases/download/{self.version}/{archive.name}', formula)
+        self.assertIn(hashlib.sha256(archive.read_bytes()).hexdigest(), formula)
+
+    def test_untrusted_version_and_mismatched_tag_cannot_reach_build(self):
+        # No repository or remote access: supply only the result of peeling a local test tag.
+        self.env['GITHUB_SHA'] = '1' * 40
+        peel = 'git() { echo "$TAG_COMMIT"; }\n'
+        self.env['TAG_COMMIT'] = '2' * 40
+        self.invoke(TRUSTED, 'tag', prelude=peel, success=False)
+        self.env['TAG_COMMIT'] = self.env['GITHUB_SHA']
+        self.invoke(TRUSTED, 'tag', prelude=peel)
+        self.env['RELEASE_VERSION'] = 'v0.2.1; touch unexpected'
+        self.invoke(TRUSTED, 'tag', prelude=peel, success=False)
+        self.assertFalse((self.root/'unexpected').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

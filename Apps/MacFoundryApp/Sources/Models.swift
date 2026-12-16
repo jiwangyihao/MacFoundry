@@ -123,6 +123,8 @@ enum WorkbenchTab: String, CaseIterable, Identifiable {
 
 enum ManagerBadgeState: String, Codable, Sendable {
     case active = "Active"
+    case resident = "Resident"
+    case stale = "Stale"
     case disabled = "Disabled"
     case safeMode = "Safe Mode"
     case envWarning = "Env Warning"
@@ -130,6 +132,8 @@ enum ManagerBadgeState: String, Codable, Sendable {
     var symbolName: String {
         switch self {
         case .active: return "puzzlepiece.extension.fill"
+        case .resident: return "clock.badge.exclamationmark"
+        case .stale: return "arrow.triangle.2.circlepath"
         case .disabled: return "puzzlepiece.extension"
         case .safeMode: return "shield.lefthalf.filled"
         case .envWarning: return "exclamationmark.triangle.fill"
@@ -139,6 +143,8 @@ enum ManagerBadgeState: String, Codable, Sendable {
     var shortLabel: String {
         switch self {
         case .active: return "Active"
+        case .resident: return "Resident"
+        case .stale: return "Stale"
         case .disabled: return "Disabled"
         case .safeMode: return "Safe Mode"
         case .envWarning: return "Env Warning"
@@ -148,6 +154,8 @@ enum ManagerBadgeState: String, Codable, Sendable {
     var zhLabel: String {
         switch self {
         case .active: return "运行中"
+        case .resident: return "常驻 · 窗口流未就绪"
+        case .stale: return "数据已过期"
         case .disabled: return "已停用"
         case .safeMode: return "安全模式"
         case .envWarning: return "环境未就绪"
@@ -197,6 +205,22 @@ struct LaunchctlStatus: Codable, Equatable, Sendable {
     let rawError: String?
 }
 
+struct ObserverStreamStatus: Codable, Equatable, Sendable {
+    let alive: Bool?
+    let connected: Bool?
+    let pid: Int?
+    let startTime: String?
+    let backend: String?
+    let axTrusted: Bool?
+    let launchMethod: String?
+    let ownerAppPid: Int?
+    let ownerAppStart: String?
+    let sourceGeneration: Int?
+    let censusCount: Int?
+    let censusGeneration: Int?
+    let censusAgeMs: Double?
+}
+
 struct DaemonStatus: Codable, Equatable, Sendable {
     let statusFile: String?
     let statusPresent: Bool?
@@ -211,11 +235,14 @@ struct DaemonStatus: Codable, Equatable, Sendable {
     let lastAction: String?
     let lastError: String?
     let counters: [String: JSONValue]?
+    let observer: ObserverStreamStatus?
+    let windowStreamReady: Bool?
 
     enum CodingKeys: String, CodingKey {
         case statusFile, statusPresent, watchedDockPid, loaded, hiddenBundles
         case hideDebounceMs, restartReadmissionCount, observerRestartCount
         case daemonRssKb, daemonCpuPercent, lastAction, lastError, counters
+        case observer, windowStreamReady
     }
 
     init(from decoder: Decoder) throws {
@@ -233,6 +260,8 @@ struct DaemonStatus: Codable, Equatable, Sendable {
         lastAction = try c.decodeIfPresent(String.self, forKey: .lastAction)
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         counters = try c.decodeIfPresent([String: JSONValue].self, forKey: .counters)
+        observer = try c.decodeIfPresent(ObserverStreamStatus.self, forKey: .observer)
+        windowStreamReady = try c.decodeIfPresent(Bool.self, forKey: .windowStreamReady)
     }
 }
 
@@ -314,6 +343,21 @@ struct ServiceStatusReport: Codable, Equatable, Sendable {
     let admission: AdmissionSummary
     let policy: PolicySummary
     let exitCode: Int?
+    let modulesRevision: String?
+
+    var serviceResident: Bool { launchctl.loaded && daemon.loaded && admission.envOptIn }
+
+    var windowStreamReady: Bool {
+        guard serviceResident, daemon.windowStreamReady == true, let stream = daemon.observer,
+              stream.alive == true, stream.connected == true, stream.axTrusted == true,
+              stream.backend == "accessibility", stream.launchMethod == "main_app_session",
+              (stream.pid ?? 0) > 0, !(stream.startTime ?? "").isEmpty,
+              (stream.ownerAppPid ?? 0) > 0, !(stream.ownerAppStart ?? "").isEmpty,
+              (stream.sourceGeneration ?? 0) > 0, (stream.censusCount ?? 0) > 0,
+              stream.censusGeneration == stream.sourceGeneration,
+              let age = stream.censusAgeMs, age.isFinite, age >= 0, age <= 5000 else { return false }
+        return true
+    }
 }
 
 // MARK: - ewctl policy --json
@@ -421,7 +465,7 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
     let enabled: Bool
     let installedPath: String?
     let config: [String: JSONValue]
-    let runtimeState: String?
+    var runtimeState: String?
     let source: String
     var approvedTargets: [String] = []
     var runtimeDetails: [String: JSONValue] = [:]

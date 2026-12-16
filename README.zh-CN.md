@@ -48,6 +48,16 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 ./Scripts/macfoundry disable
 ```
 
+构建 Manager 时，通过 `CODESIGN_IDENTITY` 选择本机已有的有效代码签名身份，再执行 `make manager-app`。身份缺失或歧义会明确失败，不会回退到 ad-hoc。`make deploy-runtime` 仅更新外置 Python Runtime，不编译 Swift、不签主 App，也不修改其内嵌资源。
+
+`make manager-app-unsigned` 无需证书，产物位于 `build/manager-app/unsigned/MacFoundry.app`。推送版本标签或手动运行 **Unsigned release validation** 时，GitHub 托管 macOS 只上传标有 `unsigned-validation` 的工作流校验件，不发布 Release、不生成 Homebrew 配方。
+
+正式发布须从受保护的 `main` 手动运行 **Publish signed release**，输入指向本次提交的已有版本标签。将带 `self-hosted, macOS, ARM64, macfoundry-signing` 标签的专用 runner 组限定给 `main` 上的该工作流，并保护 `macfoundry-signing` 环境。签名机须预先具备有效证书和私钥、Xcode、Python、Ruby、`gh`；在该环境的 Actions 变量中配置 `CODESIGN_IDENTITY` 选择身份，名称本身不是签名凭据。未配置 runner 就不能执行签名，身份缺失会在编译前失败。通过校验的归档、校验和与配方作为新 Release 的附件发布。
+
+`make -f Apps/MacFoundryApp/Makefile verify-sign` 仅只读验证已有包及真实指定要求，不构建、不选择签名身份、不签署，缺包明确失败。产物内容和实际证书未变时，重复 `make manager-app` 不会重新签署；用同一证书的名字或指纹选择，也不会误判成身份变化。
+
+从 ad-hoc 迁移到证书签名，可能需要一次标准辅助功能确认。后续在同 bundle ID、同证书下构建时保持同一指定要求；证书轮换或过期仍可能需要重新复核。
+
 ## 系统前提
 
 - Apple Silicon Mac（macOS 14+），已安装 Xcode Command Line Tools（`xcode-select --install`）。

@@ -2,7 +2,7 @@
 
 Cross-platform tests validate source hygiene, Info.plist schema, Makefile contract,
 and isolated Scripts/macfoundry / Scripts/ewctl CLI JSON compatibility. On macOS,
-builds MacFoundry.app, verifies strict ad-hoc codesign, verifies CLI discovery priority
+builds MacFoundry.app with an explicit certificate, verifies its signature and CLI discovery priority
 (Scripts/macfoundry & MF_* before Scripts/ewctl & EW_*), and exercises the compiled
 Swift Codable parser self-test against Milestone 6 and legacy payloads.
 """
@@ -12,6 +12,7 @@ from pathlib import Path
 import plistlib
 import re
 import stat
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,7 @@ EXPECTED_APP_FILES = (
     "Sources/ModuleInstancesView.swift",
     "Sources/EwctlBridge.swift",
     "Sources/WorkbenchStore.swift",
+    "Sources/LogTailReader.swift",
     "Sources/EnvironmentView.swift",
     "Sources/ModulesView.swift",
     "Sources/ActivityLogsView.swift",
@@ -148,18 +150,46 @@ class MenubarAppContractTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS-only SwiftUI app build, codesign, and Swift parser tests")
     def test_macos_build_codesign_resolve_and_parser_boundaries(self):
+        identity=os.environ.get('CODESIGN_IDENTITY','').strip()
+        if not identity:
+            self.skipTest('Native Manager signing requires an explicitly selected valid CODESIGN_IDENTITY')
         with tempfile.TemporaryDirectory(prefix="mf-app-build-") as tmp:
             build_dir = Path(tmp) / "manager-app"
             make_proc = subprocess.run(
-                ["make", "-f", str(APP_DIR / "Makefile"), f"BUILD_DIR={build_dir}", "verify-sign"],
+                ["make", "-f", str(APP_DIR / "Makefile"), f"BUILD_DIR={build_dir}", "app"],
                 cwd=str(REPO_ROOT),
                 capture_output=True,
                 text=True,
                 timeout=120,
             )
             self.assertEqual(make_proc.returncode, 0, f"Build/codesign failed:\n{make_proc.stdout}\n{make_proc.stderr}")
+            verify_proc=subprocess.run(["make","-f",str(APP_DIR/"Makefile"),f"BUILD_DIR={build_dir}","verify-sign"],cwd=str(REPO_ROOT),capture_output=True,text=True,timeout=15)
+            self.assertEqual(verify_proc.returncode,0,verify_proc.stdout+verify_proc.stderr)
             exe = build_dir / "MacFoundry.app" / "Contents" / "MacOS" / "MacFoundry"
             self.assertTrue(exe.is_file(), "Built MacFoundry executable missing")
+            # Two real, content-distinct copies of this Main; neither proof copy is launched.
+            signatures=[]
+            for label in ('proof-a','proof-b'):
+                app=Path(tmp)/label/'MacFoundry.app'
+                shutil.copytree(build_dir/'MacFoundry.app',app)
+                (app/'Contents/Resources/DRProof.txt').write_text(label)
+                signed=subprocess.run([sys.executable,str(REPO_ROOT/'Scripts/sign_manager.py'),'--identity',identity,'--app',str(app)],capture_output=True,text=True,timeout=30)
+                self.assertEqual(signed.returncode,0,signed.stdout+signed.stderr)
+                dr=re.search(r'^designated => (.+)$',signed.stdout,re.M)
+                cdhash=re.search(r'^CDHash=(.+)$',signed.stdout,re.M)
+                self.assertIsNotNone(dr);self.assertIsNotNone(cdhash)
+                self.assertNotIn('cdhash',dr.group(1).lower())
+                signatures.append((dr.group(1),cdhash.group(1)))
+            self.assertEqual(signatures[0][0],signatures[1][0])
+            self.assertNotEqual(signatures[0][1],signatures[1][1])
+            # Runtime-only deployment must leave these signed App bytes and DR untouched.
+            app=build_dir/'MacFoundry.app'
+            before={str(p.relative_to(app)):p.read_bytes() for p in app.rglob('*') if p.is_file()}
+            before_dr=subprocess.run(['/usr/bin/codesign','-d','-r-',str(app)],capture_output=True,text=True,check=True).stderr
+            deployed=subprocess.run([sys.executable,str(REPO_ROOT/'Scripts/deploy_runtime.py'),'--install-root',str(Path(tmp)/'external-runtime')],capture_output=True,text=True,timeout=10)
+            self.assertEqual(deployed.returncode,0,deployed.stdout+deployed.stderr)
+            self.assertEqual({str(p.relative_to(app)):p.read_bytes() for p in app.rglob('*') if p.is_file()},before)
+            self.assertEqual(subprocess.run(['/usr/bin/codesign','-d','-r-',str(app)],capture_output=True,text=True,check=True).stderr,before_dr)
 
             # 0. Verify CLI resolution priority: Scripts/macfoundry preferred over Scripts/ewctl.
             fake_repo = Path(tmp) / "fake-repo"
@@ -316,7 +346,7 @@ class MenubarAppContractTests(unittest.TestCase):
             self.assertEqual(p1.returncode, 0, p1.stderr)
             r1 = json.loads(p1.stdout)
             self.assertTrue(r1["ok"])
-            self.assertEqual(r1["badgeState"], "Active")
+            self.assertEqual(r1["badgeState"], "Resident")
             self.assertEqual(r1["safeModeBadgeState"], "Safe Mode")
             self.assertEqual(r1["moduleCount"], 2)
             self.assertEqual(r1["policyHideDebounceMs"], 300)

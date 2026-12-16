@@ -45,7 +45,13 @@ jobs:
           python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
           python3 -m unittest discover -s Tests -p test_sdk_v1_hooks.py -v
           python3 -m unittest discover -s Tests -p test_menubar_app.py -v
+          python3 -m unittest discover -s Tests -p test_manager_signing.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
+
+      - name: Check the hosted and trusted release boundaries
+        run: |
+          python3 -m pip install PyYAML==6.0.2
+          python3 -m unittest -v Tests.test_release_workflows
 
       - name: Verify macfoundry CLI and ewctl compatibility symlink
         run: |
@@ -63,9 +69,10 @@ jobs:
       - name: Verify open-source hygiene
         run: python3 -m unittest discover -s Tests -p test_oss_hygiene.py -v
 
-      - name: Build offline native modules and MacFoundry.app
+      - name: Build offline native modules and unsigned MacFoundry.app
         run: |
-          make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer verify-manager-app
+          make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer
+          make manager-app-unsigned
           make -C Modules/DockZeroSlot verify
           make -C Modules/WindowEnhancer verify
 

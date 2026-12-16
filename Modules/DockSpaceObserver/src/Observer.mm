@@ -1,4 +1,5 @@
-// Ordinary-user observation only. No Apple Events, AX actions, screenshots, preference writes or injection.
+// Ordinary-user metadata observation; only an explicit permission request may prompt.
+// No Apple Events, AX actions, screenshots, preference writes or injection.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <dlfcn.h>
@@ -14,6 +15,7 @@
 #include <unordered_set>
 #include <vector>
 #include "SlotPolicy.hpp"
+#include "AccessibilityCLI.hpp"
 
 // NSWorkspace's notification has no Space ID. Use the live, read-only WindowServer metadata;
 // refuse to infer an ID from the preferences file, menu contents, window titles or delayed events.
@@ -47,9 +49,9 @@ static bool windowServerFallbackReady() {
     return connection != nullptr && copySpaces != nullptr;
 }
 
-static bool snapshotWindowServerWindows(uint64_t activeSpace, std::unordered_map<pid_t, std::vector<slots::Window>>& out) {
+static bool snapshotWindowServerWindows(uint64_t activeSpace, CGRect displayBounds, std::unordered_map<pid_t, std::vector<slots::Window>>& out) {
     out.clear();
-    if (activeSpace == 0) return false;
+    if (activeSpace == 0 || CGRectIsEmpty(displayBounds)) return false;
     using Connection = int32_t (*)(void);
     using CopySpaces = CFArrayRef (*)(int32_t, int32_t, CFArrayRef);
     static auto connection = reinterpret_cast<Connection>(dlsym(RTLD_DEFAULT, "CGSMainConnectionID"));
@@ -79,14 +81,23 @@ static bool snapshotWindowServerWindows(uint64_t activeSpace, std::unordered_map
             if ([sp isKindOfClass:NSNumber.class] && [sp unsignedLongLongValue] == activeSpace) { inSpace = true; break; }
         }
         if (!inSpace) continue;
-        BOOL onscreen = [w[(id)kCGWindowIsOnscreen] boolValue];
-        out[pid].push_back({wid, onscreen ? slots::Kind::normal : slots::Kind::minimized});
+        CGRect windowBounds = CGRectMake([b[@"X"] doubleValue], [b[@"Y"] doubleValue],
+                                         [b[@"Width"] doubleValue], [b[@"Height"] doubleValue]);
+        BOOL onscreen = [w[(id)kCGWindowIsOnscreen] boolValue] && CGRectIntersectsRect(displayBounds, windowBounds);
+        out[pid].push_back({wid, onscreen ? slots::Kind::normal : slots::Kind::unknown});
     }
     return true;
 }
 
 @class Monitor;
 static void changedAX(AXObserverRef, AXUIElementRef, CFStringRef, void *);
+
+static uint64_t axWindowNumber(AXUIElementRef window) {
+    using ReadWindow = AXError (*)(AXUIElementRef, CGWindowID *);
+    static auto read = reinterpret_cast<ReadWindow>(dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow"));
+    CGWindowID number = 0;
+    return read && read(window, &number) == kAXErrorSuccess ? number : 0;
+}
 
 struct Reader {
     NSRunningApplication *running;
@@ -124,7 +135,7 @@ struct Reader {
         for (CFStringRef name : names) AXObserverAddNotification(observer, application, name, context);
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopCommonModes);
     }
-    void read(slots::Instance& dst, void *context) {
+    void read(slots::Instance& dst, void *context, const std::vector<slots::Window> *currentWindows, bool windowServerReady) {
         dst.windows.clear(); dst.readable = false;
         if (running.isHidden) return; // No reliable desktop-local absence evidence from a hidden application.
         CFTypeRef raw = nullptr;
@@ -142,15 +153,27 @@ struct Reader {
             CFDictionarySetValue(next, element, key);
             AXUIElementSetMessagingTimeout(element, 0.25f);
             slots::Kind kind = slots::Kind::unknown;
+            bool auxiliary = false;
             CFArrayRef values = nullptr;
             if (AXUIElementCopyMultipleAttributeValues(element, (__bridge CFArrayRef)attrs, 0, &values) == kAXErrorSuccess && values) {
                 if (CFArrayGetCount(values) == 2) {
                     CFTypeRef role = CFArrayGetValueAtIndex(values, 0), mini = CFArrayGetValueAtIndex(values, 1);
+                    auxiliary = CFEqual(role, CFSTR("AXFloatingWindow")) || CFEqual(role, CFSTR("AXSystemFloatingWindow"));
                     if ((CFEqual(role, kAXStandardWindowSubrole) || CFEqual(role, kAXDialogSubrole) || CFEqual(role, kAXSystemDialogSubrole)) &&
                         CFGetTypeID(mini) == CFBooleanGetTypeID())
                         kind = CFBooleanGetValue(static_cast<CFBooleanRef>(mini)) ? slots::Kind::minimized : slots::Kind::normal;
                 }
                 CFRelease(values);
+            }
+            if (auxiliary) continue;
+            if (kind != slots::Kind::minimized) {
+                uint64_t wid = axWindowNumber(element);
+                if (!windowServerReady || !wid) kind = slots::Kind::unknown;
+                else {
+                    auto match = currentWindows ? std::find_if(currentWindows->begin(), currentWindows->end(),
+                        [wid](const slots::Window& item) { return item.key == wid; }) : std::vector<slots::Window>::const_iterator{};
+                    if (!currentWindows || match == currentWindows->end() || match->kind != slots::Kind::normal) continue;
+                }
             }
             dst.windows.push_back({reinterpret_cast<uintptr_t>(key),kind});
         }
@@ -166,11 +189,11 @@ struct Census {
     std::vector<pid_t> pids;
     std::unordered_map<pid_t,std::unique_ptr<Reader>> readers;
     void scan(NSArray<NSRunningApplication *> *roster, NSString *filter, bool full,
-              const std::unordered_set<pid_t>& dirty, void *context, const std::atomic<uint64_t>& epoch, uint64_t ticket, uint64_t space, bool useAX) {
+              const std::unordered_set<pid_t>& dirty, void *context, const std::atomic<uint64_t>& epoch, uint64_t ticket, uint64_t space, CGRect displayBounds, bool useAX) {
         ++captureID;
         std::unordered_map<pid_t, std::vector<slots::Window>> wsWindows;
         bool wsOk = false;
-        if (!useAX) wsOk = snapshotWindowServerWindows(space, wsWindows);
+        wsOk = snapshotWindowServerWindows(space, displayBounds, wsWindows);
         for (NSRunningApplication *app in roster) { @autoreleasepool {
             if (epoch.load(std::memory_order_relaxed) != ticket) return;
             NSString *bid = app.bundleIdentifier;
@@ -189,7 +212,10 @@ struct Census {
             ptr->seen = captureID;
             bool hidden = app.isHidden;
             if (useAX) {
-                if (full || fresh || ptr->wasHidden != hidden || dirty.count(pid)) ptr->read(frame[ptr->index],context);
+                if (full || fresh || ptr->wasHidden != hidden || dirty.count(pid)) {
+                    auto found = wsWindows.find(pid);
+                    ptr->read(frame[ptr->index], context, found == wsWindows.end() ? nullptr : &found->second, wsOk);
+                }
             } else {
                 auto& dst = frame[ptr->index];
                 dst.windows.clear();
@@ -246,7 +272,7 @@ struct Published { slots::Decision decision=slots::Decision::unknown; std::strin
     dispatch_source_set_timer(_timer,dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)), DISPATCH_TIME_FOREVER,10*NSEC_PER_MSEC);
 }
 - (void)dirty:(pid_t)pid { if (pid>0) _dirty.insert(pid); else _full=true; _pending=true; [self arm]; }
-- (void)full { _full=true; _pending=true; [self arm]; }
+- (void)full { _full=true; _refreshOutput=true; _pending=true; [self arm]; }
 - (void)enter:(uint64_t)space {
     _space=space; _epoch.store(_policy.enter(space),std::memory_order_relaxed);
     _notBefore=NSProcessInfo.processInfo.systemUptime+0.32; _refreshOutput=true; [self full];
@@ -289,8 +315,10 @@ struct Published { slots::Decision decision=slots::Decision::unknown; std::strin
     const uint64_t ticket=_policy.generation();
     _passDirty.clear(); _passDirty.swap(_dirty);
     NSArray<NSRunningApplication *> *apps=NSWorkspace.sharedWorkspace.runningApplications;
+    // Main-thread display snapshot; the reader uses only immutable CG-global geometry.
+    const CGRect displayBounds=CGDisplayBounds(CGMainDisplayID());
     dispatch_async(_reader, ^{ @autoreleasepool {
-        self->_census.scan(apps,self->_filter,full,self->_passDirty,(__bridge void *)self,self->_epoch,ticket,space,self->_useAX);
+        self->_census.scan(apps,self->_filter,full,self->_passDirty,(__bridge void *)self,self->_epoch,ticket,space,displayBounds,self->_useAX);
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_busy=false;
             uint64_t live=currentSpace();
@@ -326,16 +354,36 @@ static void changedAX(AXObserverRef, AXUIElementRef element, CFStringRef, void *
     [(__bridge Monitor *)ctx dirty:pid];
 }
 int main(int argc, char **argv) { @autoreleasepool {
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [NSApp finishLaunching];
     NSString *filter=nil;
-    if(argc==3 && !strcmp(argv[1],"--bundle") && *argv[2]) {
+    auto control = observer_cli::control(argc, argv, getuid() && geteuid(), [](bool request) {
+        bool trusted;
+        if (request) {
+            NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES};
+            trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+        } else {
+            trusted = AXIsProcessTrusted();
+        }
+        NSDictionary *status = @{ @"axTrusted":@(trusted), @"bundle":NSBundle.mainBundle.bundleIdentifier ?: @"",
+                                   @"executable":NSBundle.mainBundle.executablePath ?: @"" };
+        NSData *data = [NSJSONSerialization dataWithJSONObject:status options:0 error:NULL];
+        fwrite(data.bytes,1,data.length,stdout); fputc('\n',stdout);
+        return trusted;
+    });
+    if (control) return *control;
+    if (argc == 3) {
         filter=[NSString stringWithUTF8String:argv[2]];
         if(!filter) { fprintf(stderr,"Invalid UTF-8 bundle identifier.\n");return 2; }
     }
-    else if(argc!=1){fprintf(stderr,"Usage: space-observer [--bundle BUNDLE_ID]\n");return argc==2 && !strcmp(argv[1],"--help") ? 0 : 2;}
     if(!getuid() || !geteuid()){fprintf(stderr,"Run as a normal user in your graphical session, not as root.\n");return 2;}
     bool useAX = AXIsProcessTrusted();
     if(!useAX && !windowServerFallbackReady()){fputs("Accessibility permission or WindowServer space API required.",stderr);fputc(10,stderr);return 3;}
-    [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    NSDictionary *backend = @{ @"type":@"observer_status", @"backend":useAX ? @"accessibility" : @"windowserver",
+                               @"axTrusted":@(useAX), @"pid":@(getpid()) };
+    NSData *backendJSON = [NSJSONSerialization dataWithJSONObject:backend options:0 error:NULL];
+    fwrite(backendJSON.bytes,1,backendJSON.length,stdout); fputc('\n',stdout); fflush(stdout);
     __attribute__((objc_precise_lifetime)) Monitor *monitor=[[Monitor alloc] initWithFilter:filter useAX:useAX];[monitor start];
     [NSApp run];return 0;
 } }
