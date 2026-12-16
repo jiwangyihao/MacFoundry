@@ -1,15 +1,32 @@
+<div align="center">
+
 <p>
-  <a href="https://github.com/jiwangyihao/MacFoundry/releases"><img src="https://img.shields.io/badge/macOS-14%2B%20arm64-0A84FF" alt="macOS 14+ arm64" /></a>
-  <a href="https://github.com/jiwangyihao/MacFoundry/releases"><img src="https://img.shields.io/badge/release-v0.2.1-10B981" alt="Release v0.2.1" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-8B5CF6" alt="MPL-2.0" /></a>
-  &nbsp;·&nbsp; <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a> &nbsp;·&nbsp; <a href="LICENSE">MPL-2.0</a>
 </p>
 
-# MacFoundry
+<h1>
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.2.1" width="420" />
+</h1>
 
-Modular runtime extension framework for Apple Silicon macOS — write C, Objective-C, or Swift plugins for macOS apps and system processes without disabling Authenticated Root.
+<p>
+  <strong>A macOS extension framework with a native manager and a plugin SDK.</strong>
+</p>
 
-<img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry.app" width="780" />
+<p>
+  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry’s Modules view lists DockZeroSlot and WindowEnhancer in front of the Environment diagnostics window." width="820" />
+</p>
+
+<p>
+  <sub>Modules and Environment in <strong>Isolated State Mode</strong>.</sub>
+</p>
+
+</div>
+
+- **Core features:** MacFoundry.app brings the module list, environment diagnostics, and activity logs together in one window.
+- **Getting started:** Each card in the Modules view shows the module’s version, target apps, and approval status.
+- **Plugin SDK:** MacFoundry supports plugins written in C, Objective-C, or Swift.
+
+> **System requirements:** v0.2.1 requires an Apple Silicon Mac with macOS 14 or later. Authenticated Root stays enabled, but the framework requires a less restrictive System Integrity Protection (SIP) configuration than the macOS default.
 
 ## Install
 

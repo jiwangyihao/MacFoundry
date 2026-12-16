@@ -1,15 +1,32 @@
+<div align="center">
+
 <p>
-  <a href="https://github.com/jiwangyihao/MacFoundry/releases"><img src="https://img.shields.io/badge/macOS-14%2B%20arm64-0A84FF" alt="macOS 14+ arm64" /></a>
-  <a href="https://github.com/jiwangyihao/MacFoundry/releases"><img src="https://img.shields.io/badge/release-v0.2.1-10B981" alt="Release v0.2.1" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-8B5CF6" alt="MPL-2.0" /></a>
-  &nbsp;·&nbsp; <a href="README.md">English</a> | <strong>简体中文</strong>
+  <a href="README.md">English</a> &nbsp;·&nbsp; <strong>简体中文</strong> &nbsp;·&nbsp; <a href="LICENSE">MPL-2.0</a>
 </p>
 
-# MacFoundry
+<h1>
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.2.1" width="420" />
+</h1>
 
-Apple Silicon macOS 的模块化运行时扩展框架——无需关闭 Authenticated Root，像 Zygisk / Xposed 一样用 C、Objective-C 或 Swift 为 macOS 应用和系统进程编写插件。
+<p>
+  <strong>面向 macOS 的扩展框架，提供原生管理器和插件 SDK。</strong>
+</p>
 
-<img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry.app" width="780" />
+<p>
+  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry 的模块列表显示 DockZeroSlot 和 WindowEnhancer，后方是环境诊断窗口。" width="820" />
+</p>
+
+<p>
+  <sub>隔离状态模式（<strong>Isolated State Mode</strong>）下的模块列表和环境诊断。</sub>
+</p>
+
+</div>
+
+- **核心特性**：MacFoundry.app 在同一窗口中汇集了模块列表、环境诊断和活动日志。
+- **快速上手**：模块列表中的每张卡片都显示模块的版本、目标应用和批准状态。
+- **插件 SDK**：支持用 C、Objective-C 或 Swift 开发插件。
+
+> **系统要求：** v0.2.1 适用于运行 macOS 14 或更高版本的 Apple Silicon Mac。Authenticated Root 保持开启，但框架所需的系统完整性保护（SIP）配置比 macOS 默认配置更宽松。
 
 ## 安装与使用
 
