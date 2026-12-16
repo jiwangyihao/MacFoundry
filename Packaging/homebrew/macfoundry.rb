@@ -7,7 +7,7 @@ class Macfoundry < Formula
   homepage "https://github.com/jiwangyihao/MacFoundry"
   url "https://github.com/jiwangyihao/MacFoundry/releases/download/v0.3.0/MacFoundry-v0.3.0-macos-arm64.tar.gz"
   version "0.3.0"
-  sha256 "e185f88f78f9cf20a6572466efc1af9cafac88ac600be9aa6a54d897ae964b66"
+  sha256 "b42967e91e2cc5db0338173d87e9fb5f63845ae3cc61733027bf72c47d93b3e5"
   license "MPL-2.0"
 
   depends_on :macos
