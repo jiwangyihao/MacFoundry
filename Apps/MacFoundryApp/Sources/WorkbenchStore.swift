@@ -249,6 +249,8 @@ final class WorkbenchStore: ObservableObject {
         await refreshAfterAction([.status, .modules])
     }
 
+    var moduleCommandsDisabled: Bool { isPerformingAction || !supportsModuleSubcommands }
+
     func importModule(directory: URL) async {
         guard supportsModuleSubcommands else { return }
         isPerformingAction = true
@@ -261,16 +263,10 @@ final class WorkbenchStore: ObservableObject {
     }
 
     func approveModule(_ mod: ModuleDescriptor, target: String) async -> Bool {
-        guard supportsModuleSubcommands || mod.isDockModule else { return false }
+        guard supportsModuleSubcommands, let digest = mod.fullSHA256 else { return false }
         isPerformingAction = true
         defer { isPerformingAction = false }
-        let res: CLIExecutionResult
-        if supportsModuleSubcommands {
-            guard let digest = mod.fullSHA256 else { return false }
-            res = await bridge.approveModule(id: mod.id, target: target, sha256: digest)
-        } else {
-            res = await bridge.enableService(note: "approve known legacy Dock module via MacFoundry.app")
-        }
+        let res = await bridge.approveModule(id: mod.id, target: target, sha256: digest)
         handleCLIActionResult(res, successTitle: "Target Approved", failTitle: "Approve Failed",
                               detail: "Approved reviewed SHA-256 of \(mod.id) for \(target) only.")
         await refreshAfterAction([.status, .modules])
@@ -278,15 +274,10 @@ final class WorkbenchStore: ObservableObject {
     }
 
     func revokeModule(_ mod: ModuleDescriptor, target: String) async -> Bool {
-        guard supportsModuleSubcommands || mod.isDockModule else { return false }
+        guard supportsModuleSubcommands else { return false }
         isPerformingAction = true
         defer { isPerformingAction = false }
-        let res: CLIExecutionResult
-        if supportsModuleSubcommands {
-            res = await bridge.revokeModule(id: mod.id, target: target)
-        } else {
-            res = await bridge.disableService(note: "revoke known legacy Dock module via MacFoundry.app")
-        }
+        let res = await bridge.revokeModule(id: mod.id, target: target)
         handleCLIActionResult(res, successTitle: "Target Approval Revoked", failTitle: "Revoke Failed",
                               detail: "Revoked \(target); module disabled. See live state for host acknowledgement.")
         await refreshAfterAction([.status, .modules])
@@ -331,21 +322,16 @@ final class WorkbenchStore: ObservableObject {
     }
 
     func toggleModule(_ mod: ModuleDescriptor, enabled: Bool) async {
-        guard supportsModuleSubcommands || mod.isDockModule else { return }
-        if enabled && supportsModuleSubcommands && mod.needsManualSession {
+        guard supportsModuleSubcommands else { return }
+        if enabled && mod.needsManualSession {
             pendingManualSessionModule = mod
             return
         }
         isPerformingAction = true
         defer { isPerformingAction = false }
-        if supportsModuleSubcommands {
-            let res = await bridge.toggleModule(id: mod.id, on: enabled)
-            handleCLIActionResult(res, successTitle: "Module Intent Saved", failTitle: "Toggle Failed",
-                                  detail: "\(mod.id) -> \(enabled ? "on" : "off"). Execution requires a live host acknowledgement.")
-        } else {
-            let res = enabled ? await bridge.enableService(note: "toggle \(mod.id) on") : await bridge.disableService(note: "toggle \(mod.id) off")
-            handleCLIActionResult(res, successTitle: enabled ? "Enabled" : "Disabled", failTitle: "Toggle Failed", detail: "Updated \(mod.id) via MacFoundry CLI.")
-        }
+        let res = await bridge.toggleModule(id: mod.id, on: enabled)
+        handleCLIActionResult(res, successTitle: "Module Intent Saved", failTitle: "Toggle Failed",
+                              detail: "\(mod.id) -> \(enabled ? "on" : "off"). Execution requires a live host acknowledgement.")
         await refreshAfterAction([.status, .modules])
     }
 

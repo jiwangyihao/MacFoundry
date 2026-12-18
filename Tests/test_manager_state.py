@@ -85,7 +85,7 @@ finish(0,payload)
 
 @unittest.skipUnless(shutil.which('swiftc'), 'requires a local Swift Foundation compiler')
 class RuntimeRefusalRefreshTests(unittest.TestCase):
-    """Exercise the real refresh consumer without a GUI or repository CLI."""
+    """Exercise the real refresh and action paths without a GUI or repository CLI."""
 
     @classmethod
     def setUpClass(cls):
@@ -128,9 +128,36 @@ import Foundation
                          "policy": store.policy != nil, "modules": store.modules.map(\.id)])
         }
         await store.refreshAll(); record()
-        await store.refreshStatus(); record()
-        await store.refreshEnvironment(); record()
-        let output: [String: Any] = ["reason": bridge.resolution.error ?? "", "rows": rows, "changes": changes]
+        var output: [String: Any] = ["reason": bridge.resolution.error ?? ""]
+        switch CommandLine.arguments.dropFirst(2).first {
+        case "modules":
+            let snapshot = store.modules
+            let notice = store.banner?.id
+            output["disabled"] = store.moduleCommandsDisabled
+            output["enabled"] = snapshot.filter(\.enabled).map(\.id)
+            var results: [String: [String: Bool]] = [:]
+            for module in snapshot {
+                let target = module.targets.last!.bundleId
+                let approved = await store.approveModule(module, target: target)
+                await store.toggleModule(module, enabled: true)
+                await store.toggleModule(module, enabled: false)
+                let revoked = await store.revokeModule(module, target: target)
+                results[module.id] = ["approved": approved, "revoked": revoked]
+            }
+            output["results"] = results
+            output["unchanged"] = store.modules == snapshot && store.banner?.id == notice
+            output["manual"] = store.pendingManualSessionModule?.id ?? ""
+        case "global":
+            await store.toggleService(enable: true)
+            await store.toggleService(enable: false)
+            await store.savePolicyConfig(mode: "all_running", protectDefaults: true, hideDebounceMs: 250,
+                                         addExclude: [], removeExclude: [])
+        default:
+            await store.refreshStatus(); record()
+            await store.refreshEnvironment(); record()
+        }
+        output["rows"] = rows
+        output["changes"] = changes
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: output))
     }
 }
@@ -155,9 +182,9 @@ import Foundation
         (self.runtime / 'Scripts').mkdir(parents=True)
         self.cli = self.runtime / 'Scripts/macfoundry'
 
-    def probe(self):
+    def probe(self, *args):
         env = {'PATH': os.environ['PATH'], 'HOME': str(self.root / 'home'), 'MF_NO_ACTIVATE': '1'}
-        result = subprocess.run([self.exe, self.root], cwd=self.root, env=env,
+        result = subprocess.run([self.exe, self.root, *args], cwd=self.root, env=env,
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
@@ -189,7 +216,7 @@ import Foundation
                     self.assertFalse(row['policy'])
                     self.assertEqual(row['modules'], [])
 
-    def matching_cli(self, fail_doctor=False):
+    def matching_cli(self, fail_doctor=False, *, legacy=False, modules=None):
         (self.runtime / 'VERSION').write_text('2.0.0\n')
         payloads = {
             'doctor': {'checks': [], 'ready': True, 'environmentReady': True},
@@ -199,12 +226,79 @@ import Foundation
             'policy': {'corrupt': False, 'mode': 'all_running', 'protect_defaults': True, 'hide_debounce_ms': 250,
                        'exclude_bundles': []},
             'list-modules': {'modules': [{'id': 'fixture-only', 'name': 'Inert fixture'}]},
+            'approve': {}, 'revoke': {}, 'toggle-module': {}, 'enable': {}, 'disable': {},
         }
-        self.cli.write_text(f'#!{sys.executable}\nimport json,sys\n' +
-                            f'if {fail_doctor!r} and sys.argv[1] == "doctor":\n' +
-                            ' sys.stderr.write("isolated doctor failure");sys.exit(9)\n' +
-                            f'print(json.dumps({payloads!r}[sys.argv[1]]))\n')
+        if modules is not None:
+            payloads['list-modules']['modules'] = modules
+        if legacy:
+            payloads['doctor']['checks'] = [{
+                'name': 'admission', 'ok': True, 'summary': 'Isolated Dock status',
+                'details': {'dylibDecision': {'actualSha256': 'a' * 64, 'gate2ModuleApproved': True},
+                            'probeDecision': {'actualSha256': 'b' * 64, 'gate2ModuleApproved': False}},
+            }]
+            payloads['status']['launchctl']['loaded'] = payloads['status']['daemon']['loaded'] = True
+            payloads['status']['admission'].update(env_opt_in=True, approvalCount=1)
+        self.cli.write_text(f'''#!{sys.executable}
+import json, sys
+args = sys.argv[1:sys.argv.index('--json')]
+with open({str(self.root / 'calls')!r}, 'a') as calls:
+    print(json.dumps(args), file=calls)
+if {fail_doctor!r} and args[0] == 'doctor':
+    sys.stderr.write('isolated doctor failure'); sys.exit(9)
+if {legacy!r} and args[0] in ('list-modules', 'approve', 'revoke', 'toggle-module'):
+    sys.stderr.write('invalid choice: ' + args[0]); sys.exit(2)
+print(json.dumps({payloads!r}[args[0]]))
+''')
         self.cli.chmod(0o700)
+
+    def mutations(self):
+        calls = map(json.loads, (self.root / 'calls').read_text().splitlines())
+        return [args for args in calls if args[0] not in ('doctor', 'status', 'list-modules')
+                and args != ['policy', 'show']]
+
+    def test_legacy_dock_approvals_and_both_toggle_directions_are_read_only(self):
+        self.matching_cli(legacy=True)
+        output = self.probe('modules')
+        self.assertEqual(self.mutations(), [])
+        self.assertTrue(output['disabled'])
+        self.assertEqual(output['enabled'], ['dock-zero-slot-dylib'])
+        self.assertEqual(output['results'], {
+            'dock-zero-slot-dylib': {'approved': False, 'revoked': False},
+            'dock-zero-slot-probe': {'approved': False, 'revoked': False},
+        })
+        self.assertTrue(output['unchanged'])
+        self.assertEqual(output['changes'], 1)
+        self.assertEqual(output['manual'], '')
+
+    def test_legacy_explicit_service_and_policy_commands_remain_available(self):
+        self.matching_cli(legacy=True)
+        self.probe('global')
+        self.assertEqual(self.mutations(), [
+            ['enable', '--note', 'MacFoundry.app'], ['disable', '--note', 'MacFoundry.app'],
+            ['policy', 'set', '--mode', 'all_running', '--protect-defaults', 'true', '--hide-debounce-ms', '250'],
+        ])
+
+    def test_supported_dock_actions_use_only_module_commands(self):
+        module, target, digest = 'com.macfoundry.dock-zero-slot', 'com.apple.dock', 'a' * 64
+        self.matching_cli(modules=[{'id': module, 'targets': [target], 'dylibSha256': digest, 'approved': True}])
+        output = self.probe('modules')
+        self.assertFalse(output['disabled'])
+        self.assertEqual(output['results'], {module: {'approved': True, 'revoked': True}})
+        self.assertEqual(self.mutations(), [
+            ['approve', module, '--target', target, '--sha256', digest],
+            ['toggle-module', module, '--on'], ['toggle-module', module, '--off'],
+            ['revoke', module, '--target', target],
+        ])
+
+    def test_supported_manual_target_still_requires_review_and_a_full_digest(self):
+        module, target = 'org.example.notes', 'org.example.Editor'
+        self.matching_cli(modules=[{'id': module, 'targets': ['org.example.Viewer', target],
+                                    'approved': True, 'approvedTargets': [target],
+                                    'manualSessionTargets': [target], 'dylibSha256': 'short'}])
+        output = self.probe('modules')
+        self.assertEqual(output['results'], {module: {'approved': False, 'revoked': True}})
+        self.assertEqual(output['manual'], module)
+        self.assertEqual(self.mutations(), [['toggle-module', module, '--off'], ['revoke', module, '--target', target]])
 
     def test_matching_refresh_keeps_existing_success_behavior(self):
         self.matching_cli()
