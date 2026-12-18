@@ -60,10 +60,18 @@ struct CatalogEntry: Decodable, Identifiable, Sendable {
                 }
                 let hosts: [Host]
             }
+            struct HistoricalFixture: Decodable, Sendable {
+                let manifestSHA256: String
+                let binarySHA256: String
+            }
             let directSDK: DirectSDK?
-            let host: String
+            let host: String?
+            let sourceVerified: Bool?
+            let sourceTest: String?
+            let binaryVerification: String?
             let manifestSHA256: String
-            let binarySHA256: String
+            let binarySHA256: String?
+            let historicalFixture: HistoricalFixture?
         }
         let id: String
         let directory: String
@@ -150,6 +158,13 @@ struct NativeCatalogPackage: Identifiable, Sendable {
         let targets: [Target]
     }
 
+    enum SourceStatus: String, Sendable {
+        case unrecorded = "No recorded source-manifest evidence"
+        case unavailable = "Local source manifest unavailable"
+        case mismatched = "Source manifest differs from catalog"
+        case matched = "Source manifest matches catalog · Not runtime verification"
+    }
+
     enum Status: String, Sendable {
         case sourceOnly = "Source only · Not packaged"
         case invalid = "Incomplete or mismatched package"
@@ -160,8 +175,16 @@ struct NativeCatalogPackage: Identifiable, Sendable {
     let entry: CatalogEntry
     let manifest: Manifest
     let status: Status
+    let sourceManifestSHA256: String?
+    let historicalFixtureMatches: Bool
     private let directory: URL
     var id: String { manifest.id }
+
+    var sourceStatus: SourceStatus {
+        guard let proof = entry.native?.verification, proof.sourceVerified == true else { return .unrecorded }
+        guard let sourceManifestSHA256 else { return .unavailable }
+        return sourceManifestSHA256 == proof.manifestSHA256 ? .matched : .mismatched
+    }
 
     var directSDKHosts: [CatalogEntry.Association.Verification.DirectSDK.Host] {
         guard status == .verified, let evidence = entry.native?.verification?.directSDK else { return [] }
@@ -190,23 +213,36 @@ struct NativeCatalogPackage: Identifiable, Sendable {
                   !manifest.targets.isEmpty, !manifest.version.isEmpty else { return nil }
             return manifest
         }
+        let source = root.appendingPathComponent("Modules/\(native.directory)/module.json")
+        let declaration = localData(source)
+        let sourceManifestSHA256 = declaration.map(digest)
         let directory = root.appendingPathComponent("build/\(native.group)/\(native.directory)", isDirectory: true)
         // A frozen package may predate the working tree's targets or version.
         guard let built = localData(directory.appendingPathComponent("module.json")),
               let manifest = decodeManifest(built) else {
-            let source = root.appendingPathComponent("Modules/\(native.directory)/module.json")
-            guard let declaration = localData(source), let manifest = decodeManifest(declaration) else { return nil }
+            guard let declaration, let manifest = decodeManifest(declaration) else { return nil }
             let status: Status = FileManager.default.fileExists(atPath: directory.path) ? .invalid : .sourceOnly
-            return Self(entry: entry, manifest: manifest, status: status, directory: directory)
+            return Self(entry: entry, manifest: manifest, status: status,
+                        sourceManifestSHA256: sourceManifestSHA256, historicalFixtureMatches: false,
+                        directory: directory)
         }
-        func package(_ status: Status) -> Self {
-            Self(entry: entry, manifest: manifest, status: status, directory: directory)
+        func package(_ status: Status, historicalFixtureMatches: Bool = false) -> Self {
+            Self(entry: entry, manifest: manifest, status: status,
+                 sourceManifestSHA256: sourceManifestSHA256, historicalFixtureMatches: historicalFixtureMatches,
+                 directory: directory)
         }
         guard let binary = localData(directory.appendingPathComponent(manifest.entryDylib)), !binary.isEmpty
         else { return package(.invalid) }
-        guard let proof = native.verification, digest(built) == proof.manifestSHA256,
-              digest(binary) == proof.binarySHA256 else { return package(.untested) }
-        return package(.verified)
+        guard let proof = native.verification else { return package(.untested) }
+        let manifestSHA256 = digest(built)
+        let currentManifest = manifestSHA256 == proof.manifestSHA256
+        let historicalManifest = manifestSHA256 == proof.historicalFixture?.manifestSHA256
+        guard (currentManifest && proof.binarySHA256 != nil) || historicalManifest
+        else { return package(.untested) }
+        let binarySHA256 = digest(binary)
+        if currentManifest, let pin = proof.binarySHA256, binarySHA256 == pin { return package(.verified) }
+        return package(.untested, historicalFixtureMatches:
+                       historicalManifest && binarySHA256 == proof.historicalFixture?.binarySHA256)
     }
 
     @MainActor

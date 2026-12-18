@@ -73,7 +73,7 @@ class ReleaseAuthorityTests(unittest.TestCase):
         stages = steps(TRUSTED)
         for key, permitted_stage in [('CODESIGN_IDENTITY', 'build'), ('GH_TOKEN', 'publish')]:
             self.assertEqual([s.get('id') for s in signer['steps'] if key in s.get('env', {})], [permitted_stage])
-        order = [list(stages).index(stage) for stage in ('tag', 'build', 'verify', 'package', 'checksums', 'publish')]
+        order = [list(stages).index(stage) for stage in ('tag', 'catalog', 'build', 'verify', 'package', 'checksums', 'publish')]
         self.assertEqual(order, sorted(order))
 
 
@@ -83,12 +83,25 @@ class ReleaseCommandTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         for path in ('Makefile', 'Native/build.mk', 'Sources/Preflight/build.mk',
-                     'Scripts/sign_manager.py', 'Scripts/package_release.py'):
+                     'Scripts/sign_manager.py', 'Scripts/package_release.py', 'Scripts/check_release_catalog.py'):
             dest = self.root / path
             dest.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / path, dest)
         for path in ('Apps/MacFoundryApp', 'Apps/FinderSync'):
             shutil.copytree(ROOT / path, self.root / path, ignore=shutil.ignore_patterns('build', '.build'))
+        # Isolated source-only metadata fixture; no native images or verification receipts.
+        self.catalog = self.root / 'Apps/MacFoundryApp/Resources/EcosystemCatalog.json'
+        document = json.loads(self.catalog.read_bytes())
+        for entry in document['entries']:
+            if not entry.get('native'):
+                continue
+            native = entry['native']
+            declaration = Path('Modules') / native['directory'] / 'module.json'
+            destination = self.root / declaration
+            destination.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / declaration, destination)
+            native['verification'] = {'manifestSHA256': hashlib.sha256(destination.read_bytes()).hexdigest()}
+        self.catalog.write_text(json.dumps(document, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         plist = self.root / 'Apps/MacFoundryApp/Resources/Info.plist'
         self.version = 'v' + plistlib.loads(plist.read_bytes())['CFBundleShortVersionString']
         self.manager = self.root / 'build/manager-app/MacFoundry.app'
@@ -200,6 +213,54 @@ xcrun() {
         formula = (archive.parent/'macfoundry.rb').read_text()
         self.assertIn(f'example/MacFoundry/releases/download/{self.version}/{archive.name}', formula)
         self.assertIn(hashlib.sha256(archive.read_bytes()).hexdigest(), formula)
+
+    def test_trusted_catalog_preflight_rejects_new_unlisted_source_without_building(self):
+        self.invoke(TRUSTED, 'catalog')
+        source = next((self.root / 'Modules').glob('*/module.json'))
+        manifest = json.loads(source.read_bytes())
+        manifest.update(id='com.macfoundry.not-in-catalog', entryDylib='libNotInCatalog.dylib')
+        extra = self.root / 'Modules/NotInCatalog/module.json'
+        extra.parent.mkdir()
+        extra.write_text(json.dumps(manifest))
+        self.invoke(TRUSTED, 'catalog', success=False)
+        self.assertFalse((self.root / 'build').exists())
+
+    def test_trusted_package_rejects_stale_app_catalog_without_repair(self):
+        # Packaging fixture, not a signed App or a claim of native verification.
+        self.invoke(HOSTED, 'build')
+        shutil.copytree(self.unsigned, self.manager)
+        resource = self.manager / 'Contents/Resources/EcosystemCatalog.json'
+        source_bytes = self.catalog.read_bytes()
+        resource.write_bytes(source_bytes + b'\n')
+        future = self.catalog.stat().st_mtime_ns + 10_000_000_000
+        os.utime(resource, ns=(future, future))
+        before = (resource.read_bytes(), resource.stat().st_mtime_ns)
+        self.invoke(TRUSTED, 'package', success=False)
+        self.assertEqual((resource.read_bytes(), resource.stat().st_mtime_ns), before)
+        self.assertEqual(self.catalog.read_bytes(), source_bytes)
+        self.assertFalse((self.root / 'dist').exists())
+
+    def test_catalog_resources_refresh_even_when_stale_output_mtime_is_newer(self):
+        source = self.catalog.read_bytes()
+        for bundle in (self.manager, self.unsigned):
+            with self.subTest(bundle=bundle):
+                resource = bundle / 'Contents/Resources/EcosystemCatalog.json'
+                resource.parent.mkdir(parents=True)
+                resource.write_bytes(source + b'\n')
+                future = self.catalog.stat().st_mtime_ns + 10_000_000_000
+                os.utime(resource, ns=(future, future))
+                command = ['make', '-f', 'Apps/MacFoundryApp/Makefile',
+                           'SWIFTC=false', 'ICONUTIL=false', str(resource)]
+                result = subprocess.run(command, cwd=self.root, env=self.env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(resource.read_bytes(), source)
+                before = resource.stat().st_mtime_ns
+                result = subprocess.run(command, cwd=self.root, env=self.env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(resource.stat().st_mtime_ns, before, 'Identical bytes must not disturb a valid seal')
+                self.assertFalse((bundle / 'Contents/MacOS').exists())
 
     def test_untrusted_version_and_mismatched_tag_cannot_reach_build(self):
         # No repository or remote access: supply only the result of peeling a local test tag.

@@ -106,9 +106,11 @@ struct EcosystemCatalogView: View {
                 if let description = package.manifest.description, !description.isEmpty {
                     Text(description)
                 }
-                Label(hosts.isEmpty ? package.status.rawValue : "Local build · Direct SDK checks passed",
+                Label(package.historicalFixtureMatches ? "Historical fixture hashes match · Not current verification" :
+                      package.status.rawValue,
                       systemImage: package.status == .verified ? "checkmark.seal" : "info.circle")
                     .fontWeight(.medium)
+                Text(package.sourceStatus.rawValue).font(.caption).foregroundStyle(.secondary)
                 if !hosts.isEmpty {
                     ForEach(hosts, id: \.bundleId) { host in
                         Text("\(host.bundleId) · \(host.steps) steps" +
@@ -117,9 +119,11 @@ struct EcosystemCatalogView: View {
                     Text("Bounded SDK checks only, not one-click Manager verification.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if let proof = package.entry.native?.verification, package.status == .verified {
-                    Text("Fixture: \(proof.host)").textSelection(.enabled)
+                if package.status == .verified {
+                    Text("Catalog manifest and binary SHA-256 both match · Fixture scope only")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
+                sourceEvidence(package)
                 Text("Declared, not verified for every target: " + package.manifest.targets.map(\.bundleId).joined(separator: ", "))
                     .foregroundStyle(.secondary).textSelection(.enabled)
                 if let installed {
@@ -131,6 +135,31 @@ struct EcosystemCatalogView: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
         }.font(.callout)
+    }
+
+    private func sourceEvidence(_ package: NativeCatalogPackage) -> some View {
+        DisclosureGroup("Source manifest & catalog evidence") {
+            VStack(alignment: .leading, spacing: 5) {
+                if let digest = package.sourceManifestSHA256 {
+                    Text("Local source SHA-256: \(digest)")
+                }
+                if let proof = package.entry.native?.verification {
+                    Text("Catalog manifest SHA-256: \(proof.manifestSHA256)")
+                    if let test = proof.sourceTest { Text("Recorded source test: \(test)") }
+                    if let host = proof.host { Text("Recorded test host: \(host)") }
+                    if let path = proof.binaryVerification {
+                        Text("Binary evidence reference only: \(path)")
+                    }
+                    if let digest = proof.binarySHA256 { Text("Catalog binary SHA-256: \(digest)") }
+                    if let historical = proof.historicalFixture {
+                        Text("Historical fixture only · Not current-package verification")
+                        Text("Historical manifest SHA-256: \(historical.manifestSHA256)")
+                        Text("Historical binary SHA-256: \(historical.binarySHA256)")
+                    }
+                }
+                Text("Source matching and test references do not verify a binary or a running host.")
+            }.font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func refresh() {

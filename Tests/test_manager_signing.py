@@ -311,9 +311,11 @@ class NativeManagerSigningTests(unittest.TestCase):
             catalog=build/'MacFoundry.app/Contents/Resources/EcosystemCatalog.json'
             with catalog.open('ab') as output:output.write(b'\n')
             invoke('verify-sign',selected='',success=False);self.assertEqual(signs(),2)
-            invoke('app');self.assertEqual(signs(),3)
-            invoke('app');self.assertEqual(signs(),3)
-            print('Isolated signing: extension + host, same/alias/verify unchanged, changed catalog re-signs host only')
+            # Reassembly restores the expected source bytes even with a newer tampered resource.
+            invoke('app');self.assertEqual(signs(),2)
+            self.assertEqual(catalog.read_bytes(),(ROOT/'Apps/MacFoundryApp/Resources/EcosystemCatalog.json').read_bytes())
+            invoke('app');self.assertEqual(signs(),2)
+            print('Isolated signing: extension + host, same/alias/verify unchanged, stale catalog restored before signing')
 
 
 if __name__=='__main__':unittest.main()
