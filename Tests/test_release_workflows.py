@@ -87,22 +87,31 @@ class ReleaseCommandTests(unittest.TestCase):
             dest = self.root / path
             dest.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / path, dest)
-        shutil.copytree(ROOT / 'Apps/MacFoundryApp', self.root / 'Apps/MacFoundryApp',
-                        ignore=shutil.ignore_patterns('build', '.build'))
+        for path in ('Apps/MacFoundryApp', 'Apps/FinderSync'):
+            shutil.copytree(ROOT / path, self.root / path, ignore=shutil.ignore_patterns('build', '.build'))
         plist = self.root / 'Apps/MacFoundryApp/Resources/Info.plist'
         self.version = 'v' + plistlib.loads(plist.read_bytes())['CFBundleShortVersionString']
         self.manager = self.root / 'build/manager-app/MacFoundry.app'
         self.unsigned = self.manager.parent / 'unsigned/MacFoundry.app'
-        # Only replace the platform compiler. Run the real make, identity gate and packager.
+        self.finder = 'Contents/PlugIns/MacFoundryFinderSync.appex/Contents'
+        # Substitute platform tools only. Run the real make, identity gate and packager.
         (self.root / 'compiler.py').write_text('''import sys
 from pathlib import Path
 out = Path(sys.argv[sys.argv.index('-o') + 1])
-out.write_text('unsigned compiler fixture' if '-no_adhoc_codesign' in sys.argv else 'default compiler fixture')
+if sys.argv[1:3] == ['-c', 'icns']:
+    iconset = Path(sys.argv[-1])
+    out.write_bytes((iconset / 'sidebar_16x16.png').read_bytes())
+    sys.exit(0)
+kind = 'extension compiler' if '-application-extension' in sys.argv else 'compiler'
+mode = 'unsigned' if '-no_adhoc_codesign' in sys.argv else 'default'
+out.write_text(f'{mode} {kind} fixture')
 out.chmod(0o755)
 ''')
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.root), 'MAKEFLAGS': '-j',
                     'SWIFTC': f'"{sys.executable}" compiler.py', 'PYTHONDONTWRITEBYTECODE': '1',
                     'RELEASE_VERSION': self.version, 'GITHUB_REPOSITORY': 'example/MacFoundry'}
+        if sys.platform != 'darwin':
+            self.env['ICONUTIL'] = self.env['SWIFTC']
 
     def invoke(self, flow, stage, *, success=True, prelude=''):
         step = steps(flow)[stage]
@@ -119,6 +128,7 @@ out.chmod(0o755)
         # Pre-existing formal outputs must not leak into the validation tarball.
         shutil.copytree(self.unsigned, self.manager)
         (self.manager/'Contents/MacOS/MacFoundry').write_text('formal path fixture')
+        (self.manager/self.finder/'MacOS/MacFoundryFinderSync').write_text('formal extension fixture')
         (self.root/'build/ew-preflight').write_bytes(b'unrelated prebuilt binary')
         result = json.loads(self.invoke(HOSTED, 'package'))
         archive = Path(result['tarball']['path'])
@@ -130,6 +140,19 @@ out.chmod(0o755)
         with tarfile.open(archive) as tar:
             prefix = archive.name[:-len('.tar.gz')]
             self.assertEqual(tar.extractfile(prefix + '/MacFoundry.app/Contents/MacOS/MacFoundry').read(), b'unsigned compiler fixture')
+            app = prefix + '/MacFoundry.app/'
+            host = plistlib.load(tar.extractfile(app + 'Contents/Info.plist'))
+            self.assertGreater(tar.getmember(app + 'Contents/Resources/' + host['CFBundleIconFile'] + '.icns').size, 0)
+            finder = app + self.finder
+            info = plistlib.load(tar.extractfile(finder + '/Info.plist'))
+            self.assertEqual(info['NSExtension']['NSExtensionPointIdentifier'], 'com.apple.FinderSync')
+            self.assertEqual(info['CFBundleIdentifier'], host['CFBundleIdentifier'] + '.FinderSync')
+            for key in ('CFBundleVersion', 'CFBundleShortVersionString'):
+                self.assertEqual(info[key], host[key])
+            binary = finder + '/MacOS/' + info['CFBundleExecutable']
+            self.assertTrue(tar.getmember(binary).mode & 0o111)
+            self.assertEqual(tar.extractfile(binary).read(), b'unsigned extension compiler fixture')
+            self.assertNotIn(finder + '/_CodeSignature/CodeResources', tar.getnames())
             self.assertNotIn(prefix + '/build/ew-preflight', tar.getnames())
         upload, = [s['with'] for s in job(HOSTED)['steps'] if s.get('uses', '').split('@')[0] == 'actions/upload-artifact']
         self.assertIn('unsigned-validation', upload['name'])
