@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.global-no-fullscreen-button",
+  "name": "MacFoundry Global No Fullscreen Button",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Prevent native full screen while keeping the green Zoom button available by default.",
+  "abiVersion": 1,
+  "entryDylib": "libGlobalNoFullscreenButton.dylib",
+  "targets": [
+    {"bundleId": "com.apple.TextEdit", "minOsVersion": "14.0"},
+    {"bundleId": "com.apple.Preview", "minOsVersion": "14.0"},
+    {"bundleId": "com.apple.Terminal", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "disableNativeFullscreen": {
+        "type": "boolean",
+        "default": true,
+        "description": "Prevent windows from entering native full screen in a separate Space."
+      },
+      "hideGreenButton": {
+        "type": "boolean",
+        "default": false,
+        "description": "Hide the entire green button, including access to Zoom and tiling from that button."
+      },
+      "includePanels": {
+        "type": "boolean",
+        "default": false,
+        "description": "Apply the same settings to titled panels. Sheets remain excluded."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "disableNativeFullscreen": true,
+    "hideGreenButton": false,
+    "includePanels": false
+  }
+}

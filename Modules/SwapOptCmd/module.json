@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.swap-opt-cmd",
+  "name": "MacFoundry SwapOptCmd",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "abiVersion": 1,
+  "entryDylib": "libSwapOptCmd.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.Terminal",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "description": "Swap Option and Command in Terminal while preserving system shortcuts and marked text input.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "swapKeyEvents": {
+        "type": "boolean",
+        "default": true
+      },
+      "swapFlagsChanged": {
+        "type": "boolean",
+        "default": true
+      },
+      "preserveSystemShortcuts": {
+        "type": "boolean",
+        "default": true
+      },
+      "bypassWhenIMEComposing": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  },
+  "defaultConfig": {
+    "swapKeyEvents": true,
+    "swapFlagsChanged": true,
+    "preserveSystemShortcuts": true,
+    "bypassWhenIMEComposing": true
+  }
+}

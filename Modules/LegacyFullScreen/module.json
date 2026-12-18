@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.legacy-fullscreen",
+  "name": "MacFoundry Legacy Full Screen",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libLegacyFullScreen.dylib",
+  "targets": [
+    {"bundleId": "com.apple.TextEdit", "minOsVersion": "14.0"},
+    {"bundleId": "com.apple.Preview", "minOsVersion": "14.0"},
+    {"bundleId": "com.apple.Terminal", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "description": "Toggle borderless full screen in the current Space from the Window menu. Hiding the menu bar also hides the Dock.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "activeByDefault": {"type": "boolean", "default": false},
+      "coverMenuBar": {"type": "boolean", "default": true},
+      "hideMenuBar": {"type": "boolean", "default": true},
+      "hideDock": {"type": "boolean", "default": true},
+      "menuTitle": {"type": "string", "minLength": 1, "maxLength": 80, "default": "Legacy Full Screen"}
+    }
+  },
+  "defaultConfig": {
+    "activeByDefault": false,
+    "coverMenuBar": true,
+    "hideMenuBar": true,
+    "hideDock": true,
+    "menuTitle": "Legacy Full Screen"
+  }
+}

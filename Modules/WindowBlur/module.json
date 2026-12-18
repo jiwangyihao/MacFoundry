@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.window-blur",
+  "name": "MacFoundry WindowBlur",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libWindowBlur.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.Terminal",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "description": "Blur Terminal window content and adjust saturation, optionally only when unfocused.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "radius": {
+        "type": "number",
+        "default": 6.0,
+        "minimum": 0.0,
+        "maximum": 24.0
+      },
+      "saturation": {
+        "type": "number",
+        "default": 1.0,
+        "minimum": 0.0,
+        "maximum": 2.0
+      },
+      "onlyWhenUnfocused": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "defaultConfig": {
+    "radius": 6.0,
+    "saturation": 1.0,
+    "onlyWhenUnfocused": false
+  }
+}
