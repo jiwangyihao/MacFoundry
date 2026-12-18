@@ -1,10 +1,10 @@
 # MacFoundry WindowBlur
 
-WindowBlur filters the live content of visible, normal-level Terminal windows,
-including the focused window by default. It leaves the title bar, window
-opacity, background material and terminal data alone. Sheets, panels and
-floating windows are excluded. Unlike BlurFocus, it does not target TextEdit
-or Preview.
+WindowBlur filters the live content of visible, titled Terminal windows at
+the normal window level, including the focused window by default. It leaves
+the title bar, window opacity, background material and terminal data alone.
+Borderless popups, sheets, document-modal windows, panels and floating windows
+are excluded. Unlike BlurFocus, it does not target TextEdit or Preview.
 
 This is an independent MPL-2.0 implementation inspired by
 [jspiros/WindowBlur](https://github.com/jspiros/WindowBlur), without upstream

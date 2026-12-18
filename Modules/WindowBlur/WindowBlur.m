@@ -26,7 +26,9 @@ EW_DEFINE_MODULE_V1(MODULE_ID, "1.0.0", "MacFoundry", "MPL-2.0", TARGET_ID,
 static NSDictionary *configuration;
 static BOOL enabled, applying, dirty, appActive;
 static int lastError;
-static IMP previousOrder, previousFilters;
+static IMP previousOrder;
+static struct { IMP previous, replacement; } filterSetters[MF_HOOK_CAPACITY];
+static size_t filterSetterCount;
 static NSMutableArray *observers;
 static __weak NSWindow *wbKeyWindow, *wbMainWindow;
 static NSHashTable<NSWindow *> *closing;
@@ -95,13 +97,30 @@ static NSArray *withEffects(NSArray *host) {
     return result;
 }
 
-static void setLayerFilters(CALayer *layer, SEL cmd, NSArray *filters) {
-    if (pthread_main_np() && enabled && [hostArrays objectForKey:layer] && !currentEffects(filters)) {
-        NSArray *host = hostFilters(filters, YES);
-        [hostArrays setObject:[NSNumber numberWithBool:host != nil] forKey:layer];
-        filters = withEffects(host);
-    }
-    ((void (*)(CALayer *, SEL, NSArray *))previousFilters)(layer, cmd, filters);
+// Intercept the setter the backing layer actually dispatches to. An override
+// need not call super, and an inherited implementation must only be hooked once.
+static int ensureFiltersSetter(CALayer *layer) {
+    SEL setter = @selector(setFilters:);
+    Class owner = object_getClass(layer);
+    Method method = class_getInstanceMethod(owner, setter);
+    while (owner != CALayer.class && method == class_getInstanceMethod(class_getSuperclass(owner), setter))
+        owner = class_getSuperclass(owner);
+    for (size_t i = 0; i < hookCount; ++i)
+        if (hooks[i].cls == owner && hooks[i].selector == setter) return EW_OK;
+    if (hookCount == MF_HOOK_CAPACITY) return EW_ERR_NOT_SUPPORTED;
+    IMP *previous = &filterSetters[filterSetterCount].previous;
+    IMP replacement = imp_implementationWithBlock(^(CALayer *receiver, NSArray *filters) {
+        if (pthread_main_np() && enabled && [hostArrays objectForKey:receiver] && !currentEffects(filters)) {
+            NSArray *host = hostFilters(filters, YES);
+            [hostArrays setObject:[NSNumber numberWithBool:host != nil] forKey:receiver];
+            filters = withEffects(host);
+        }
+        ((void (*)(CALayer *, SEL, NSArray *))*previous)(receiver, setter, filters);
+    });
+    int rc = hookClass(owner, setter, replacement, previous);
+    if (rc == EW_OK) filterSetters[filterSetterCount++].replacement = replacement;
+    else imp_removeBlock(replacement);
+    return rc;
 }
 
 static void releaseView(NSView *view) {
@@ -123,11 +142,13 @@ static void restoreWindow(NSWindow *window) {
 }
 
 static BOOL eligible(NSWindow *window) {
-    return window.visible && window.level == NSNormalWindowLevel && !window.isSheet &&
+    NSWindowStyleMask style = window.styleMask;
+    return window.visible && window.level == NSNormalWindowLevel && (style & NSWindowStyleMaskTitled) &&
+        !(style & NSWindowStyleMaskDocModalWindow) && !window.isSheet && !window.sheetParent &&
         ![window isKindOfClass:NSPanel.class] && ![closing containsObject:window];
 }
 
-static int updateWindow(NSWindow *window) {
+static int updateWindow(NSWindow *window, BOOL resync) {
     BOOL focused = appActive && (window == wbKeyWindow || window == wbMainWindow);
     BOOL neutral = [configuration[@"radius"] doubleValue] == 0 && [configuration[@"saturation"] doubleValue] == 1;
     NSView *view = !neutral && eligible(window) && !(focused && [configuration[@"onlyWhenUnfocused"] boolValue])
@@ -137,7 +158,10 @@ static int updateWindow(NSWindow *window) {
         restoreWindow(window);
         pair = nil;
     }
-    if (!view) return EW_OK;
+    // Stable window updates (including cursor blinks) need no filter reads:
+    // the concrete setter maintains the chain between configuration/focus changes.
+    if (!view || (pair && !resync)) return EW_OK;
+    CALayer *layer = pair[1];
     if (!pair) {
         int rc = mfEnsureBooleanSetter(view, @selector(wantsLayer), @selector(setWantsLayer:));
         if (rc != EW_OK) return rc;
@@ -145,13 +169,15 @@ static int updateWindow(NSWindow *window) {
         if (rc != EW_OK) return rc;
         mfClaimBits(view, @selector(wantsLayer), @selector(setWantsLayer:), 0, 1);
         mfClaimBits(view, @selector(layerUsesCoreImageFilters), @selector(setLayerUsesCoreImageFilters:), 0, 1);
-        CALayer *layer = view.layer;
-        if (!layer) { releaseView(view); return EW_ERR_NOT_SUPPORTED; }
-        [targets setObject:@[view, layer] forKey:window];
-        [hostArrays setObject:[NSNumber numberWithBool:layer.filters != nil] forKey:layer];
+        layer = view.layer;
+        rc = layer ? ensureFiltersSetter(layer) : EW_ERR_NOT_SUPPORTED;
+        if (rc != EW_OK) { releaseView(view); return rc; }
     }
-    CALayer *layer = view.layer;
     NSArray *live = layer.filters;
+    if (!pair) {
+        [targets setObject:@[view, layer] forKey:window];
+        [hostArrays setObject:[NSNumber numberWithBool:live != nil] forKey:layer];
+    }
     if (!currentEffects(live)) layer.filters = withEffects(hostFilters(live, YES));
     return EW_OK;
 }
@@ -162,13 +188,13 @@ static int refresh(NSWindow *changed) {
     if (applying) { dirty = YES; return EW_OK; }
     applying = YES;
     dirty = !changed;
-    int rc = changed ? updateWindow(changed) : EW_OK;
+    int rc = changed ? updateWindow(changed, NO) : EW_OK;
     while (dirty) {
         dirty = NO;
         for (NSWindow *window in closing.allObjects) restoreWindow(window);
         for (NSWindow *window in NSApp.windows) {
             if (dirty) break;
-            int result = updateWindow(window);
+            int result = updateWindow(window, YES);
             if (result != EW_OK) rc = result;
         }
     }
@@ -208,8 +234,6 @@ static void windowEvent(NSNotification *note) {
 
 static int install(void) {
     int rc = hookClass(NSWindow.class, @selector(orderWindow:relativeTo:), (IMP)orderWindow, &previousOrder);
-    if (rc != EW_OK) return rc;
-    rc = hookClass(CALayer.class, @selector(setFilters:), (IMP)setLayerFilters, &previousFilters);
     if (rc != EW_OK) return rc;
     targets = [NSMapTable weakToStrongObjectsMapTable];
     hostArrays = [NSMapTable weakToStrongObjectsMapTable];
@@ -253,6 +277,7 @@ static int stopModule(void) {
     lastError = canRevertHooks();
     if (lastError == EW_OK) {
         revertHooks();
+        while (filterSetterCount) imp_removeBlock(filterSetters[--filterSetterCount].replacement);
         mfDisposeBooleanSetters();
     }
     applying = NO;

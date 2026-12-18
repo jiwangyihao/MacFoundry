@@ -121,11 +121,42 @@ APPKIT_HOST = r"""
 - (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen { (void)screen; return rect; }
 @end
 
+// AppKit drops the document-modal bit on ordinary windows. Report it without starting a modal session.
+@interface WBOffscreenModalWindow : WBOffscreenWindow
+@end
+@implementation WBOffscreenModalWindow
+- (NSWindowStyleMask)styleMask {
+    return NSWindowStyleMaskTitled | NSWindowStyleMaskDocModalWindow;
+}
+@end
+
 @interface WBOffscreenPanel : NSPanel
 @end
 @implementation WBOffscreenPanel
 - (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen { (void)screen; return rect; }
 @end
+
+// A cached superclass IMP bypasses a hook installed only on CALayer.
+static IMP originalFilters;
+@interface WBHostLayer : CALayer
+@property (readonly) NSUInteger filterReads;
+@end
+@implementation WBHostLayer
+- (NSArray *)filters {
+    ++_filterReads;
+    return [super filters];
+}
+- (void)setFilters:(NSArray *)filters {
+    ((void (*)(CALayer *, SEL, NSArray *))originalFilters)(self, _cmd, filters);
+}
+@end
+
+static void checkSteadyUpdates(NSWindow *window, WBHostLayer *layer) {
+    NSUInteger before = layer.filterReads;
+    for (int i = 0; i < 32; ++i)
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidUpdateNotification object:window];
+    CHECK(layer.filterReads == before);
+}
 
 // Same-value host requests must be captured before a subclass fast path.
 @interface WBContentView : NSView
@@ -146,9 +177,9 @@ static void checkOffscreen(NSWindow *window) {
     for (NSScreen *screen in NSScreen.screens) CHECK(!NSIntersectsRect(window.frame, screen.frame));
 }
 
-static NSWindow *fixtureWindow(Class cls, NSWindowLevel level, BOOL show) {
+static NSWindow *fixtureWindow(Class cls, NSWindowStyleMask style, NSWindowLevel level, BOOL show) {
     NSWindow *window = [[cls alloc] initWithContentRect:NSMakeRect(offscreenOrigin.x, offscreenOrigin.y, 400, 240)
-        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+        styleMask:style backing:NSBackingStoreBuffered defer:NO];
     window.alphaValue = 0;
     window.ignoresMouseEvents = YES;
     window.animationBehavior = NSWindowAnimationBehaviorNone;
@@ -169,7 +200,7 @@ static NSWindow *fixtureWindow(Class cls, NSWindowLevel level, BOOL show) {
 }
 
 static NSWindow *terminalWindow(void) {
-    return fixtureWindow(WBOffscreenWindow.class, NSNormalWindowLevel, YES);
+    return fixtureWindow(WBOffscreenWindow.class, NSWindowStyleMaskTitled, NSNormalWindowLevel, YES);
 }
 
 static NSDictionary *snapshot(__typeof__(&ew_module_status_v1) status, NSString *state, NSUInteger count) {
@@ -237,23 +268,33 @@ int main(int argc, const char **argv) {
         [NSWindow setAllowsAutomaticWindowTabbing:NO];
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         NSWindow *first = terminalWindow(), *second = terminalWindow();
-        NSWindow *panel = fixtureWindow(WBOffscreenPanel.class, NSNormalWindowLevel, YES);
-        NSWindow *floating = fixtureWindow(WBOffscreenWindow.class, NSFloatingWindowLevel, YES);
-        NSWindow *sheet = fixtureWindow(WBOffscreenWindow.class, NSNormalWindowLevel, NO);
+        NSWindowStyleMask titled = NSWindowStyleMaskTitled;
+        NSWindow *panel = fixtureWindow(WBOffscreenPanel.class, titled, NSNormalWindowLevel, YES);
+        NSWindow *floating = fixtureWindow(WBOffscreenWindow.class, titled, NSFloatingWindowLevel, YES);
+        NSWindow *popup = fixtureWindow(WBOffscreenWindow.class, NSWindowStyleMaskBorderless, NSNormalWindowLevel, YES);
+        NSWindow *modal = fixtureWindow(WBOffscreenModalWindow.class, titled, NSNormalWindowLevel, YES);
+        CHECK(!(popup.styleMask & titled) && popup.level == NSNormalWindowLevel);
+        CHECK((modal.styleMask & titled) && (modal.styleMask & NSWindowStyleMaskDocModalWindow));
+        NSWindow *sheet = fixtureWindow(WBOffscreenWindow.class, titled, NSNormalWindowLevel, NO);
         [first beginSheet:sheet completionHandler:nil];
         [first setFrameOrigin:offscreenOrigin];
         CHECK(sheet.isSheet && sheet.visible && sheet.sheetParent == first);
-        for (NSWindow *w in @[first, second, panel, floating, sheet]) checkOffscreen(w);
+        for (NSWindow *w in @[first, second, panel, floating, popup, modal, sheet]) checkOffscreen(w);
         CHECK(!NSApp.isActive);
         NSView *a = first.contentView, *b = second.contentView;
+        Method filters = class_getInstanceMethod(CALayer.class, @selector(setFilters:));
+        originalFilters = method_getImplementation(filters);
+        Method override = class_getInstanceMethod(WBHostLayer.class, @selector(setFilters:));
+        IMP originalOverride = method_getImplementation(override);
+        WBHostLayer *backing = [WBHostLayer layer];
+        a.layer = backing;
         a.wantsLayer = YES;
         a.layerUsesCoreImageFilters = NO;
-        CALayer *backing = a.layer;
         CIFilter *existing = [CIFilter filterWithName:@"CIGaussianBlur"];
         existing.name = @"host.blur";
         [existing setValue:@1.5 forKey:kCIInputRadiusKey];
         backing.filters = @[existing];
-        CHECK(backing && !a.layerUsesCoreImageFilters);
+        CHECK(a.layer == backing && !a.layerUsesCoreImageFilters);
         b.layerUsesCoreImageFilters = NO;
         b.wantsLayer = NO;
         CHECK(!b.wantsLayer && !b.layerUsesCoreImageFilters);
@@ -261,8 +302,7 @@ int main(int argc, const char **argv) {
         WBScanline sharp = renderEdge(context, b);
         CHECK(sharp.rgba[31][0] == 0 && sharp.rgba[32][0] == 255);
         Method order = class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:));
-        Method filters = class_getInstanceMethod(CALayer.class, @selector(setFilters:));
-        IMP originalOrder = method_getImplementation(order), originalFilters = method_getImplementation(filters);
+        IMP originalOrder = method_getImplementation(order);
         void *image = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
         if (!image) fprintf(stderr, "%s\n", dlerror());
         CHECK(image);
@@ -301,7 +341,12 @@ int main(int argc, const char **argv) {
             expectChain(a, @[existing], 6, 1);
             expectChain(b, nil, 6, 1);
             CHECK(!a.superview.layer.filters.count && !b.superview.layer.filters.count);
-            for (NSWindow *w in @[panel, floating, sheet]) CHECK(!w.contentView.layer.filters.count);
+            for (NSWindow *w in @[panel, floating, popup, modal, sheet]) {
+                CHECK(w.visible && !w.contentView.layer.filters.count);
+                [center postNotificationName:NSWindowDidUpdateNotification object:w];
+                CHECK(!w.contentView.layer.filters.count);
+            }
+            checkSteadyUpdates(first, backing);
             WBScanline blurred = renderEdge(context, b);
             int delta = blurred.rgba[31][0] - sharp.rgba[31][0] + sharp.rgba[32][0] - blurred.rgba[32][0];
             CHECK(delta > 64 && blurred.rgba[31][0] > 16 && blurred.rgba[31][0] < blurred.rgba[32][0]);
@@ -350,6 +395,7 @@ int main(int argc, const char **argv) {
             CHECK(a.layerUsesCoreImageFilters && a.wantsLayer && !b.wantsLayer && !b.layerUsesCoreImageFilters);
             [center postNotificationName:NSWindowDidResignKeyNotification object:first];
             expectChain(a, @[edit, existing], 3.5, 0.5);
+            checkSteadyUpdates(first, backing);
             expectChain(b, nil, 0, 1);
             [center postNotificationName:NSApplicationDidResignActiveNotification object:NSApp];
             expectChain(b, nil, 3.5, 0.5);
@@ -364,19 +410,30 @@ int main(int argc, const char **argv) {
             CHECK(!a.layerUsesCoreImageFilters && a.wantsLayer && !b.wantsLayer && !b.layerUsesCoreImageFilters);
             expectChain(a, @[edit, existing], 0, 1);
             [first endSheet:sheet];
-            [sheet close]; [panel close]; [floating close];
+            [sheet close]; [panel close]; [floating close]; [popup close]; [modal close];
             CHECK(configure("{\"onlyWhenUnfocused\":false}") == EW_OK && enable(NULL) == EW_OK);
             expectChain(a, @[edit, existing], 3.5, 0.5);
             NSWindow *late = terminalWindow();
             NSView *old = late.contentView;
             expectChain(old, nil, 3.5, 0.5);
             NSView *replacement = [[WBContentView alloc] initWithFrame:old.bounds];
+            replacement.layer = [CALayer layer];
+            replacement.wantsLayer = YES;
             late.contentView = replacement;
             [center postNotificationName:NSWindowDidUpdateNotification object:late];
             expectChain(old, nil, 0, 1);
             expectChain(replacement, nil, 3.5, 0.5);
+            CALayer *detached = replacement.layer;
+            WBHostLayer *nextLayer = [WBHostLayer layer];
+            nextLayer.filters = @[edit];
+            replacement.layer = nextLayer;
+            [center postNotificationName:NSWindowDidUpdateNotification object:late];
+            CHECK(!detached.filters.count && replacement.layer == nextLayer);
+            expectChain(replacement, @[edit], 3.5, 0.5);
+            checkSteadyUpdates(late, nextLayer);
             [late close];
-            CHECK(!replacement.layer.filters.count && !replacement.layerUsesCoreImageFilters);
+            CHECK(replacement.wantsLayer && !replacement.layerUsesCoreImageFilters);
+            expectChain(replacement, @[edit], 0, 1);
             snapshot(status, @"enabled", 2);
             // A non-cooperating hook can prevent unlink but not leave visible changes.
             backing.filters = nil;
@@ -409,6 +466,7 @@ int main(int argc, const char **argv) {
             CHECK(backing.filters && !backing.filters.count && !a.layerUsesCoreImageFilters && a.wantsLayer);
             CHECK(!b.layer.filters.count && b.wantsLayer && b.layerUsesCoreImageFilters);
             CHECK(method_getImplementation(order) == originalOrder && method_getImplementation(filters) == originalFilters);
+            CHECK(method_getImplementation(override) == originalOverride);
         }
         CHECK(dlclose(image) == 0);
         CHECK(!dlopen(argv[1], RTLD_NOLOAD | RTLD_NOW));
@@ -428,7 +486,8 @@ int main(int argc, const char **argv) {
         checkOffscreen(first); checkOffscreen(second);
         CHECK(!NSApp.isActive);
         [first close]; [second close];
-        printf("%s: offscreen, host filters, focus, close, blocked unload, shared claims; stillResident=false\n", argv[2]);
+        printf("%s: offscreen, subclass setter, popup/modal/sheet exclusions, 32 steady updates=0 filter reads, "
+               "layer swap, focus, close, blocked unload, shared claims; stillResident=false\n", argv[2]);
     }
     return 0;
 }
