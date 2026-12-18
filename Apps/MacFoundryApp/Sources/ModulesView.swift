@@ -20,14 +20,15 @@ struct ModulesView: View {
     }
 
     var body: some View {
+        let rows = store.modules.map { ModuleApprovalCoverage($0, supportsModuleSubcommands: store.supportsModuleSubcommands) }
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                summaryHeader
-                if store.modules.isEmpty {
+                summaryHeader(rows)
+                if rows.isEmpty {
                     emptyStateCard
                 } else {
-                    ForEach(store.modules) { module in
-                        moduleCard(module)
+                    ForEach(rows) { row in
+                        moduleCard(row)
                     }
                 }
             }
@@ -37,14 +38,12 @@ struct ModulesView: View {
         .accessibilityIdentifier("ew.tab.modules")
     }
 
-    private var summaryHeader: some View {
+    private func summaryHeader(_ rows: [ModuleApprovalCoverage]) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Installed Modules / 已安装模块")
+                Text("Installed Modules / 已安装模块 · \(rows.count)")
                     .font(.headline)
-                let approvedCount = store.modules.filter { $0.approved }.count
-                let enabledCount = store.modules.filter { $0.enabled }.count
-                Text("\(store.modules.count) module(s) · \(approvedCount) approved · \(enabledCount) requested on")
+                Text(ModuleApprovalCoverage.summary(rows))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -86,8 +85,9 @@ struct ModulesView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
     }
 
-    private func moduleCard(_ mod: ModuleDescriptor) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func moduleCard(_ approval: ModuleApprovalCoverage) -> some View {
+        let mod = approval.module
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
@@ -109,7 +109,7 @@ struct ModulesView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                approvalBadge(approved: mod.approved)
+                ApprovalBadge(approval: approval)
                 Toggle("", isOn: Binding(
                     get: { mod.enabled },
                     set: { next in Task { await store.toggleModule(mod, enabled: next) } }
@@ -123,25 +123,28 @@ struct ModulesView: View {
                 .accessibilityIdentifier("ew.module.toggle.\(mod.id)")
             }
 
-            HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Targets:")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                if mod.targets.isEmpty {
+                if approval.targets.isEmpty {
                     Text("None declared")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 } else {
-                    ForEach(mod.targets, id: \.self) { t in
-                        Text("\(mod.approvedTargets.contains(t.bundleId) ? "✓ " : "")\(t.bundleId)")
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(mod.approvedTargets.contains(t.bundleId) ? Color.green : Color.secondary)
+                    let labels = ForEach(approval.targets, id: \.self) { target in
+                        Text(approval.targetLabel(target))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(approval.approvedTargets.contains(target) ? Color.green : Color.secondary)
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { labels }.fixedSize()
+                        VStack(alignment: .leading, spacing: 4) { labels }
                     }
                 }
             }
             if !mod.isDockModule {
-                ModuleInstancesView(instances: mod.instances, onApproveTarget: { target in
-                    guard mod.targets.contains(where: { $0.bundleId == target }) else { return }
+                ModuleInstancesView(approval: approval, onApproveTarget: { target in
                     store.pendingApprovalTarget = target
                     store.pendingApprovalModule = mod
                 })
@@ -206,7 +209,6 @@ struct ModulesView: View {
                     Label("Target Approvals…", systemImage: "checkmark.shield")
                 }
                 .buttonStyle(.bordered)
-                .tint(mod.approved ? .orange : .green)
                 .disabled(store.isPerformingAction || (!store.supportsModuleSubcommands && !mod.isDockModule))
                 .accessibilityIdentifier("ew.module.approvalButton.\(mod.id)")
 
@@ -241,14 +243,20 @@ struct ModulesView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ew.module.card.\(mod.id)")
     }
+}
 
-    private func approvalBadge(approved: Bool) -> some View {
-        Text(approved ? "Approved" : "Unapproved")
-            .font(.caption2.weight(.semibold))
+private struct ApprovalBadge: View {
+    let approval: ModuleApprovalCoverage
+
+    var body: some View {
+        let color = approval.level == .full ? Color.green : Color.orange
+        Text(approval.badgeTitle)
+            .font(.caption.weight(.semibold))
+            .fixedSize()
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(Capsule().fill((approved ? Color.green : Color.orange).opacity(0.16)))
-            .foregroundStyle(approved ? Color.green : Color.orange)
+            .background(Capsule().fill(color.opacity(0.16)))
+            .foregroundStyle(color)
     }
 }
 
@@ -260,13 +268,10 @@ struct ModuleApprovalSheet: View {
     @State private var selectedTarget: String = ""
     @State private var preparationError: String?
 
-    private var targetApproved: Bool {
-        module.approvedTargets.contains(selectedTarget) ||
-        (!store.supportsModuleSubcommands && module.isDockModule && module.approved)
-    }
-    private var targetIsDeclared: Bool { module.targets.contains { $0.bundleId == selectedTarget } }
-
     var body: some View {
+        let approval = ModuleApprovalCoverage(module, supportsModuleSubcommands: store.supportsModuleSubcommands)
+        let targetIsDeclared = approval.targets.contains(selectedTarget)
+        let targetApproved = approval.approvedTargets.contains(selectedTarget)
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.shield.fill")
@@ -279,23 +284,26 @@ struct ModuleApprovalSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Spacer()
+                ApprovalBadge(approval: approval)
             }
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Explicit Target Host(s) (No Wildcards Permitted):")
                     .font(.caption.weight(.semibold))
                 Picker("Target / 目标", selection: $selectedTarget) {
-                    Text("Choose a target…").tag("")
-                    ForEach(module.targets, id: \.self) { target in
-                        Text("\(module.approvedTargets.contains(target.bundleId) ? "✓ " : "")\(target.bundleId)")
-                            .tag(target.bundleId)
+                    Text(approval.targets.isEmpty ? "None declared" : "Choose a target…").tag("")
+                    ForEach(approval.targets, id: \.self) { target in
+                        Text(approval.targetLabel(target)).tag(target)
                     }
                 }
                 .accessibilityIdentifier("ew.module.approvalTarget")
-                .disabled(store.isPerformingAction)
+                .disabled(store.isPerformingAction || approval.targets.isEmpty)
                 .onChange(of: selectedTarget) { _, _ in preparationError = nil }
-                Text(targetApproved ? "This target is approved for the installed SHA-256." : "This target is not approved.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if targetIsDeclared {
+                    Text(targetApproved ? "This target is approved for the installed SHA-256." : "This target is not approved.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
 
                 Text("Full SHA-256 Digest / 完整代码哈希:")
                     .font(.caption.weight(.semibold))
@@ -358,10 +366,10 @@ struct ModuleApprovalSheet: View {
         .frame(width: 520)
         .interactiveDismissDisabled(store.isPerformingAction)
         .onAppear {
-            if let initialTarget, module.targets.contains(where: { $0.bundleId == initialTarget }) {
+            if let initialTarget, approval.targets.contains(initialTarget) {
                 selectedTarget = initialTarget
-            } else if module.targets.count == 1 && module.stagingTargets.isEmpty {
-                selectedTarget = module.targets[0].bundleId
+            } else if approval.targets.count == 1 && module.stagingTargets.isEmpty {
+                selectedTarget = approval.targets[0]
             }
         }
     }

@@ -149,6 +149,54 @@ class MenubarAppContractTests(unittest.TestCase):
             self.assertEqual(checks["frida_venv"]["details"]["python"], sys.executable)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires Swift Foundation and CryptoKit")
+    def test_installed_module_target_approval_coverage(self):
+        editor, viewer, other = "org.example.Editor", "org.example.Viewer", "org.example.Other"
+        dock = "com.apple.dock"
+        module = {"id": "org.example.notes", "targets": [viewer, editor], "approved": True}
+        legacy = {"id": "dock-zero-slot-probe", "source": "legacy-fallback", "targets": [dock], "approved": True}
+        cases = [
+            dict(module, targets=[viewer, {"bundleId": editor}, {"bundleId": viewer, "minOsVersion": "14.0"}],
+                 approvedTargets=[editor, editor, other], enabled=True),
+            dict(module, approvedTargets=[other, viewer, editor, editor]),
+            dict(module, approvedTargets=[other]),
+            module,
+            {"id": "missing", "approved": True, "approvedTargets": [editor]},
+            dict(module, targets=["", " ", "*"], approvedTargets=["", " ", "*"]),
+            dict(module, targets=[editor], approvedTargets=[editor], approved=False),
+            dict(module, id="com.macfoundry.dock-zero-slot", targets=[dock]),
+            legacy, dict(legacy, approved=False), dict(module, targets=[dock]),
+        ]
+        with tempfile.TemporaryDirectory(prefix="mf-approval-coverage-") as tmp:
+            main = Path(tmp) / "main.swift"
+            main.write_text(r'''
+import Foundation
+let data = FileHandle.standardInput.readDataToEndOfFile()
+let modules = try JSONDecoder().decode([ModuleDescriptor].self, from: data)
+let rows = modules.map { ModuleApprovalCoverage($0, supportsModuleSubcommands: true) }
+let compatibility = modules.suffix(3).map { ModuleApprovalCoverage($0, supportsModuleSubcommands: false) }
+let result: [String: Any] = [
+    "badges": rows.map(\.badgeTitle), "summary": ModuleApprovalCoverage.summary(Array(rows.prefix(3))),
+    "labels": rows.map { row in row.targets.map(row.targetLabel) },
+    "compatibility": compatibility.map(\.badgeTitle), "dock": compatibility[0].targetLabel("com.apple.dock")
+]
+FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result))
+''', encoding="utf-8")
+            exe = Path(tmp) / "coverage"
+            sources = APP_DIR / "Sources"
+            subprocess.run(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5",
+                            sources / "Models.swift", sources / "CatalogModels.swift", main, "-o", exe],
+                           check=True, timeout=30)
+            run = subprocess.run([exe], input=json.dumps(cases), text=True, capture_output=True, timeout=5, check=True)
+        result = json.loads(run.stdout)
+        self.assertEqual(result["badges"], ["Partially approved (1/2)", "Fully approved"] +
+                         ["Unapproved"] * 4 + ["Fully approved"] + ["Unapproved"] * 4)
+        self.assertEqual(result["summary"], "1 fully approved · 1 partial · 1 unapproved · 1 requested on")
+        self.assertEqual(result["labels"][:6], [[viewer, "✓ " + editor], ["✓ " + viewer, "✓ " + editor],
+                                               [viewer, editor], [viewer, editor], [], []])
+        self.assertEqual(result["compatibility"], ["Fully approved", "Unapproved", "Unapproved"])
+        self.assertEqual(result["dock"], "✓ " + dock)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires Swift Foundation and CryptoKit")
     def test_offline_manual_session_review_and_live_identity(self):
         editor = "com.apple.TextEdit"
         preview = "com.apple.Preview"

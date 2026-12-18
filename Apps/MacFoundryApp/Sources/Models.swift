@@ -581,6 +581,62 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+// Display only. The CLI's `approved` means any target, not the entire module.
+struct ModuleApprovalCoverage: Identifiable {
+    enum Level { case unapproved, partial, full }
+
+    let module: ModuleDescriptor
+    let targets: [String]
+    let approvedTargets: Set<String>
+    var id: String { module.id }
+
+    init(_ module: ModuleDescriptor, supportsModuleSubcommands: Bool) {
+        self.module = module
+        var declared = Set<String>()
+        targets = module.targets.compactMap { target in
+            let id = target.bundleId
+            guard !id.isEmpty, !id.contains("*"), !id.contains(where: \.isWhitespace),
+                  declared.insert(id).inserted else { return nil }
+            return id
+        }
+        if !supportsModuleSubcommands && module.isDockModule && module.approved && targets == ["com.apple.dock"] {
+            approvedTargets = declared
+        } else {
+            approvedTargets = declared.intersection(module.approvedTargets)
+        }
+    }
+
+    var level: Level {
+        if approvedTargets.isEmpty { return .unapproved }
+        return approvedTargets.count == targets.count ? .full : .partial
+    }
+
+    var badgeTitle: String {
+        switch level {
+        case .unapproved: return "Unapproved"
+        case .partial: return "Partially approved (\(approvedTargets.count)/\(targets.count))"
+        case .full: return "Fully approved"
+        }
+    }
+
+    func targetLabel(_ target: String) -> String {
+        approvedTargets.contains(target) ? "✓ \(target)" : target
+    }
+
+    static func summary(_ rows: [Self]) -> String {
+        var full = 0, partial = 0, unapproved = 0, enabled = 0
+        for row in rows {
+            switch row.level {
+            case .full: full += 1
+            case .partial: partial += 1
+            case .unapproved: unapproved += 1
+            }
+            if row.module.enabled { enabled += 1 }
+        }
+        return "\(full) fully approved · \(partial) partial · \(unapproved) unapproved · \(enabled) requested on"
+    }
+}
+
 struct ManualSessionRequest: Sendable {
     let moduleID: String
     let target: String
