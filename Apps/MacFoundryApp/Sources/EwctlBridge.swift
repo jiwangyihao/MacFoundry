@@ -509,7 +509,6 @@ final class EwctlBridge: @unchecked Sendable {
         let dylibApproved = (dylibDec?["gate2ModuleApproved"]?.boolValue) ?? (status?.admission.dylibAllowed ?? false)
         let probeApproved = (probeDec?["gate2ModuleApproved"]?.boolValue) ?? (status?.admission.probeAllowed ?? false)
         let daemonLoaded = status?.serviceResident ?? false
-        let streamReady = status?.windowStreamReady ?? false
 
         var sharedConfig: [String: JSONValue] = [
             "mode": .string(policy?.mode ?? status?.policy.mode ?? "all_non_pinned"),
@@ -533,7 +532,7 @@ final class EwctlBridge: @unchecked Sendable {
                 enabled: daemonLoaded && dylibApproved,
                 installedPath: "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib",
                 config: sharedConfig,
-                runtimeState: streamReady ? "active" : (daemonLoaded ? "resident" : "disabled"),
+                runtimeState: "unverified (legacy CLI)",
                 source: "legacy-fallback"
             ),
             ModuleDescriptor(
@@ -548,7 +547,7 @@ final class EwctlBridge: @unchecked Sendable {
                 enabled: daemonLoaded && probeApproved,
                 installedPath: "Verification/DockZeroSlot/DockZeroSlotProbe.js",
                 config: sharedConfig,
-                runtimeState: streamReady ? "active" : (daemonLoaded ? "resident" : "disabled"),
+                runtimeState: "unverified (legacy CLI)",
                 source: "legacy-fallback"
             ),
         ]

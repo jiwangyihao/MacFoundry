@@ -136,10 +136,6 @@ final class WorkbenchStore: ObservableObject {
                 }
                 status = report
                 daemonCpuPercent = report.daemon.daemonCpuPercent
-                for index in modules.indices where modules[index].isDockModule {
-                    let state = report.windowStreamReady ? "active" : (modules[index].enabled ? "enabled" : "disabled")
-                    if modules[index].runtimeState != state { modules[index].runtimeState = state }
-                }
             case .failure(let error): failures.insert(.status); errors.append("status: \(error.localizedDescription)")
             }
         }

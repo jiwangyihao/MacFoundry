@@ -465,7 +465,7 @@ struct ModuleDescriptor: Codable, Identifiable, Equatable, Sendable {
     let enabled: Bool
     let installedPath: String?
     let config: [String: JSONValue]
-    var runtimeState: String?
+    let runtimeState: String?
     let source: String
     var approvedTargets: [String] = []
     var manualSessionTargets: [String] = []

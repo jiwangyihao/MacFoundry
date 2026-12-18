@@ -125,11 +125,23 @@ import Foundation
                          "warning": store.banner?.severity == .warning, "stale": store.isStale,
                          "refreshing": store.isRefreshing, "updated": store.lastUpdated != nil,
                          "doctor": store.doctor != nil, "status": store.status != nil,
+                         "badge": store.badgeState.rawValue, "states": store.modules.map { $0.runtimeState ?? "" },
+                         "pending": store.modules.map { $0.runtimeDetails["unloadPending"]?.boolValue ?? false },
                          "policy": store.policy != nil, "modules": store.modules.map(\.id)])
         }
         await store.refreshAll(); record()
         var output: [String: Any] = ["reason": bridge.resolution.error ?? ""]
         switch CommandLine.arguments.dropFirst(2).first {
+        case "dock-off":
+            guard let dock = store.modules.first(where: \.isDockModule) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            await store.toggleModule(dock, enabled: false); record()
+            let phase = root.appendingPathComponent("phase")
+            for step in ["disconnected", "reconnected", "confirmed"] {
+                try step.write(to: phase, atomically: true, encoding: .utf8)
+                await store.refreshStatus(); record()
+            }
         case "modules":
             let snapshot = store.modules
             let notice = store.banner?.id
@@ -216,7 +228,7 @@ import Foundation
                     self.assertFalse(row['policy'])
                     self.assertEqual(row['modules'], [])
 
-    def matching_cli(self, fail_doctor=False, *, legacy=False, modules=None):
+    def matching_cli(self, fail_doctor=False, *, legacy=False, modules=None, stream_ready=None):
         (self.runtime / 'VERSION').write_text('2.0.0\n')
         payloads = {
             'doctor': {'checks': [], 'ready': True, 'environmentReady': True},
@@ -238,6 +250,13 @@ import Foundation
             }]
             payloads['status']['launchctl']['loaded'] = payloads['status']['daemon']['loaded'] = True
             payloads['status']['admission'].update(env_opt_in=True, approvalCount=1)
+        if stream_ready is not None:
+            status = payloads['status']
+            status['launchctl']['loaded'] = status['admission']['env_opt_in'] = True
+            status['daemon'] = dict(loaded=True, windowStreamReady=stream_ready, observer=dict(
+                alive=True, connected=True, axTrusted=True, backend='accessibility', launchMethod='main_app_session',
+                pid=12, startTime='1', ownerAppPid=13, ownerAppStart='2', sourceGeneration=1,
+                censusCount=1, censusGeneration=1, censusAgeMs=10))
         self.cli.write_text(f'''#!{sys.executable}
 import json, sys
 args = sys.argv[1:sys.argv.index('--json')]
@@ -247,7 +266,21 @@ if {fail_doctor!r} and args[0] == 'doctor':
     sys.stderr.write('isolated doctor failure'); sys.exit(9)
 if {legacy!r} and args[0] in ('list-modules', 'approve', 'revoke', 'toggle-module'):
     sys.stderr.write('invalid choice: ' + args[0]); sys.exit(2)
-print(json.dumps({payloads!r}[args[0]]))
+payload = {payloads!r}[args[0]]
+if {stream_ready is not None and not legacy!r}:
+    from pathlib import Path
+    phase = Path({str(self.root / 'phase')!r})
+    if args == ['toggle-module', 'com.macfoundry.dock-zero-slot', '--off']:
+        phase.write_text('requested')
+    step = phase.read_text() if phase.exists() else 'initial'
+    confirmed = step == 'confirmed'
+    if args[0] == 'status':
+        payload['daemon']['windowStreamReady'] = step != 'disconnected'
+        payload['modulesRevision'] = 'updated' if confirmed else 'initial'
+    elif args[0] == 'list-modules' and step != 'initial':
+        payload['modules'][0].update(enabled=False, runtimeState='disabled' if confirmed else 'disable_requested',
+                                     runtimeDetails=dict(unloadPending=not confirmed))
+print(json.dumps(payload))
 ''')
         self.cli.chmod(0o700)
 
@@ -255,6 +288,25 @@ print(json.dumps({payloads!r}[args[0]]))
         calls = map(json.loads, (self.root / 'calls').read_text().splitlines())
         return [args for args in calls if args[0] not in ('doctor', 'status', 'list-modules')
                 and args != ['policy', 'show']]
+
+    def test_dock_receipt_survives_service_refresh(self):
+        dock = 'com.macfoundry.dock-zero-slot'
+        self.matching_cli(modules=[dict(id=dock, approved=True, enabled=True, runtimeState='active')],
+                          stream_ready=True)
+        rows = self.probe('dock-off')['rows']
+        self.assertEqual(self.mutations(), [['toggle-module', dock, '--off']])
+        self.assertEqual([row['badge'] for row in rows], ['Active', 'Active', 'Resident', 'Active', 'Active'])
+        self.assertEqual([row['states'] for row in rows],
+                         [['active']] + [['disable_requested']] * 3 + [['disabled']])
+        self.assertEqual([row['pending'] for row in rows], [[False], [True], [True], [True], [False]])
+        calls = [json.loads(line)[0] for line in (self.root / 'calls').read_text().splitlines()]
+        self.assertEqual(calls.count('list-modules'), 3)
+
+    def test_ready_service_does_not_confirm_legacy_modules(self):
+        self.matching_cli(legacy=True, stream_ready=True)
+        for row in self.probe()['rows']:
+            self.assertEqual(row['badge'], 'Active')
+            self.assertEqual(row['states'], ['unverified (legacy CLI)'] * 2)
 
     def test_legacy_dock_approvals_and_both_toggle_directions_are_read_only(self):
         self.matching_cli(legacy=True)

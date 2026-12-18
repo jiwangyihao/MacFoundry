@@ -223,10 +223,18 @@ struct MacFoundryStateTests {
         try require(!store.isStale && store.badgeState == .envWarning, "valid nonzero doctor diagnostic was discarded")
         try setMode("ok"); await store.refreshAll(silent: true)
 
+        let pendingDock = ModuleDescriptor(id: "com.macfoundry.dock-zero-slot", name: "Dock", version: "1",
+                                           targets: [], capabilities: [], dylibSha256: nil, approved: true,
+                                           enabled: false, runtimeState: "disable_requested")
+        let priorModules = store.modules
+        store.modules = [pendingDock]
         let timerBefore = counts(root), readsBefore = reader.calls
         store.startAutoRefresh(interval: 0.04)
         try await waitFor("real status-only timer") { counts(root)["status", default: 0] >= timerBefore["status", default: 0] + 2 && !store.isRefreshing }
         store.stopAutoRefresh()
+        try require(store.badgeState == .active && store.modules == [pendingDock],
+                    "A service timer tick replaced the pending Dock module report")
+        store.modules = priorModules
         for command in ["doctor", "policy", "list-modules"] { try require(counts(root)[command] == timerBefore[command], "Timer reran \(command)") }
         try require(reader.calls == readsBefore, "Timer read logs outside Activity")
         store.selectedTab = .activity
