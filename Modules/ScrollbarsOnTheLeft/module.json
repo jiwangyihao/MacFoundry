@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.scrollbars-on-the-left",
+  "name": "MacFoundry ScrollbarsOnTheLeft",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libScrollbarsOnTheLeft.dylib",
+  "targets": [
+    {"bundleId": "com.apple.TextEdit", "minOsVersion": "14.0"},
+    {"bundleId": "com.apple.Preview", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "description": "Place vertical scroll bars on the left without changing document direction.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {"type": "boolean", "default": true},
+      "forceLegacyScrollerStyle": {"type": "boolean", "default": false},
+      "skipRightToLeft": {"type": "boolean", "default": true}
+    }
+  },
+  "defaultConfig": {
+    "enabled": true,
+    "forceLegacyScrollerStyle": false,
+    "skipRightToLeft": true
+  }
+}
