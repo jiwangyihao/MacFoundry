@@ -133,5 +133,6 @@ jobs:
           python3 -m unittest discover -s Tests -p test_batch7_traffic_lights_disabler.py -v
           python3 -m unittest discover -s Tests -p test_batch7_window_inverter.py -v
           python3 -m unittest discover -s Tests -p test_ecosystem_catalog.py -v
+          python3 -m unittest -v Tests.test_catalog_index_evidence
           python3 -m unittest discover -s Tests -p test_packaging.py -v
           ruby -c Packaging/homebrew/macfoundry.rb
