@@ -99,6 +99,7 @@ class TrafficLightsDisabler(unittest.TestCase):
                     receipt = json.loads(result.stdout)
                     self.assertEqual(receipt["architecture"], arch)
                     self.assertIs(receipt["stillResident"], False)
+                    print(result.stdout.strip())
 
 
 APPKIT_HOST = r'''
@@ -153,20 +154,40 @@ static NSWindow *makeWindow(Class cls) {
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
                   NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed = NO;
+    // AppKit can constrain titled windows while ordering them or attaching a sheet.
+    // Keep them invisible and non-interactive even during that initial placement.
+    window.alphaValue = 0;
+    window.ignoresMouseEvents = YES;
     window.animationBehavior = NSWindowAnimationBehaviorNone;
     window.hidesOnDeactivate = NO;
     window.level = NSNormalWindowLevel;
     return window;
 }
 
-static void checkOffscreen(NSWindow *window) {
-    CHECK(window.visible);
-    for (NSScreen *screen in NSScreen.screens) CHECK(!NSIntersectsRect(window.frame, screen.frame));
+static void placeOffscreen(NSWindow *window) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    NSRect desktop = NSZeroRect;
+    for (NSScreen *screen in screens) desktop = NSUnionRect(desktop, screen.frame);
+    // Moving an attached sheet directly clamps it to the display. Translate
+    // the parent instead so AppKit moves the entire window group together.
+    NSWindow *root = window.sheetParent ?: window;
+    NSRect frame = root.frame;
+    frame.origin = NSMakePoint(NSMaxX(desktop) + 1024, NSMinY(desktop) + 100);
+    if (window.isSheet) frame.origin.x += NSWidth(desktop) + 1024;
+    [root setFrame:frame display:NO];
+    CHECK(window.visible && window.alphaValue == 0 && window.ignoresMouseEvents);
+    for (NSScreen *screen in screens) {
+        if (NSIntersectsRect(window.frame, screen.frame) || NSIntersectsRect(root.frame, screen.frame)) {
+            NSLog(@"%@ sheet=%d requested=%@ actual=%@ screen=%@", window.class, window.isSheet,
+                  NSStringFromRect(frame), NSStringFromRect(window.frame), NSStringFromRect(screen.frame));
+            exit(1);
+        }
+    }
 }
 
 static void show(NSWindow *window) {
     [window orderBack:nil];
-    checkOffscreen(window);
+    placeOffscreen(window);
 }
 
 static void update(NSWindow *window) {
@@ -296,7 +317,7 @@ int main(int argc, const char **argv) {
         show(doc); show(other); show(panel); show(floating);
         [other beginSheet:sheet completionHandler:nil];
         CHECK(sheet.isSheet);
-        checkOffscreen(sheet);
+        placeOffscreen(sheet);
         NSButton *red = [doc standardWindowButton:NSWindowCloseButton];
         NSButton *yellow = [doc standardWindowButton:NSWindowMiniaturizeButton];
         NSButton *green = [doc standardWindowButton:NSWindowZoomButton];
