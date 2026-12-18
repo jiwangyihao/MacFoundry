@@ -26,6 +26,8 @@ Build C, Objective-C and Swift modules with the public headers in `SDK/include`.
 
 > **Clean unload:** Lifecycle restoration and image unmapping are separate checks. Avoid Objective-C class definitions in unloadable modules. Images containing other Objective-C metadata can also remain mapped as `MH_DYLIB`; the classic window packages use `MH_BUNDLE` (with the existing `.dylib` entry filename). Do not infer clean unload from an absent `__objc_classlist` or a successful `dlclose()` alone: verify restored effects and `RTLD_NOLOAD == NULL`.
 
+The Swift observer clears its configuration and target on unload. On macOS 27.2.1 the Swift image remained resident even after a successful close with no lifecycle calls. Reopening the library in that process is not a fresh binary load. Use a new test process when checking a rebuilt Swift module.
+
 ## Installation, Approval, and Runtime Status
 
 In the Manager's **Modules** tab, **Import Module…** selects a local directory containing
