@@ -24,12 +24,19 @@ EW_DEFINE_MODULE_V1(
 )
 
 static pthread_mutex_t g_state_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_initialized = 0;
-static uint64_t g_init_count = 0;
-static uint64_t g_shutdown_count = 0;
-static int32_t g_bound_pid = 0;
-static uint32_t g_bound_uid = 0;
-static char g_bound_target[256];
+static struct observer_state {
+    int32_t bound_pid;  /* Zero until init and after either teardown entry point. */
+    int enabled;
+    uint64_t init_count;
+    uint64_t shutdown_count;
+} g_state;
+
+static struct observer_state snapshot(void) {
+    pthread_mutex_lock(&g_state_lock);
+    struct observer_state state = g_state;
+    pthread_mutex_unlock(&g_state_lock);
+    return state;
+}
 
 static int append_raw(char **cursor, size_t *remaining, const char *text) {
     size_t len = strlen(text);
@@ -118,32 +125,77 @@ EW_SDK_EXPORT int ew_module_init_v1(const ew_host_context_v1_t *ctx) {
     if (ctx->abi_version != EW_MODULE_SDK_ABI_VERSION || ctx->struct_size < sizeof(ew_host_context_v1_t)) {
         return EW_ERR_ABI_MISMATCH;
     }
-    if (ctx->host_pid <= 0 || !ctx->target_bundle_id || ctx->target_bundle_id[0] == 0) {
-        return EW_ERR_INVALID_ARG;
-    }
-    if (strchr(ctx->target_bundle_id, 0x2a) != NULL) {
-        return EW_ERR_INVALID_ARG;
-    }
     const ew_module_manifest_v1_t *desc = ew_module_descriptor_v1();
+    if (ctx->host_pid != getpid() || ctx->host_uid != getuid() ||
+        !ctx->target_bundle_id || strcmp(ctx->target_bundle_id, desc->target_bundle_id) != 0) {
+        return EW_ERR_INVALID_ARG;
+    }
     if ((ctx->granted_capabilities & desc->capabilities) != desc->capabilities) {
         return EW_ERR_CAPABILITY_DENIED;
     }
     pthread_mutex_lock(&g_state_lock);
-    if (g_initialized) {
+    if (g_state.bound_pid) {
         pthread_mutex_unlock(&g_state_lock);
         return EW_ERR_ALREADY_INITIALIZED;
     }
-    g_initialized = 1;
-    g_init_count += 1;
-    g_bound_pid = ctx->host_pid;
-    g_bound_uid = ctx->host_uid;
-    snprintf(g_bound_target, sizeof(g_bound_target), "%s", ctx->target_bundle_id);
+    g_state.bound_pid = ctx->host_pid;
+    g_state.init_count++;
     pthread_mutex_unlock(&g_state_lock);
     return EW_OK;
 }
 
-EW_SDK_EXPORT int ew_module_probe_v1(const char *challenge, char *out_buf, size_t out_cap) {
-    if (!challenge || challenge[0] == 0 || !out_buf || out_cap == 0) return EW_ERR_INVALID_ARG;
+/* The observe-only manifest has no settings or config IPC. Accept exactly
+ * the default JSON object, including JSON whitespace, never ignored keys. */
+static int default_config(const char *json) {
+    const char *ws = " \t\r\n";
+    json += strspn(json, ws);
+    if (*json++ != '{') return 0;
+    json += strspn(json, ws);
+    if (*json++ != '}') return 0;
+    return json[strspn(json, ws)] == '\0';
+}
+
+EW_SDK_EXPORT int ew_module_enable_v1(const char *config_json) {
+    if (config_json && !default_config(config_json)) return EW_ERR_INVALID_ARG;
+    int rc = EW_OK;
+    pthread_mutex_lock(&g_state_lock);
+    if (!g_state.bound_pid) rc = EW_ERR_NOT_INITIALIZED;
+    else if (g_state.enabled) rc = EW_ERR_ALREADY_ENABLED;
+    else g_state.enabled = 1;
+    pthread_mutex_unlock(&g_state_lock);
+    return rc;
+}
+
+EW_SDK_EXPORT int ew_module_configure_v1(const char *config_json) {
+    if (!config_json || !default_config(config_json)) return EW_ERR_INVALID_ARG;
+    return snapshot().bound_pid ? EW_OK : EW_ERR_NOT_INITIALIZED;
+}
+
+EW_SDK_EXPORT int ew_module_disable_v1(void) {
+    pthread_mutex_lock(&g_state_lock);
+    g_state.enabled = 0;
+    pthread_mutex_unlock(&g_state_lock);
+    return EW_OK;
+}
+
+EW_SDK_EXPORT int ew_module_status_v1(char *out_buf, size_t out_cap) {
+    if (!out_buf || !out_cap) return EW_ERR_INVALID_ARG;
+    struct observer_state state = snapshot();
+    const char *phase = !state.bound_pid ? "uninitialized" : (state.enabled ? "enabled" : "disabled");
+    int n = snprintf(out_buf, out_cap,
+        "{\"state\":\"%s\",\"initialized\":%s,\"enabled\":%s,\"activeHooks\":0,\"faultCount\":0,"
+        "\"capabilities\":%" PRIu64 ",\"config\":{},\"metrics\":{\"initCount\":%" PRIu64
+        ",\"shutdownCount\":%" PRIu64 "}}",
+        phase, state.bound_pid ? "true" : "false", state.enabled ? "true" : "false",
+        ew_module_descriptor_v1()->capabilities, state.init_count, state.shutdown_count);
+    if (n < 0 || (size_t)n >= out_cap) {
+        out_buf[0] = '\0';
+        return n < 0 ? EW_ERR_RUNTIME : EW_ERR_BUFFER_TOO_SMALL;
+    }
+    return EW_OK;
+}
+
+static int write_probe(const char *challenge, char *out_buf, size_t out_cap) {
     Dl_info info;
     memset(&info, 0, sizeof(info));
     if (dladdr((const void *)&ew_module_probe_v1, &info) == 0) return EW_ERR_RUNTIME;
@@ -157,14 +209,8 @@ EW_SDK_EXPORT int ew_module_probe_v1(const char *challenge, char *out_buf, size_
 #endif
 
     const ew_module_manifest_v1_t *desc = ew_module_descriptor_v1();
-    pthread_mutex_lock(&g_state_lock);
-    int is_init = g_initialized;
-    uint64_t inits = g_init_count;
-    uint64_t shutdowns = g_shutdown_count;
-    int32_t bound_pid = g_bound_pid;
-    char bound_target[256];
-    memcpy(bound_target, g_bound_target, sizeof(bound_target));
-    pthread_mutex_unlock(&g_state_lock);
+    struct observer_state state = snapshot();
+    const char *bound_target = state.bound_pid ? desc->target_bundle_id : "";
 
     char fbase[32];
     snprintf(fbase, sizeof(fbase), "0x%" PRIxPTR, (uintptr_t)info.dli_fbase);
@@ -177,10 +223,10 @@ EW_SDK_EXPORT int ew_module_probe_v1(const char *challenge, char *out_buf, size_
     if (append_kv_i64(&cursor, &remaining, "protocolVersion", 1, 1) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
     if (append_kv_u64(&cursor, &remaining, "sdkAbiVersion", desc->abi_version, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
     if (append_kv_u64(&cursor, &remaining, "capabilities", desc->capabilities, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_kv_bool(&cursor, &remaining, "initialized", is_init, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_kv_u64(&cursor, &remaining, "initCount", inits, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_kv_u64(&cursor, &remaining, "shutdownCount", shutdowns, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
-    if (append_kv_i64(&cursor, &remaining, "boundPid", bound_pid, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_bool(&cursor, &remaining, "initialized", state.bound_pid != 0, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_u64(&cursor, &remaining, "initCount", state.init_count, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_u64(&cursor, &remaining, "shutdownCount", state.shutdown_count, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
+    if (append_kv_i64(&cursor, &remaining, "boundPid", state.bound_pid, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
     if (append_kv_i64(&cursor, &remaining, "modulePid", (int64_t)getpid(), 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
     if (append_kv_u64(&cursor, &remaining, "moduleUid", (uint64_t)getuid(), 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
     if (append_kv_str(&cursor, &remaining, "architecture", arch, 0) != EW_OK) return EW_ERR_BUFFER_TOO_SMALL;
@@ -195,15 +241,25 @@ EW_SDK_EXPORT int ew_module_probe_v1(const char *challenge, char *out_buf, size_
     return EW_OK;
 }
 
-EW_SDK_EXPORT int ew_module_shutdown_v1(void) {
+EW_SDK_EXPORT int ew_module_probe_v1(const char *challenge, char *out_buf, size_t out_cap) {
+    if (!challenge || !*challenge || !out_buf || !out_cap) return EW_ERR_INVALID_ARG;
+    int rc = write_probe(challenge, out_buf, out_cap);
+    if (rc != EW_OK) out_buf[0] = '\0';
+    return rc;
+}
+
+EW_SDK_EXPORT int ew_module_unload_v1(void) {
     pthread_mutex_lock(&g_state_lock);
-    if (g_initialized) {
-        g_initialized = 0;
-        g_shutdown_count += 1;
-        g_bound_pid = 0;
-        g_bound_uid = 0;
-        g_bound_target[0] = 0;
+    /* Legacy probes can still read the per-image counters until dlclose. */
+    if (g_state.bound_pid) {
+        g_state.enabled = 0;
+        g_state.bound_pid = 0;
+        g_state.shutdown_count++;
     }
     pthread_mutex_unlock(&g_state_lock);
     return EW_OK;
+}
+
+EW_SDK_EXPORT int ew_module_shutdown_v1(void) {
+    return ew_module_unload_v1();
 }

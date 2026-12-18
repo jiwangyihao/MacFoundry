@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "org.extensionworkbench.example.minimal_observer",
+  "name": "Minimal Observer",
+  "version": "1.0.0",
+  "author": "ExtensionWorkbench",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "build/libew_example_observer_arm64e.dylib",
+  "targets": [{"bundleId": "com.apple.dock", "minOsVersion": "14.0"}],
+  "capabilities": ["observe"],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+  "defaultConfig": {}
+}

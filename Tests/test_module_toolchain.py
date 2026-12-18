@@ -411,6 +411,7 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
         for rel in (
             "Modules/DockZeroSlot/module.json",
             "Modules/WindowEnhancer/module.json",
+            "SDK/examples/minimal_observer/module.json",
             "SDK/examples/swift_observer/module.json",
         ):
             p = REPO_ROOT / rel
