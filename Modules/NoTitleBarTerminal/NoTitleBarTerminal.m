@@ -27,6 +27,8 @@ static NSDictionary *configuration;
 static NSMutableArray *observers;
 static NSHashTable<NSWindow *> *enteringFullScreen;
 static NSMapTable<NSWindow *, NSHashTable<NSButton *> *> *lights;
+// Keep the live scalar request, not the view: AppKit can discard a proxy while the title is hidden.
+static NSMapTable<NSWindow *, NSDictionary *> *proxyStates;
 static IMP originalOrder;
 static struct { IMP previous, replacement; } wordSetters[MF_HOOK_CAPACITY];
 static size_t wordSetterCount;
@@ -36,6 +38,12 @@ static int onMain(int (^operation)(void)) {
     __block int rc;
     dispatch_sync(dispatch_get_main_queue(), ^{ @autoreleasepool { rc = operation(); } });
     return rc;
+}
+
+static void updateWindow(NSWindow *window, NSNotificationName event);
+
+static void hideTitle(NSWindow *window) {
+    mfClaimBits(window, @selector(titleVisibility), @selector(setTitleVisibility:), NSUIntegerMax, NSWindowTitleHidden);
 }
 
 // Capture word-sized requests at the concrete implementation, before a subclass
@@ -51,8 +59,19 @@ static int ensureWordSetter(NSWindow *window, SEL getter, SEL setter) {
     IMP *previous = &wordSetters[wordSetterCount].previous;
     IMP replacement = imp_implementationWithBlock(^(NSWindow *receiver, NSUInteger requested) {
         NSUInteger effective = mfBeginRequest(receiver, getter, requested);
+        // AppKit only builds the document icon if the title is visible when Titled returns.
+        BOOL rebuilding = getter == @selector(styleMask) && pthread_main_np() && !applying &&
+            (effective & NSWindowStyleMaskTitled) && !(receiver.styleMask & NSWindowStyleMaskTitled) &&
+            [lights objectForKey:receiver] && receiver.representedURL;
+        if (rebuilding) mfReleaseProperty(receiver, @selector(titleVisibility));
         @try { ((void (*)(NSWindow *, SEL, NSUInteger))*previous)(receiver, setter, effective); }
-        @finally { mfEndRequest(receiver, getter); }
+        @finally {
+            mfEndRequest(receiver, getter);
+            if (rebuilding && [lights objectForKey:receiver]) {
+                hideTitle(receiver);
+                updateWindow(receiver, nil);
+            }
+        }
     });
     int rc = hookClass(owner, setter, replacement, previous);
     if (rc == EW_OK) wordSetters[wordSetterCount++].replacement = replacement;
@@ -69,11 +88,21 @@ static int claimFlag(id object, SEL getter, SEL setter, BOOL value) {
 static void releaseTitlebar(NSWindow *window) {
     NSHashTable *buttons = [lights objectForKey:window];
     if (!buttons) return;
+    NSNumber *proxyHidden = [proxyStates objectForKey:window][MF_FIELD("requested")];
+    [proxyStates removeObjectForKey:window];
+    // Restore title visibility before changing the style that rebuilds the titlebar.
     mfReleaseProperty(window, @selector(titleVisibility));
     mfReleaseProperty(window, @selector(titlebarAppearsTransparent));
     mfReleaseProperty(window, @selector(styleMask));
     mfReleaseProperty(window, @selector(isMovableByWindowBackground));
     for (NSButton *button in buttons.allObjects) mfReleaseProperty(button, @selector(isHidden));
+    if (proxyHidden && window.representedURL && window.titleVisibility == NSWindowTitleVisible &&
+            (window.styleMask & NSWindowStyleMaskTitled)) {
+        [window layoutIfNeeded];
+        NSButton *proxy = [window standardWindowButton:NSWindowDocumentIconButton];
+        if (proxy && ![buttons containsObject:proxy] && proxy.hidden != proxyHidden.boolValue)
+            proxy.hidden = proxyHidden.boolValue;
+    }
     [lights removeObjectForKey:window];
 }
 
@@ -92,6 +121,14 @@ static int hideButtons(NSWindow *window, NSHashTable *buttons) {
         int rc = claimFlag(button, @selector(isHidden), @selector(setHidden:), YES);
         if (rc != EW_OK) return rc;
         [buttons addObject:button];
+        if (kinds[i] == NSWindowDocumentIconButton) {
+            NSDictionary *prior = [proxyStates objectForKey:window];
+            NSDictionary *state = objc_getAssociatedObject(button, mfScalarKey(@selector(isHidden)));
+            // A replacement's default is not a host request. Route the previous request
+            // through the cooperating setter while our claim still keeps the button hidden.
+            if (prior && prior != state) button.hidden = [prior[MF_FIELD("requested")] boolValue];
+            [proxyStates setObject:state forKey:window];
+        }
     }
     return EW_OK;
 }
@@ -127,7 +164,7 @@ static int applyWindow(NSWindow *window, BOOL reconfigure) {
             if (rc != EW_OK) return rc;
             // Keep Titled, Resizable and the native tab group intact.
             mfClaimBits(window, @selector(styleMask), @selector(setStyleMask:), 0, NSWindowStyleMaskFullSizeContentView);
-            mfClaimBits(window, @selector(titleVisibility), @selector(setTitleVisibility:), NSUIntegerMax, NSWindowTitleHidden);
+            hideTitle(window);
             rc = claimFlag(window, @selector(titlebarAppearsTransparent), @selector(setTitlebarAppearsTransparent:), YES);
             if (rc != EW_OK) return rc;
         }
@@ -171,6 +208,7 @@ static int install(void) {
     observers = [NSMutableArray array];
     enteringFullScreen = [NSHashTable weakObjectsHashTable];
     lights = [NSMapTable weakToStrongObjectsMapTable];
+    proxyStates = [NSMapTable weakToStrongObjectsMapTable];
     for (NSNotificationName name in @[NSWindowDidUpdateNotification, NSWindowDidBecomeKeyNotification,
             NSWindowWillCloseNotification, NSWindowWillEnterFullScreenNotification,
             NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification]) {
@@ -189,6 +227,7 @@ static int stop(void) {
     enteringFullScreen = nil;
     for (NSWindow *window in lights.keyEnumerator.allObjects) releaseTitlebar(window);
     lights = nil;
+    proxyStates = nil;
     mfReleaseClaims();
     // A foreign hook may prevent unlinking. Leave its predecessors alive, but
     // no half-applied appearance or observers, until teardown can be retried.

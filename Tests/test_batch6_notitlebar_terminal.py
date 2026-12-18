@@ -188,12 +188,31 @@ static const NSWindowStyleMask documentStyle = NSWindowStyleMaskTitled | NSWindo
     NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
 static const NSWindowStyleMask fullSize = NSWindowStyleMaskFullSizeContentView;
 
-static NSWindow *document(Class cls) {
+static void pumpAppKit(void) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    [NSApp updateWindows];
+}
+
+// AppKit may publish a replacement on a later turn. Never repair the button under test.
+static NSButton *awaitProxy(NSWindow *w, BOOL requireVisible) {
+    NSButton *proxy = [w standardWindowButton:NSWindowDocumentIconButton];
+    if (proxy && (!requireVisible || !proxy.hidden)) return proxy;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    [w display];
+    while ((!proxy || (requireVisible && proxy.hidden)) && deadline.timeIntervalSinceNow > 0) @autoreleasepool {
+        pumpAppKit();
+        proxy = [w standardWindowButton:NSWindowDocumentIconButton];
+    }
+    return proxy;
+}
+
+static NSWindow *document(Class cls, NSURL *url) {
     NSWindow *w = [[cls alloc] initWithContentRect:NSMakeRect(-30000, -30000, 460, 240)
         styleMask:documentStyle backing:NSBackingStoreBuffered defer:NO];
     w.releasedWhenClosed = NO;
     w.alphaValue = 0;
     w.title = @"Terminal fixture";
+    if (url) w.representedURL = url;
     w.hasShadow = YES;
     w.movableByWindowBackground = NO;
     w.titlebarAppearsTransparent = NO;
@@ -201,13 +220,30 @@ static NSWindow *document(Class cls) {
     if (![w isKindOfClass:NSPanel.class]) {
         [w orderBack:nil];
         [w setFrameOrigin:NSMakePoint(-30000, -30000)];
+        if (url) {
+            [w display];
+            NSButton *proxy = awaitProxy(w, NO);
+            CHECK(proxy);
+            proxy.hidden = NO; // Establish the host preference only at initial creation.
+        }
         CHECK(w.visible);
         for (NSScreen *screen in NSScreen.screens) CHECK(!NSIntersectsRect(w.frame, screen.frame));
     }
     return w;
 }
 
-static void checkChrome(NSWindow *w, BOOL hidden, BOOL drag, BOOL shadow) {
+#define checkChrome(...) checkChromeAt(__LINE__, __VA_ARGS__)
+static void checkChromeAt(int caller, NSWindow *w, BOOL hidden, BOOL drag, BOOL shadow) {
+    BOOL documentWindow = [w isKindOfClass:FastPathWindow.class];
+    NSButton *proxy = nil;
+    if (documentWindow || w.representedURL) {
+        proxy = hidden ? [w standardWindowButton:NSWindowDocumentIconButton] : awaitProxy(w, YES);
+        fprintf(stderr, "checkChrome caller=%d hidden=%d titleVisibility=%ld representedURL=%d proxy=%p proxy.hidden=%d\n",
+            caller, hidden, (long)w.titleVisibility, w.representedURL != nil, proxy, proxy ? proxy.hidden : -1);
+        CHECK(w.representedURL);
+        // AppKit may remove the proxy entirely when hiding a title, then rebuild it.
+        CHECK(hidden ? (!proxy || proxy.hidden) : (proxy && !proxy.hidden));
+    }
     CHECK(w.styleMask == (documentStyle | (hidden ? fullSize : 0)));
     CHECK(w.titleVisibility == (hidden ? NSWindowTitleHidden : NSWindowTitleVisible));
     CHECK(w.titlebarAppearsTransparent == hidden);
@@ -217,11 +253,6 @@ static void checkChrome(NSWindow *w, BOOL hidden, BOOL drag, BOOL shadow) {
         NSButton *button = [w standardWindowButton:kind];
         CHECK(button && button.hidden == hidden);
     }
-    if (w.representedURL) {
-        NSButton *proxy = [w standardWindowButton:NSWindowDocumentIconButton];
-        // AppKit may remove the proxy entirely when hiding a title, then rebuild it.
-        CHECK(hidden ? (!proxy || proxy.hidden) : (proxy && !proxy.hidden));
-    }
 }
 
 int main(int argc, const char **argv) {
@@ -230,20 +261,18 @@ int main(int argc, const char **argv) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSWindow setAllowsAutomaticWindowTabbing:NO];
-        FastPathWindow *w = (FastPathWindow *)document(FastPathWindow.class);
         NSURL *directory = [NSURL fileURLWithPath:NSHomeDirectory() isDirectory:YES];
-        w.representedURL = directory;
-        [w standardWindowButton:NSWindowDocumentIconButton].hidden = NO;
-        NSWindow *floating = document(AuxiliaryWindow.class);
+        FastPathWindow *w = (FastPathWindow *)document(FastPathWindow.class, directory);
+        NSWindow *floating = document(AuxiliaryWindow.class, nil);
         floating.level = NSFloatingWindowLevel;
-        NSWindow *parent = document(OffscreenWindow.class);
-        NSWindow *sheet = document(OffscreenWindow.class);
+        NSWindow *parent = document(OffscreenWindow.class, nil);
+        NSWindow *sheet = document(OffscreenWindow.class, nil);
         [sheet orderOut:nil];
         sheet.animationBehavior = NSWindowAnimationBehaviorNone;
         [parent beginSheet:sheet completionHandler:nil];
         CHECK(sheet.isSheet && ![sheet isKindOfClass:NSPanel.class]);
         NSArray *sheetBefore = appearance(sheet), *floatingBefore = appearance(floating);
-        NSWindow *panel = document(NSPanel.class);
+        NSWindow *panel = document(NSPanel.class, nil);
         checkChrome(w, NO, NO, YES);
         NSView *content = w.contentView;
         void *image = dlopen(argv[1], RTLD_LOCAL | RTLD_NOW);
@@ -359,11 +388,33 @@ int main(int argc, const char **argv) {
             [sheet close];
             [parent close];
             [floating close];
+            // Let AppKit retire the original proxy. Its last host request must follow
+            // the document, even when the replacement defaults to the opposite value.
+            NSButton *first = [w standardWindowButton:NSWindowDocumentIconButton];
+            CHECK(enable(NULL) == EW_OK);
+            first.hidden = YES;
+            [w display];
+            pumpAppKit();
+            checkChrome(w, YES, YES, NO);
+            CHECK(disable() == EW_OK);
+            NSButton *restoredProxy = awaitProxy(w, NO);
+            CHECK(first.hidden && restoredProxy && restoredProxy.hidden);
+            CHECK(enable(NULL) == EW_OK);
+            restoredProxy.hidden = NO;
+            CHECK(restoredProxy.hidden);
+            w.styleMask = documentStyle & ~NSWindowStyleMaskTitled;
+            w.styleMask = documentStyle;
+            [w display];
+            pumpAppKit();
+            checkChrome(w, YES, YES, NO);
+            CHECK(disable() == EW_OK);
+            checkChrome(w, NO, NO, YES);
+            CHECK([w.representedURL isEqual:directory]);
             NSButton *originalProxy = [w standardWindowButton:NSWindowDocumentIconButton];
             CHECK(enable(NULL) == EW_OK);
-            NSWindow *other = document(OffscreenWindow.class);
+            NSWindow *other = document(OffscreenWindow.class, nil);
             checkChrome(other, YES, YES, NO);
-            NSWindow *tab = document(OffscreenWindow.class);
+            NSWindow *tab = document(OffscreenWindow.class, nil);
             [other addTabbedWindow:tab ordered:NSWindowBelow];
             CHECK([other.tabbedWindows containsObject:tab] && [tab.tabbedWindows containsObject:other]);
             CHECK(status(buffer, sizeof(buffer)) == EW_OK);
