@@ -1,0 +1,294 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+#import <AppKit/AppKit.h>
+#include <dlfcn.h>
+#include <ew_module_sdk.h>
+#include <pthread.h>
+#include <string.h>
+#include <unistd.h>
+
+#define MODULE_ID "com.macfoundry.no-titlebar-terminal"
+#define TARGET_ID "com.apple.Terminal"
+#define FIXTURE_ID "com.macfoundry.ecosystem.batch2-fixture"
+#define MF_HOOK_CAPACITY 64
+#include "../NoShadows/CooperativeHooks.h"
+#include "../NoShadows/ScalarOwnership.h"
+#include "../MEMiniMe/BooleanSetters.h"
+
+EW_DEFINE_MODULE_V1(MODULE_ID, "1.0.0", "MacFoundry", "MPL-2.0", TARGET_ID,
+    EW_CAP_OBSERVE | EW_CAP_HOOK_WINDOW | EW_CAP_CONFIG_IPC,
+    "Full-size Terminal content with reversible titlebar, background dragging and shadow controls")
+
+static BOOL initialized, enabled, applying;
+static int lastError;
+static NSDictionary *configuration;
+static NSMutableArray *observers;
+static NSHashTable<NSWindow *> *enteringFullScreen;
+static NSMapTable<NSWindow *, NSHashTable<NSButton *> *> *lights;
+static IMP originalStyle, originalVisibility, originalOrder;
+
+static int onMain(int (^operation)(void)) {
+    if (pthread_main_np()) { @autoreleasepool { return operation(); } }
+    __block int rc;
+    dispatch_sync(dispatch_get_main_queue(), ^{ @autoreleasepool { rc = operation(); } });
+    return rc;
+}
+
+// NSWindowStyleMask and NSWindowTitleVisibility are word-sized, not BOOLs.
+static void setStyle(NSWindow *window, SEL cmd, NSWindowStyleMask requested) {
+    NSWindowStyleMask effective = mfBeginRequest(window, @selector(styleMask), requested);
+    @try { ((void (*)(NSWindow *, SEL, NSWindowStyleMask))originalStyle)(window, cmd, effective); }
+    @finally { mfEndRequest(window, @selector(styleMask)); }
+}
+
+static void setVisibility(NSWindow *window, SEL cmd, NSWindowTitleVisibility requested) {
+    NSWindowTitleVisibility effective = mfBeginRequest(window, @selector(titleVisibility), requested);
+    @try { ((void (*)(NSWindow *, SEL, NSWindowTitleVisibility))originalVisibility)(window, cmd, effective); }
+    @finally { mfEndRequest(window, @selector(titleVisibility)); }
+}
+
+static int claimFlag(id object, SEL getter, SEL setter, BOOL value) {
+    int rc = mfEnsureBooleanSetter(object, getter, setter);
+    if (rc == EW_OK) mfClaimBits(object, getter, setter, !value, value);
+    return rc;
+}
+
+static void releaseTitlebar(NSWindow *window) {
+    NSHashTable *buttons = [lights objectForKey:window];
+    if (!buttons) return;
+    mfReleaseProperty(window, @selector(titleVisibility));
+    mfReleaseProperty(window, @selector(titlebarAppearsTransparent));
+    mfReleaseProperty(window, @selector(styleMask));
+    mfReleaseProperty(window, @selector(isMovableByWindowBackground));
+    for (NSButton *button in buttons) mfReleaseProperty(button, @selector(isHidden));
+    [lights removeObjectForKey:window];
+}
+
+static void releaseWindow(NSWindow *window) {
+    releaseTitlebar(window);
+    mfReleaseProperty(window, @selector(hasShadow));
+}
+
+static int hideButtons(NSWindow *window, NSHashTable *buttons) {
+    // Terminal's current-directory proxy can otherwise float over the first line of text.
+    static const NSWindowButton kinds[] = {NSWindowCloseButton, NSWindowMiniaturizeButton,
+                                           NSWindowZoomButton, NSWindowDocumentIconButton};
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); ++i) {
+        NSButton *button = [window standardWindowButton:kinds[i]];
+        if (!button || (button.hidden && [buttons containsObject:button])) continue;
+        int rc = claimFlag(button, @selector(isHidden), @selector(setHidden:), YES);
+        if (rc != EW_OK) return rc;
+        [buttons addObject:button];
+    }
+    return EW_OK;
+}
+
+static BOOL eligible(NSWindow *window) {
+    NSWindowStyleMask mask = window.styleMask;
+    return ![window isKindOfClass:NSPanel.class] && (mask & NSWindowStyleMaskTitled) &&
+        !(mask & NSWindowStyleMaskFullScreen) && ![enteringFullScreen containsObject:window];
+}
+
+static int applyWindow(NSWindow *window, BOOL reconfigure) {
+    if (!eligible(window)) {
+        releaseWindow(window);
+        return EW_OK;
+    }
+    NSHashTable *buttons = [lights objectForKey:window];
+    if (buttons && !reconfigure) return hideButtons(window, buttons);
+    if ([configuration[@"hideTitleBar"] boolValue]) {
+        if (!buttons) {
+            buttons = [NSHashTable weakObjectsHashTable];
+            [lights setObject:buttons forKey:window];
+            // Claim the original buttons before AppKit can rebuild the titlebar. Later
+            // updates also cover buttons created when joining or leaving a tab group.
+            int rc = hideButtons(window, buttons);
+            if (rc != EW_OK) return rc;
+            // Keep Titled, Resizable and the native tab group intact.
+            mfClaimBits(window, @selector(styleMask), @selector(setStyleMask:), 0, NSWindowStyleMaskFullSizeContentView);
+            mfClaimBits(window, @selector(titleVisibility), @selector(setTitleVisibility:), NSUIntegerMax, NSWindowTitleHidden);
+            rc = claimFlag(window, @selector(titlebarAppearsTransparent), @selector(setTitlebarAppearsTransparent:), YES);
+            if (rc != EW_OK) return rc;
+        }
+        if ([configuration[@"movableByBackground"] boolValue]) {
+            int rc = claimFlag(window, @selector(isMovableByWindowBackground), @selector(setMovableByWindowBackground:), YES);
+            if (rc != EW_OK) return rc;
+        } else mfReleaseProperty(window, @selector(isMovableByWindowBackground));
+        int rc = hideButtons(window, buttons);
+        if (rc != EW_OK) return rc;
+    } else releaseTitlebar(window);
+    if ([configuration[@"hideShadow"] boolValue])
+        return claimFlag(window, @selector(hasShadow), @selector(setHasShadow:), NO);
+    mfReleaseProperty(window, @selector(hasShadow));
+    return EW_OK;
+}
+
+static void updateWindow(NSWindow *window, NSNotificationName event) {
+    if (!pthread_main_np() || !enabled || applying) return;
+    applying = YES;
+    if ([event isEqual:NSWindowWillCloseNotification] || [event isEqual:NSWindowWillEnterFullScreenNotification]) {
+        if ([event isEqual:NSWindowWillEnterFullScreenNotification]) [enteringFullScreen addObject:window];
+        else [enteringFullScreen removeObject:window];
+        releaseWindow(window);
+    } else {
+        if ([event isEqual:NSWindowDidEnterFullScreenNotification] || [event isEqual:NSWindowDidExitFullScreenNotification])
+            [enteringFullScreen removeObject:window];
+        int rc = applyWindow(window, NO);
+        if (rc != EW_OK) { releaseWindow(window); lastError = rc; }
+    }
+    applying = NO;
+}
+
+static void orderWindow(NSWindow *window, SEL cmd, NSWindowOrderingMode mode, NSInteger relative) {
+    ((void (*)(NSWindow *, SEL, NSWindowOrderingMode, NSInteger))originalOrder)(window, cmd, mode, relative);
+    if (mode != NSWindowOut) updateWindow(window, nil);
+}
+
+static int install(void) {
+    int rc = hookClass(NSWindow.class, @selector(setStyleMask:), (IMP)setStyle, &originalStyle);
+    if (rc == EW_OK) rc = hookClass(NSWindow.class, @selector(setTitleVisibility:), (IMP)setVisibility, &originalVisibility);
+    if (rc == EW_OK) rc = hookClass(NSWindow.class, @selector(orderWindow:relativeTo:), (IMP)orderWindow, &originalOrder);
+    if (rc != EW_OK) return rc;
+    observers = [NSMutableArray array];
+    enteringFullScreen = [NSHashTable weakObjectsHashTable];
+    lights = [NSMapTable weakToStrongObjectsMapTable];
+    for (NSNotificationName name in @[NSWindowDidUpdateNotification, NSWindowDidBecomeKeyNotification,
+            NSWindowWillCloseNotification, NSWindowWillEnterFullScreenNotification,
+            NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification]) {
+        id token = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
+            usingBlock:^(NSNotification *note) { updateWindow(note.object, note.name); }];
+        [observers addObject:token];
+    }
+    enabled = YES;
+    return EW_OK;
+}
+
+static int stop(void) {
+    int rc = canRevertHooks();
+    if (rc != EW_OK) return rc;
+    enabled = NO;
+    for (id token in observers) [NSNotificationCenter.defaultCenter removeObserver:token];
+    observers = nil;
+    enteringFullScreen = nil;
+    for (NSWindow *window in lights.keyEnumerator.allObjects) releaseTitlebar(window);
+    lights = nil;
+    mfReleaseClaims();
+    revertHooks();
+    mfDisposeBooleanSetters();
+    lastError = EW_OK;
+    return EW_OK;
+}
+
+int ew_module_init_v1(const ew_host_context_v1_t *ctx) {
+    if (!ctx) return EW_ERR_INVALID_ARG;
+    if (ctx->abi_version != EW_MODULE_SDK_ABI_VERSION || ctx->struct_size < sizeof(*ctx)) return EW_ERR_ABI_MISMATCH;
+    const char *target = ctx->target_bundle_id;
+    if (!target || ctx->host_pid != getpid() || ctx->host_uid != getuid()) return EW_ERR_INVALID_ARG;
+    uint64_t required = ew_module_descriptor_v1()->capabilities;
+    if ((strcmp(target, TARGET_ID) && strcmp(target, FIXTURE_ID)) ||
+        (ctx->granted_capabilities & required) != required) return EW_ERR_CAPABILITY_DENIED;
+    return onMain(^int{
+        if (initialized) return EW_ERR_ALREADY_INITIALIZED;
+        if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@(target)]) return EW_ERR_CAPABILITY_DENIED;
+        if (!NSApp) return EW_ERR_NOT_SUPPORTED;
+        configuration = @{@"hideTitleBar":@YES, @"movableByBackground":@YES, @"hideShadow":@NO};
+        initialized = YES;
+        return EW_OK;
+    });
+}
+
+static int configure(const char *json, BOOL activate) {
+    if (!initialized) return EW_ERR_NOT_INITIALIZED;
+    if (activate && enabled) return EW_ERR_ALREADY_ENABLED;
+    NSDictionary *previous = configuration;
+    if (json && *json) {
+        NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+        NSDictionary *patch = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if (![patch isKindOfClass:NSDictionary.class]) return EW_ERR_INVALID_ARG;
+        for (NSString *key in patch) {
+            if (!previous[key] || CFGetTypeID((__bridge CFTypeRef)patch[key]) != CFBooleanGetTypeID())
+                return EW_ERR_INVALID_ARG;
+        }
+        NSMutableDictionary *next = [previous mutableCopy];
+        [next addEntriesFromDictionary:patch];
+        configuration = next;
+    } else if (!activate) return EW_ERR_INVALID_ARG;
+    if (!activate && !enabled) return EW_OK;
+    applying = YES;
+    int rc = activate ? install() : EW_OK;
+    if (rc == EW_OK) {
+        for (NSWindow *window in NSApp.windows) {
+            rc = applyWindow(window, YES);
+            if (rc != EW_OK) break;
+        }
+    }
+    applying = NO;
+    if (rc != EW_OK) {
+        configuration = previous;
+        int undo = stop();
+        if (undo != EW_OK) return undo;
+    }
+    lastError = rc;
+    return rc;
+}
+
+int ew_module_enable_v1(const char *json) { return onMain(^int{ return configure(json, YES); }); }
+int ew_module_configure_v1(const char *json) { return onMain(^int{ return configure(json, NO); }); }
+int ew_module_disable_v1(void) { return onMain(^int{ return stop(); }); }
+int ew_module_unload_v1(void) {
+    return onMain(^int{
+        int rc = stop();
+        if (rc == EW_OK) { configuration = nil; initialized = NO; }
+        return rc;
+    });
+}
+int ew_module_shutdown_v1(void) { return ew_module_unload_v1(); }
+
+static int writeJSON(NSDictionary *payload, char *out, size_t capacity) {
+    if (!out || !capacity) return EW_ERR_INVALID_ARG;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (!data) return EW_ERR_RUNTIME;
+    if (data.length >= capacity) return EW_ERR_BUFFER_TOO_SMALL;
+    memcpy(out, data.bytes, data.length);
+    out[data.length] = 0;
+    return EW_OK;
+}
+
+int ew_module_status_v1(char *out, size_t capacity) {
+    return onMain(^int{
+        NSMutableArray *windows = [NSMutableArray array];
+        for (NSWindow *window in NSApp.windows) {
+            if (!window.visible || !eligible(window)) continue;
+            NSUInteger hidden = 0;
+            for (NSWindowButton kind = NSWindowCloseButton; kind <= NSWindowZoomButton; ++kind)
+                hidden += [window standardWindowButton:kind].hidden;
+            [windows addObject:@{@"windowNumber":@(window.windowNumber), @"styleMask":@(window.styleMask),
+                @"titleVisibility":@(window.titleVisibility), @"titlebarAppearsTransparent":@(window.titlebarAppearsTransparent),
+                @"movableByWindowBackground":@(window.movableByWindowBackground), @"hasShadow":@(window.hasShadow),
+                @"hiddenButtons":@(hidden)}];
+        }
+        NSString *state = !initialized ? @"uninitialized" : !enabled ? @"disabled" : lastError ? @"error" : @"enabled";
+        return writeJSON(@{@"state":state, @"configuration":configuration ?: @{}, @"lastError":@(lastError),
+            @"activeHooks":@(hookCount), @"faultCount":@0, @"metrics":@{@"windows":windows}}, out, capacity);
+    });
+}
+
+int ew_module_probe_v1(const char *challenge, char *out, size_t capacity) {
+    @autoreleasepool {
+        if (!challenge || !*challenge) return EW_ERR_INVALID_ARG;
+        NSString *nonce = [NSString stringWithUTF8String:challenge];
+        if (!nonce) return EW_ERR_INVALID_ARG;
+        Dl_info info;
+        if (!dladdr((void *)&ew_module_probe_v1, &info)) return EW_ERR_RUNTIME;
+#if defined(__arm64e__)
+        NSString *arch = @"arm64e";
+#else
+        NSString *arch = @"arm64";
+#endif
+        return writeJSON(@{@"protocolVersion":@1, @"sdkAbiVersion":@1, @"moduleId":@MODULE_ID,
+            @"modulePid":@(getpid()), @"moduleUid":@(getuid()), @"architecture":arch, @"challenge":nonce,
+            @"dliFname":@(info.dli_fname), @"dliFbase":[NSString stringWithFormat:@"%p", info.dli_fbase]}, out, capacity);
+    }
+}

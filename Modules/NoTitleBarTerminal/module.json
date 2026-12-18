@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.no-titlebar-terminal",
+  "name": "MacFoundry No Title Bar Terminal",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "abiVersion": 1,
+  "entryDylib": "libNoTitleBarTerminal.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.Terminal",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "description": "Hide Terminal window chrome while retaining native tabs, resizing and optional background dragging.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "hideTitleBar": {
+        "type": "boolean",
+        "default": true
+      },
+      "movableByBackground": {
+        "type": "boolean",
+        "default": true
+      },
+      "hideShadow": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "defaultConfig": {
+    "hideTitleBar": true,
+    "movableByBackground": true,
+    "hideShadow": false
+  }
+}
