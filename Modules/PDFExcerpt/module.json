@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.pdf-excerpt",
+  "name": "MacFoundry PDFExcerpt",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libPDFExcerpt.dylib",
+  "targets": [
+    {"bundleId": "com.apple.Preview", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "description": "Copy a PDF selection with its page and source as Markdown or plain text.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "format": {"type": "string", "enum": ["markdown", "plain"], "default": "markdown"},
+      "includePageNumber": {"type": "boolean", "default": true},
+      "includeSourcePath": {"type": "boolean", "default": true},
+      "menuTitle": {"type": "string", "minLength": 1, "maxLength": 80, "default": "Copy PDF Excerpt"}
+    }
+  },
+  "defaultConfig": {
+    "format": "markdown",
+    "includePageNumber": true,
+    "includeSourcePath": true,
+    "menuTitle": "Copy PDF Excerpt"
+  }
+}
