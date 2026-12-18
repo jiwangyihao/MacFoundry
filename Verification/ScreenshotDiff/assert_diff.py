@@ -10,6 +10,7 @@ RGBA in the common rectangle, with no scaling or compositing. Boxes are inclusiv
 SHA-256 assertions always cover the original files, independent of the ROI.
 """
 import argparse
+from fractions import Fraction
 import hashlib
 import io
 import json
@@ -130,6 +131,7 @@ def _decode_png(data):
         raise ValueError('interlaced PNG is not supported')
     idat = []
     ended = False
+    samples = None
     transparent = None
     for kind, payload in chunks:
         if kind == b'IDAT':
@@ -139,9 +141,10 @@ def _decode_png(data):
             continue
         ended = bool(idat)
         if kind == b'tRNS':
-            if ended or transparent is not None or color not in (0, 2) or len(payload) != 2 * channels:
+            if ended or samples is not None or color not in (0, 2) or len(payload) != 2 * channels:
                 raise ValueError('invalid PNG transparency chunk')
-            transparent = bytes(struct.unpack('>' + 'H' * channels, payload))
+            samples = struct.unpack('>' + 'H' * channels, payload)
+            transparent = None if any(v > 255 for v in samples) else bytes(samples)
         elif kind != b'PLTE' and not kind[0] & 32:
             raise ValueError(f'unexpected critical PNG chunk {kind!r}')
     if not idat:
@@ -150,6 +153,9 @@ def _decode_png(data):
         rgba = _decode_rows(idat, width, height, channels, transparent)
     else:
         with Image.open(io.BytesIO(data), formats=('PNG',)) as image:
+            if samples is not None and transparent is None:
+                # An out-of-range key cannot match; never truncate it to eight bits.
+                image.info.pop('transparency', None)
             rgba = (image if image.mode == 'RGBA' else image.convert('RGBA')).tobytes()
     return width, height, rgba
 
@@ -260,15 +266,26 @@ def compare(a, b, *, roi=None, channel_threshold=24, min_changed_px=0, max_chang
     return result
 
 
-def _chroma_sum(image, roi):
-    return sum(max(r, g, b) - min(r, g, b) for row in _rows(image, roi)
-               for r, g, b in struct.iter_unpack('3Bx', row))
+def _mean_chroma(image, roi):
+    total = count = 0
+    for row in _rows(image, roi):
+        for r, g, b, alpha in struct.iter_unpack('4B', row):
+            if alpha:
+                total += max(r, g, b) - min(r, g, b)
+                count += 1
+    # Preserve exact means until comparing ratios, even with different visible areas.
+    return Fraction(total, count) if count else None
 
 
 def triplet(before, after, unloaded, *, roi=None, channel_threshold=24, min_effect_px=1,
             min_effect_strong_px=0, max_restore_px=0, expect_identical_restore=False,
-            expect_desaturated_after=False):
+            expect_desaturated_after=False, min_chroma_drop_ratio=0.5,
+            max_chroma_restore_drift=0.05):
     """Require a visible effect, a change at unload and a return to the baseline."""
+    if not 0 < min_chroma_drop_ratio <= 1:
+        raise ValueError('--min-chroma-drop-ratio must be in (0, 1]')
+    if not 0 <= max_chroma_restore_drift <= 1:
+        raise ValueError('--max-chroma-restore-drift must be in [0, 1]')
     before = load_png(before)
     after = load_png(after, before)
     unloaded = load_png(unloaded, before)
@@ -284,16 +301,25 @@ def triplet(before, after, unloaded, *, roi=None, channel_threshold=24, min_effe
     failures = [f'{pair}: {reason}' for pair, metrics in result.items() for reason in metrics['failures']]
     if expect_desaturated_after:
         area = _clip(roi, before, after, unloaded)
-        count = area[2] * area[3]
-        base = _chroma_sum(before, area)
-        effect = _chroma_sum(after, area)
-        restored = base if unloaded is before else _chroma_sum(unloaded, area)
-        result['meanChroma'] = {'before': base / count, 'after': effect / count,
-                                'unloaded': restored / count, 'roi': area}
-        if not base or effect * 10 > base * 9:
-            failures.append('meanChroma: after must drop at least 10% from a nonzero baseline')
-        if abs(restored - base) * 20 > base:
-            failures.append('meanChroma: unloaded must be within 5% of baseline')
+        base = _mean_chroma(before, area)
+        effect = base if after is before else _mean_chroma(after, area)
+        restored = base if unloaded is before else _mean_chroma(unloaded, area)
+        means = {'roi': area}
+        for state, mean in (('before', base), ('after', effect), ('unloaded', restored)):
+            means[state] = float(mean) if mean is not None else None
+            if mean is None:
+                failures.append(f'meanChroma: {state} ROI has no nontransparent pixels')
+        result['meanChroma'] = means
+        if base == 0:
+            failures.append('meanChroma: baseline chroma is zero')
+        if base and effect is not None:
+            drop = float((base - effect) / base)
+            if drop < min_chroma_drop_ratio:
+                failures.append(f'meanChroma: after drop {drop:g} < minimum {min_chroma_drop_ratio:g}')
+        if base and restored is not None:
+            drift = float(abs(restored - base) / base)
+            if drift > max_chroma_restore_drift:
+                failures.append(f'meanChroma: unloaded drift {drift:g} > maximum {max_chroma_restore_drift:g}')
     result.update(passed=not failures, failures=failures)
     return result
 
@@ -311,6 +337,10 @@ def _arguments(argv):
     # argparse otherwise treats a signed tuple such as -8,0 as another option.
     args = iter(argv)
     for arg in args:
+        if arg == '--':
+            yield arg
+            yield from args
+            return
         if arg in ('--roi', '--expect-size-delta'):
             yield arg + '=' + next(args, '')
         else:
@@ -338,7 +368,11 @@ def main(argv=None):
     states.add_argument('--max-restore-px', type=int, default=0)
     states.add_argument('--expect-identical-restore', action='store_true', help='require equal file SHA-256')
     states.add_argument('--expect-desaturated-after', action='store_true',
-                        help='mean RGB range must fall by at least 10%% and recover to within 5%%')
+                        help='check mean RGB range of nontransparent pixels in each state')
+    states.add_argument('--min-chroma-drop-ratio', type=float, default=0.5,
+                        help='minimum relative drop from baseline in (0, 1] (default: %(default)s)')
+    states.add_argument('--max-chroma-restore-drift', type=float, default=0.05,
+                        help='maximum relative drift from baseline in [0, 1] (default: %(default)s)')
     for command in (pair, states):
         command.add_argument('--roi', type=_numbers(4), metavar='X,Y,W,H', help='clip to common bounds')
         command.add_argument('--channel-threshold', type=int, default=24,

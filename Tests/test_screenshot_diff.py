@@ -69,7 +69,9 @@ class ScreenshotDiffTests(unittest.TestCase):
         return self.write(name, png(len(rows[0]) // 4, len(rows), raw, extra=extra))
 
     def cli(self, status, *args):
-        run = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, timeout=10)
+        python = [sys.executable, '-S'] if sys.flags.no_site else [sys.executable]
+        run = subprocess.run([*python, SCRIPT, *args], cwd=self.root, capture_output=True,
+                             text=True, timeout=10)
         self.assertEqual(run.returncode, status, (run.stdout, run.stderr))
         if status == 2:
             self.assertIn('error:', run.stderr)
@@ -116,6 +118,18 @@ class ScreenshotDiffTests(unittest.TestCase):
                 data = png(2, 2, raw, color=color, extra=chunk(b'tRNS', b'\0\x0a' * len(sample)))
                 image = diff.load_png(self.write('transparent.png', data))
                 self.assertEqual(image.rgba, (bytes((10, 10, 10, 0)) + BLACK) * 2)
+
+    def test_out_of_range_transparency_never_matches_8_bit_samples(self):
+        decoders = (None, diff.Image) if diff.Image is not None else (None,)
+        for color, key, pixel in ((0, (256,), b'\0'), (2, (0, 65535, 0), b'\0\xff\0')):
+            transparency = chunk(b'tRNS', struct.pack('>' + 'H' * len(key), *key))
+            path = self.write('key.png', png(1, 1, b'\0' + pixel, color=color, extra=transparency))
+            for decoder in decoders:
+                with self.subTest(color=color, decoder=decoder), patch.object(diff, 'Image', decoder):
+                    self.assertEqual(diff.load_png(path).rgba, pixel * (3 if color == 0 else 1) + b'\xff')
+            duplicate = png(1, 1, b'\0' + pixel, color=color, extra=transparency * 2)
+            with self.assertRaisesRegex(ValueError, 'transparency'):
+                diff.load_png(self.write('duplicate.png', duplicate))
 
     @patch.object(diff, 'Image', None)
     def test_stdlib_rejects_corruption_and_unsupported_pngs(self):
@@ -215,18 +229,76 @@ class ScreenshotDiffTests(unittest.TestCase):
 
         options = dict(roi=(1, 0, 1, 1), expect_desaturated_after=True, max_restore_px=1)
         base = frame(100)
-        result = diff.triplet(base, frame(90), frame(95), **options)
+        result = diff.triplet(base, frame(50), frame(95), **options)
         self.assertTrue(result['passed'], result['failures'])
-        self.assertEqual(result['meanChroma'], {'before': 100, 'after': 90, 'unloaded': 95,
+        self.assertEqual(result['meanChroma'], {'before': 100, 'after': 50, 'unloaded': 95,
                                                 'roi': [1, 0, 1, 1]})
-        for effect, restored in ((91, 100), (120, 100), (80, 94), (80, 106)):
+        for effect, restored in ((51, 100), (85, 100), (120, 100), (49, 94), (49, 106)):
             with self.subTest(effect=effect, restored=restored):
                 failed = diff.triplet(base, frame(effect), frame(restored), **options)
                 self.assertFalse(failed['passed'])
                 self.assertIn('meanChroma', failed['failures'][0])
         gray = self.rgba('gray.png', GRAY)
         black = self.rgba('black.png', BLACK)
-        self.assertFalse(diff.triplet(gray, black, gray, expect_desaturated_after=True)['passed'])
+        failed = diff.triplet(gray, black, gray, expect_desaturated_after=True)
+        self.assertFalse(failed['passed'])
+        self.assertIn('baseline chroma is zero', failed['failures'][0])
+
+    def test_chroma_means_use_each_frames_nontransparent_count(self):
+        hidden = bytes((0, 255, 0, 0))
+        base = self.rgba('base.png', RED + BLACK + hidden * 2)
+        effect = self.rgba('effect.png', bytes((60, 0, 0, 1)) + hidden * 3)
+        restored = self.rgba('restored.png', (RED + BLACK) * 2)
+        result = diff.triplet(base, effect, restored, max_restore_px=2, expect_desaturated_after=True)
+        self.assertTrue(result['passed'], result['failures'])
+        self.assertEqual(result['meanChroma'], {'before': 127.5, 'after': 60, 'unloaded': 127.5,
+                                                'roi': [0, 0, 4, 1]})
+
+    def test_fully_transparent_roi_fails_in_each_state(self):
+        base = self.rgba('base.png', RED * 2)
+        effect = self.rgba('effect.png', GRAY + RED)
+        hidden = self.rgba('hidden.png', bytes((0, 255, 0, 0)) + RED)
+        for state in ('before', 'after', 'unloaded'):
+            with self.subTest(state=state):
+                frames = dict(before=base, after=effect, unloaded=base)
+                frames[state] = hidden
+                result = diff.triplet(**frames, roi=(0, 0, 1, 1), max_restore_px=1,
+                                      expect_desaturated_after=True)
+                self.assertFalse(result['passed'])
+                self.assertIsNone(result['meanChroma'][state])
+                self.assertIn(f'{state} ROI has no nontransparent pixels', result['failures'][0])
+
+    def test_chroma_ratio_overrides_and_inclusive_limits(self):
+        def frame(chroma):
+            return self.rgba(f'{chroma}.png', bytes((chroma, 0, 0, 255)))
+
+        base = frame(100)
+        args = ('triplet', '--before', base, '--expect-desaturated-after', '--max-restore-px', '1')
+        custom = (*args, '--after', frame(85), '--unloaded', frame(110))
+        self.cli(0, *custom, '--min-chroma-drop-ratio', '0.15', '--max-chroma-restore-drift', '0.1')
+        self.cli(1, *custom, '--min-chroma-drop-ratio', '0.151', '--max-chroma-restore-drift', '0.1')
+        self.cli(1, *custom, '--min-chroma-drop-ratio', '0.15', '--max-chroma-restore-drift', '0.099')
+        full = (*args, '--after', frame(0), '--min-chroma-drop-ratio', '1')
+        self.cli(0, *full, '--unloaded', base, '--max-chroma-restore-drift', '0')
+        self.cli(0, *full, '--unloaded', frame(200), '--max-chroma-restore-drift', '1')
+        self.cli(1, *full, '--unloaded', frame(101), '--max-chroma-restore-drift', '0')
+
+    def test_invalid_chroma_ratios_are_usage_errors(self):
+        base = self.rgba('base.png', RED)
+        args = ('triplet', '--before', base, '--after', self.rgba('after.png', GRAY),
+                '--unloaded', base, '--expect-desaturated-after')
+        for flag, values in (('--min-chroma-drop-ratio', ('0', '-0.1', '1.01', 'nan')),
+                             ('--max-chroma-restore-drift', ('-0.1', '1.01', 'inf', 'nan'))):
+            for value in values:
+                with self.subTest(flag=flag, value=value):
+                    self.assertIn(flag, self.cli(2, *args, flag, value))
+
+    def test_option_like_filenames_after_end_of_options(self):
+        self.rgba('--roi', RED)
+        self.rgba('--expect-size-delta', BLACK)
+        result = self.cli(0, 'compare', '--roi', '-1,0,2,1', '--', '--roi', '--expect-size-delta')
+        self.assertEqual(result['changedPixels'], 1)
+        self.assertEqual(result['roi'], [0, 0, 1, 1])
 
     def test_cli_invalid_files_arguments_and_output_are_usage_errors(self):
         a = self.rgba('a.png', GRAY)
