@@ -198,21 +198,27 @@ static void expectFrame(NSWindow *window, NSRect frame) {
     CHECK(NSEqualRects(window.frame, frame));
 }
 
-static void covered(NSWindow *window, NSRect frame) {
+static void checkBorderless(NSWindow *window, NSRect frame) {
     expectFrame(window, frame);
     CHECK(!(window.styleMask & (NSWindowStyleMaskTitled | NSWindowStyleMaskFullScreen)));
     CHECK(window.styleMask & NSWindowStyleMaskFullSizeContentView);
-    CHECK(window.level == NSFloatingWindowLevel);
     CHECK(window.collectionBehavior & NSWindowCollectionBehaviorFullScreenNone);
     CHECK(!(window.collectionBehavior & (NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorFullScreenAuxiliary)));
+}
+
+static void covered(NSWindow *window, NSRect frame) {
+    checkBorderless(window, frame);
+    CHECK(window.level == NSFloatingWindowLevel);
 }
 
 static void checkVisibleArea(NSWindow *window, const char *phase) {
     NSScreen *screen = window.screen;
     CHECK(screen && [screen isEqual:NSScreen.screens.firstObject]);
-    printf("%s: window=%s visibleFrame=%s presentation=%#lx\n", phase, NSStringFromRect(window.frame).UTF8String,
-           NSStringFromRect(screen.visibleFrame).UTF8String, (unsigned long)NSApp.presentationOptions);
-    covered(window, screen.visibleFrame);
+    printf("%s: window=%s visibleFrame=%s level=%ld presentation=%#lx\n", phase, NSStringFromRect(window.frame).UTF8String,
+           NSStringFromRect(screen.visibleFrame).UTF8String, (long)window.level, (unsigned long)NSApp.presentationOptions);
+    checkBorderless(window, screen.visibleFrame);
+    CHECK(window.level == NSNormalWindowLevel);
+    CHECK(!objc_getAssociatedObject(window, mfScalarKey(@selector(level))));
 }
 
 static void restored(NSWindow *window, Geometry expected) {
@@ -306,9 +312,24 @@ int main(int argc, const char **argv) {
         NSString *longTitle = [@"" stringByPaddingToLength:160 withString:@"\U00020000" startingAtIndex:0];
         NSString *patch = [NSString stringWithFormat:@"{\"menuTitle\":\"%@\"}", longTitle];
         CHECK(api_configure(patch.UTF8String) == EW_OK && [item.title isEqualToString:longTitle]);
+        // An auxiliary key window does not displace the front document. Test
+        // application-wide presentation even on hosts with just one display.
+        NSWindow *panel = document(NSPanel.class, standard, display, 41);
+        Geometry panelInitial = geometry(panel);
+        event(NSWindowDidBecomeKeyNotification, panel);
+        CHECK(!item.enabled && NSApp.presentationOptions == hidden);
+        covered(first, display.frame);
+        restored(panel, panelInitial);
         CHECK(api_configure("{\"coverMenuBar\":false,\"menuTitle\":\"切换全屏\"}") == EW_OK);
         CHECK(api_configure("{}") == EW_OK && [item.title isEqualToString:@"切换全屏"]);
         checkVisibleArea(first, "visible area after configuration");
+        CHECK(NSApp.presentationOptions == hidden);
+        event(NSWindowDidResignKeyNotification, panel);
+        [panel close];
+        CHECK(NSApp.presentationOptions == hidden);
+        checkVisibleArea(first, "after auxiliary key window closed");
+        event(NSWindowDidBecomeKeyNotification, first);
+        CHECK(item.enabled && item.state == NSControlStateValueOn);
         CHECK(api_configure("{\"hideMenuBar\":false}") == EW_OK);
         CHECK(NSApp.presentationOptions == NSApplicationPresentationHideDock);
         CHECK(api_configure("{\"hideDock\":false}") == EW_OK);
@@ -339,6 +360,14 @@ int main(int argc, const char **argv) {
             event(NSWindowDidChangeScreenNotification, probeWindow);
             event(NSApplicationDidChangeScreenParametersNotification, NSApp);
             covered(probeWindow, screen.frame);
+            if (![screen isEqual:first.screen]) {
+                event(NSWindowDidResignKeyNotification, probeWindow);
+                event(NSWindowDidBecomeKeyNotification, first);
+                CHECK(item.state == NSControlStateValueOff && NSApp.presentationOptions == hidden);
+                restored(first, initial);
+                covered(probeWindow, screen.frame);
+                event(NSWindowDidBecomeKeyNotification, probeWindow);
+            }
             NSRect expanded = probeWindow.frame;
             toggle(item);
             restored(probeWindow, before);
@@ -372,6 +401,11 @@ int main(int argc, const char **argv) {
         [second close];
         restored(second, secondInitial);
         CHECK(NSApp.presentationOptions == NSApplicationPresentationDefault);
+        CHECK(!objc_getAssociatedObject(NSApp, mfScalarKey(@selector(presentationOptions))));
+        NSDictionary *afterClose = snapshot(api_status);
+        CHECK([afterClose[@"state"] isEqualToString:@"enabled"] && [afterClose[@"lastError"] intValue] == EW_OK);
+        CHECK([afterClose[@"metrics"][@"coveredWindows"] unsignedIntegerValue] == 0 && !item.enabled);
+        printf("%s: covered document closed, restored=true presentationReleased=true\n", argv[2]);
         for (NSWindow *excluded in @[document(NSPanel.class, standard, display, 20),
                                      document(NSWindow.class, standard | NSWindowStyleMaskDocModalWindow, display, 21),
                                      document(NSWindow.class, NSWindowStyleMaskBorderless, display, 22)]) {
@@ -404,6 +438,11 @@ int main(int argc, const char **argv) {
         first.collectionBehavior = requested.behavior;
         [first setFrame:requested.frame display:NO];
         covered(first, display.frame);
+        CHECK(api_configure("{\"coverMenuBar\":false}") == EW_OK);
+        checkBorderless(first, first.screen.visibleFrame);
+        CHECK(first.level == requested.level && !objc_getAssociatedObject(first, mfScalarKey(@selector(level))));
+        CHECK(api_configure("{\"coverMenuBar\":true}") == EW_OK);
+        covered(first, first.screen.frame);
         requested.frame.size.height += 13;
         [first setFrame:requested.frame display:NO animate:NO];
         requested.frame.origin.x += 9;

@@ -26,7 +26,7 @@ typedef struct {
     NSRect requestedFrame;
 } WindowState;
 static NSMapTable<NSWindow *, NSMutableData *> *windows;
-static __weak NSWindow *focused;
+static __weak NSWindow *focused, *resigned;
 static NSMenuItem *command;
 static NSButton *router;
 static NSDictionary *configuration;
@@ -57,6 +57,7 @@ static BOOL eligible(NSWindow *window) {
 
 static void focusWindow(NSWindow *window) {
     focused = window;
+    resigned = nil;
     if (!eligible(window)) return;
     WindowState *state = stateFor(window);
     if (!state) {
@@ -228,7 +229,9 @@ static int cover(NSWindow *window, WindowState *state, NSScreen *screen) {
         state->requestedFrame = window.frame;
         state->applied = YES;
     }
-    setClaim(window, @selector(level), @selector(setLevel:), NSUIntegerMax, NSFloatingWindowLevel);
+    if ([configuration[@"coverMenuBar"] boolValue])
+        setClaim(window, @selector(level), @selector(setLevel:), NSUIntegerMax, NSFloatingWindowLevel);
+    else setClaim(window, @selector(level), NULL, 0, 0);
     setClaim(window, @selector(collectionBehavior), @selector(setCollectionBehavior:),
              NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorFullScreenAuxiliary,
              NSWindowCollectionBehaviorFullScreenNone);
@@ -247,7 +250,7 @@ static void restore(NSWindow *window, WindowState *state) {
     setClaim(window, @selector(collectionBehavior), NULL, 0, 0);
     setClaim(window, @selector(level), NULL, 0, 0);
     // Restoring Titled can resize the frame. Restore global coordinates last.
-    if (!NSEqualRects(window.frame, state->requestedFrame)) [window setFrame:state->requestedFrame display:YES];
+    if (!NSEqualRects(window.frame, state->requestedFrame)) [window setFrame:state->requestedFrame display:!state->closing];
     state->applied = NO;
 }
 
@@ -266,25 +269,30 @@ static void syncMenu(void) {
 }
 
 static BOOL shouldCover(NSWindow *window, WindowState *state) {
-    return state && !state->closing && appActive && focused && state->front && state->selected &&
+    return !state->closing && appActive && window != resigned && state->front && state->selected &&
            eligible(window) && window.screen;
 }
 
 static int reconcile(void) {
     NSWindow *current = focused;
-    // AppKit can replace NSScreen objects and change visibleFrame when the
-    // presentation options change. Select geometry only after that write.
-    present(shouldCover(current, stateFor(current)));
-    NSScreen *display = current.screen;
-    for (NSWindow *window in windows.keyEnumerator.allObjects) {
+    NSScreen *display = eligible(current) ? current.screen : nil;
+    NSArray<NSWindow *> *tracked = windows.keyEnumerator.allObjects;
+    BOOL anyCovered = NO;
+    for (NSWindow *window in tracked) {
         WindowState *state = stateFor(window);
-        NSScreen *screen = window.screen;
-        if (display && window != current && [screen isEqual:display] && eligible(current)) state->front = NO;
-        if (!shouldCover(window, state)) {
+        if (display && !state->closing && window != current && [window.screen isEqual:display]) state->front = NO;
+        if (!anyCovered && shouldCover(window, state)) anyCovered = YES;
+    }
+    // Presentation belongs to the app, not the key window. Its setter can
+    // replace NSScreen objects, change visibleFrame or trigger a close.
+    present(anyCovered);
+    for (NSWindow *window in tracked) {
+        WindowState *state = stateFor(window);
+        if (!anyCovered || !shouldCover(window, state)) {
             restore(window, state);
             if (state->closing) [windows removeObjectForKey:window];
         } else {
-            int rc = cover(window, state, screen);
+            int rc = cover(window, state, window.screen);
             if (rc) return rc;
         }
     }
@@ -347,8 +355,12 @@ static void receivedEvent(NSNotification *note) {
         } else if ([name isEqual:NSWindowDidResignKeyNotification]) {
             if (focused != window) return;
             focused = nil;
+            // Only the outgoing key window is suspended during a key handoff.
+            // Other displays keep their front documents and presentation.
+            resigned = window;
         } else if ([name isEqual:NSWindowWillCloseNotification]) {
             if (focused == window) focused = nil;
+            if (resigned == window) resigned = nil;
             if (state) state->closing = YES;
         } else if (!state) return;
         else if ([name isEqual:NSWindowWillEnterFullScreenNotification]) state->native = YES;
@@ -408,6 +420,7 @@ static int stop(void) {
         command = nil;
         router = nil;
         focused = nil;
+        resigned = nil;
         windows = nil;
         pending = NO;
         revertHooks();
