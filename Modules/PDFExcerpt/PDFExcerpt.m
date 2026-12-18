@@ -48,7 +48,8 @@ static PDFView *findPDFView(NSView *root) {
 }
 
 static PDFView *documentView(NSWindow *window) {
-    if (!window || window.isSheet || [window isKindOfClass:NSPanel.class]) return nil;
+    if (!window || window.isSheet || window.sheetParent || (window.styleMask & NSWindowStyleMaskDocModalWindow) ||
+        [window isKindOfClass:NSPanel.class]) return nil;
     NSResponder *responder = window.firstResponder;
     if ([responder isKindOfClass:NSView.class] && ![(NSView *)responder isHiddenOrHasHiddenAncestor]) {
         for (NSView *view = (NSView *)responder; view; view = view.superview) {
@@ -71,9 +72,13 @@ static NSString *selectionText(PDFView *view, PDFPage **firstPage, NSUInteger *p
     if (!page || page.document != document || !document.allowsCopying) return nil;
     NSUInteger index = [document indexForPage:page];
     if (index >= document.pageCount) return nil;
+    NSString *text = selection.string;
+    if (!text.length) return nil;
+    NSCharacterSet *content = NSCharacterSet.whitespaceAndNewlineCharacterSet.invertedSet;
+    if ([text rangeOfCharacterFromSet:content].location == NSNotFound) return nil;
     if (firstPage) *firstPage = page;
     if (pageNumber) *pageNumber = index + 1;
-    return selection.string;
+    return text;
 }
 
 static NSString *markdownTitle(NSString *title) {
@@ -95,15 +100,19 @@ static NSString *formatExcerpt(PDFView *view, NSString *text, PDFPage *page, NSU
         text = [text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
         text = [text stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
         [result appendFormat:@"> %@\n\n— ", [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\n> "]];
-        if (url.length) [result appendFormat:@"[%@](<%@>)", markdownTitle(title), url];
-        else [result appendString:markdownTitle(title)];
+        title = markdownTitle(title);
+        if (url.length) {
+            url = [url stringByReplacingOccurrencesOfString:@">" withString:@"%3E"];
+            [result appendFormat:@"[%@](<%@>)", title, url];
+        } else [result appendString:title];
     } else {
         [result appendFormat:@"%@\n\n— %@", text, title];
     }
     if ([configuration[@"includePageNumber"] boolValue]) {
-        [result appendFormat:@", p. %lu", (unsigned long)number];
+        NSString *pageIndex = [NSString stringWithFormat:@"%lu", (unsigned long)number];
+        [result appendFormat:@", p. %@", pageIndex];
         NSString *label = page.label;
-        if (label.length) [result appendFormat:@" (label: %@)", label];
+        if (label.length && ![label isEqualToString:pageIndex]) [result appendFormat:@" (label: %@)", label];
     }
     if (!markdown && url.length) [result appendFormat:@"\n%@", url];
     return result;
@@ -122,11 +131,12 @@ static void copyExcerpt(void) {
     PDFPage *page = nil;
     NSUInteger number = 0;
     NSString *text = selectionText(view, &page, &number);
-    if (!text.length) return;
+    if (!text) return;
     NSPasteboard *board = destination();
     if (!board) return;
     NSString *excerpt = formatExcerpt(view, text, page, number);
-    [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+    if ([board.name isEqualToString:NSPasteboardNameGeneral]) [board clearContents];
+    else [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
     if ([board setString:excerpt forType:NSPasteboardTypeString]) {
         lastExcerptPage = number;
         lastExcerptLength = text.length;
@@ -161,7 +171,7 @@ static void syncMenu(void) {
     }
     if (command) {
         if (![command.title isEqualToString:title]) command.title = title;
-        BOOL available = selectionText(activeView(), NULL, NULL).length != 0;
+        BOOL available = selectionText(activeView(), NULL, NULL) != nil;
         // Automatic validation would re-enable a target responding to performClick:.
         SEL action = available ? @selector(performClick:) : NULL;
         if (command.action != action) command.action = action;
@@ -286,7 +296,7 @@ static int configure(const char *json, BOOL activating) {
     if (busy || (!enabled && hookCount) || canRevertHooks() != EW_OK) return EW_ERR_RUNTIME;
     if (activating && enabled) return EW_ERR_ALREADY_ENABLED;
     NSDictionary *next = configuration;
-    if (json) {
+    if (json && *json) {
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
         NSDictionary *patch = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
         if (![patch isKindOfClass:NSDictionary.class]) return EW_ERR_INVALID_ARG;

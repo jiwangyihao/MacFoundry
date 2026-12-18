@@ -11,17 +11,18 @@ For example, a selection on the second page, labelled `ii`, can produce:
 ```
 
 The command uses the focused PDF view in the key document window. If that
-window has no PDF view, it checks the main document. An empty selection in
-the key PDF never copies a background document. Copying is disabled without
-selected text or when the document disallows copying. For a selection spanning
-pages the citation identifies the first selected page. The title comes from
-PDF metadata, then the window title or filename. A host command with the same
-title or identifier takes precedence.
+window has no PDF view, it checks the main document. Panels, sheets and
+document-modal windows are excluded. An empty or whitespace-only selection in
+the key PDF disables copying instead of copying a background document. Other
+selections retain their surrounding spaces. The document must allow copying.
+For selections spanning multiple pages, the citation identifies the first
+selected page. The title comes from PDF metadata, then the window title or
+filename. A host command with the same title or identifier takes precedence.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `format` | `"markdown"` | `"markdown"` quotes each line and links the title. `"plain"` puts the source URL on its own line. |
-| `includePageNumber` | `true` | Include the one-based page index and the PDF page label when available. |
+| `includePageNumber` | `true` | Include the one-based page index. Add a label only when it differs: page `2` reads `p. 2`, while `ii` reads `p. 2 (label: ii)`. |
 | `includeSourcePath` | `true` | Include the window's represented URL or the PDF document URL. Turn off before sharing to omit the file path. |
 | `menuTitle` | `"Copy PDF Excerpt"` | Rename the command immediately (1–80 Unicode code points). |
 
@@ -37,8 +38,9 @@ This clean-room MPL-2.0 implementation of the PDFReaderPlugin use case
 (`name.guoc.excerptor.PDFReaderPlugin`) uses public PDFKit and AppKit APIs,
 not upstream code or assets. The ABI v1 module `com.macfoundry.pdf-excerpt`
 targets only `com.apple.Preview` and `com.macfoundry.ecosystem.batch2-fixture`
-on macOS 14 or later. Preview writes to the general pasteboard on this Mac.
-The fixture uses only its own unique pasteboard, never the general pasteboard.
+on macOS 14 or later. Preview uses the general pasteboard with the system's
+normal Universal Clipboard behavior. Only the fixture uses a local-only,
+unique pasteboard; it never writes to the general pasteboard.
 
 Build on macOS with `make -C Modules/PDFExcerpt`. Run
 `python3 -m unittest -v Tests/test_batch10_pdf_excerpt.py` for portable

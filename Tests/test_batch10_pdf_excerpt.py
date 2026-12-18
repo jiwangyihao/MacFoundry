@@ -174,19 +174,44 @@ static PDFDocument *makeDocument(void) {
     return document;
 }
 
+// CGPDFContext has no page-label option. Use a small ASCII PDF with an explicit
+// decimal and Roman number tree to exercise PDFKit's real PDFPage.label values.
+static PDFDocument *numberedDocument(void) {
+    NSString *stream = @"BT /F 18 Tf 36 460 Td (Passage) Tj ET\n";
+    NSArray *objects = @[
+        @"<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /D >> 1 << /S /r /St 2 >>] >> >>",
+        (@"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 420 560] "
+          @"/Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"),
+        @"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        @"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        [NSString stringWithFormat:@"<< /Length %lu >>\nstream\n%@endstream", (unsigned long)stream.length, stream]
+    ];
+    NSMutableString *pdf = [NSMutableString stringWithString:@"%PDF-1.7\n"];
+    unsigned long size = objects.count + 1;
+    NSMutableString *xref = [NSMutableString stringWithFormat:@"xref\n0 %lu\n0000000000 65535 f \n", size];
+    unsigned long index = 1;
+    for (NSString *object in objects) {
+        [xref appendFormat:@"%010lu 00000 n \n", (unsigned long)pdf.length];
+        [pdf appendFormat:@"%lu 0 obj\n%@\nendobj\n", index++, object];
+    }
+    [pdf appendFormat:@"%@trailer\n<< /Root 1 0 R /Size %lu >>\nstartxref\n%lu\n%%%%EOF\n",
+        xref, size, (unsigned long)pdf.length];
+    return [[PDFDocument alloc] initWithData:[pdf dataUsingEncoding:NSASCIIStringEncoding]];
+}
+
 @interface OffscreenWindow : NSWindow
 @end
 @implementation OffscreenWindow
 - (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen { (void)screen; return rect; }
 @end
 
-static NSWindow *makeWindow(void) {
+static NSWindow *makeWindow(NSWindowStyleMask style) {
     NSWindow *window = [[OffscreenWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 480, 640)
-        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+        styleMask:style backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed = NO;
     window.animationBehavior = NSWindowAnimationBehaviorNone;
     window.alphaValue = 0;
-    [window orderBack:nil];
+    if (!(style & NSWindowStyleMaskDocModalWindow)) [window orderBack:nil];
     [window setFrameOrigin:NSMakePoint(-30000, -30000)];
     for (NSScreen *screen in NSScreen.screens) CHECK(!NSIntersectsRect(window.frame, screen.frame));
     CHECK(!NSApp.isActive);
@@ -240,7 +265,7 @@ static void foreignClick(id receiver, SEL selector, id sender) {
 }
 
 static NSMenuItem *exercise(void *image, const char **argv, NSMenuItem *windowRoot, PDFView *view,
-                             NSWindow *otherWindow, NSPasteboard *board) {
+                             PDFView *otherView, NSPasteboard *board) {
     LOAD(descriptor); LOAD(probe); LOAD(init); LOAD(enable); LOAD(configure); LOAD(disable); LOAD(unload); LOAD(status);
     CHECK(!strcmp(descriptor()->module_id, "com.macfoundry.pdf-excerpt"));
     CHECK(!strcmp(descriptor()->target_bundle_id, "com.apple.Preview"));
@@ -276,7 +301,8 @@ static NSMenuItem *exercise(void *image, const char **argv, NSMenuItem *windowRo
     Method click = class_getInstanceMethod(NSButton.class, @selector(performClick:));
     Method setter = class_getInstanceMethod(object_getClass(NSApp), @selector(setWindowsMenu:));
     IMP originalClick = method_getImplementation(click), originalSetter = method_getImplementation(setter);
-    CHECK(enable(NULL) == EW_OK && enable(NULL) == EW_ERR_ALREADY_ENABLED);
+    CHECK(enable("") == EW_OK && enable(NULL) == EW_ERR_ALREADY_ENABLED);
+    CHECK([snapshot(status)[@"configuration"] isEqual:defaults]);
     CHECK([menu itemWithTitle:defaultTitle] == collision && collision.target == hostTarget);
     CHECK([snapshot(status)[@"metrics"][@"menuItemInstalled"] isEqual:@NO]);
     [menu removeItem:collision];
@@ -296,9 +322,8 @@ static NSMenuItem *exercise(void *image, const char **argv, NSMenuItem *windowRo
     CHECK([selection.string isEqual:selectedText] && selection.pages.firstObject == page);
     [view setCurrentSelection:selection animate:NO];
     CHECK([view.currentSelection.string isEqual:selectedText]);
-    NSString *label = page.label.length ? [NSString stringWithFormat:@" (label: %@)", page.label] : @"";
-    NSString *url = view.window.representedURL.absoluteString;
-    NSString *markdown = [NSString stringWithFormat:@"> Second page excerpt\n\n— [Research \\[Notes\\]](<%@>), p. 2%@", url, label];
+    NSString *url = @"file:///tmp/PDF%20%3E%20Excerpt.pdf";
+    NSString *markdown = [NSString stringWithFormat:@"> Second page excerpt\n\n— [Research \\[Notes\\]](<%@>), p. 2", url];
     CHECK([copyFromMenu(menu, defaultTitle, board) isEqual:markdown]);
     NSDictionary *metrics = snapshot(status)[@"metrics"];
     CHECK([metrics[@"lastExcerptPage"] isEqual:@2] && [metrics[@"lastExcerptLength"] isEqual:@(selectedText.length)]);
@@ -306,16 +331,37 @@ static NSMenuItem *exercise(void *image, const char **argv, NSMenuItem *windowRo
 
     // An empty key PDF suppresses the main document, even for a delayed action.
     NSInteger before = board.changeCount;
-    [center postNotificationName:NSWindowDidBecomeKeyNotification object:otherWindow];
+    [center postNotificationName:NSWindowDidBecomeKeyNotification object:otherView.window];
     CHECK(commandIn(menu, defaultTitle, NO) == item);
     [(NSButton *)item.target performClick:item];
     CHECK(board.changeCount == before);
-    [center postNotificationName:NSWindowDidResignKeyNotification object:otherWindow];
+    [center postNotificationName:NSWindowDidResignKeyNotification object:otherView.window];
     CHECK(commandIn(menu, defaultTitle, YES) == item);
+    NSRange space = [page.string rangeOfString:@" "];
+    CHECK(space.location != NSNotFound);
+    [view setCurrentSelection:[page selectionForRange:space] animate:NO];
+    CHECK([view.currentSelection.string isEqual:@" "] && commandIn(menu, defaultTitle, NO) == item);
+    [(NSButton *)item.target performClick:item];
+    CHECK(board.changeCount == before && [snapshot(status)[@"metrics"] isEqual:metrics]);
+    [view setCurrentSelection:selection animate:NO];
     [view clearSelection];
     CHECK(commandIn(menu, defaultTitle, NO) == item && board.changeCount == before);
     CHECK([snapshot(status)[@"metrics"] isEqual:metrics]);
     [view setCurrentSelection:selection animate:NO];
+
+    // An empty PDF inside a modal window or sheet must not shadow the main PDF.
+    NSWindow *modal = makeWindow(NSWindowStyleMaskTitled | NSWindowStyleMaskDocModalWindow);
+    addPDFView(modal);
+    CHECK(modal.styleMask & NSWindowStyleMaskDocModalWindow);
+    [center postNotificationName:NSWindowDidBecomeKeyNotification object:modal];
+    CHECK(commandIn(menu, defaultTitle, YES) == item);
+    [view.window beginSheet:modal completionHandler:nil];
+    CHECK(modal.sheetParent == view.window);
+    [center postNotificationName:NSWindowDidBecomeKeyNotification object:modal];
+    CHECK(commandIn(menu, defaultTitle, YES) == item);
+    [view.window endSheet:modal];
+    [modal close];
+    [center postNotificationName:NSWindowDidBecomeKeyNotification object:view.window];
 
     for (NSString *bad in @[@"", @"{", @"[]", @"null", @"{\"format\":true}", @"{\"format\":\"PLAIN\"}",
             @"{\"menuTitle\":\"\"}", @"{\"menuTitle\":4}", @"{\"includeSourcePath\":1}",
@@ -332,11 +378,23 @@ static NSMenuItem *exercise(void *image, const char **argv, NSMenuItem *windowRo
     CHECK(configure("{\"menuTitle\":\"Quote Page\",\"format\":\"plain\"}") == EW_OK);
     NSString *title = @"Quote Page";
     CHECK(commandIn(menu, title, YES) == item && ![menu itemWithTitle:defaultTitle]);
-    NSString *plain = [NSString stringWithFormat:@"Second page excerpt\n\n— Research [Notes], p. 2%@", label];
+    NSString *plain = @"Second page excerpt\n\n— Research [Notes], p. 2";
     NSString *withURL = [plain stringByAppendingFormat:@"\n%@", url];
     CHECK([copyFromMenu(menu, title, board) isEqual:withURL]);
     CHECK(configure("{\"includeSourcePath\":false}") == EW_OK);
     CHECK([copyFromMenu(menu, title, board) isEqual:plain]);
+    [center postNotificationName:NSWindowDidBecomeKeyNotification object:otherView.window];
+    NSArray *labels = @[@"1", @"ii"];
+    NSArray *citations = @[@"Passage\n\n— Numbered, p. 1", @"Passage\n\n— Numbered, p. 2 (label: ii)"];
+    for (NSUInteger i = 0; i < labels.count; ++i) {
+        PDFPage *numbered = [otherView.document pageAtIndex:i];
+        CHECK([numbered.label isEqual:labels[i]]);
+        NSRange passage = [numbered.string rangeOfString:@"Passage"];
+        CHECK(passage.location != NSNotFound);
+        [otherView setCurrentSelection:[numbered selectionForRange:passage] animate:NO];
+        CHECK([copyFromMenu(menu, title, board) isEqual:citations[i]]);
+    }
+    [center postNotificationName:NSWindowDidBecomeKeyNotification object:view.window];
     CHECK(configure("{\"includePageNumber\":false}") == EW_OK);
     CHECK([copyFromMenu(menu, title, board) isEqual:@"Second page excerpt\n\n— Research [Notes]"]);
     CHECK([snapshot(status)[@"metrics"] isEqual:metrics]);
@@ -357,7 +415,7 @@ static NSMenuItem *exercise(void *image, const char **argv, NSMenuItem *windowRo
     CHECK([snapshot(status)[@"activeHooks"] isEqual:@0] && method_getImplementation(click) == originalClick);
     CHECK(method_getImplementation(setter) == originalSetter);
 
-    CHECK(enable(NULL) == EW_OK);
+    CHECK(enable("") == EW_OK);
     [center postNotificationName:NSWindowDidBecomeKeyNotification object:view.window];
     item = commandIn(replacement, title, YES);
     displacedClick = method_setImplementation(click, (IMP)foreignClick);
@@ -398,12 +456,15 @@ int main(int argc, const char **argv) {
         windowRoot.submenu = [[NSMenu alloc] initWithTitle:@"Window"];
         NSApp.mainMenu = root;
         NSApp.windowsMenu = windowRoot.submenu;
-        NSWindow *window = makeWindow(), *otherWindow = makeWindow();
+        NSWindow *window = makeWindow(NSWindowStyleMaskTitled);
+        NSWindow *otherWindow = makeWindow(NSWindowStyleMaskTitled);
         window.title = @"Window title";
-        window.representedURL = [NSURL fileURLWithPath:@"/tmp/PDF Excerpt.pdf"];
+        window.representedURL = [NSURL fileURLWithPath:@"/tmp/PDF > Excerpt.pdf"];
         PDFView *view = addPDFView(window);
         view.document = makeDocument();
-        addPDFView(otherWindow);
+        PDFView *otherView = addPDFView(otherWindow);
+        otherView.document = numberedDocument();
+        otherWindow.title = @"Numbered";
         NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
         CHECK(board && ![board.name isEqual:NSPasteboardNameGeneral]);
         [board clearContents];
@@ -414,7 +475,7 @@ int main(int argc, const char **argv) {
         if (!image) fprintf(stderr, "%s\n", dlerror());
         CHECK(image);
         NSMenuItem *retained;
-        @autoreleasepool { retained = exercise(image, argv, windowRoot, view, otherWindow, board); }
+        @autoreleasepool { retained = exercise(image, argv, windowRoot, view, otherView, board); }
         NSInteger before = board.changeCount;
         CHECK(dlclose(image) == 0);
         CHECK(!dlopen(argv[1], RTLD_NOLOAD | RTLD_NOW));
