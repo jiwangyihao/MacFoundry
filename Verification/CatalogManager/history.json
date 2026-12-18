@@ -1,0 +1,559 @@
+{
+  "schemaVersion": 1,
+  "provenance": {
+    "plan": "MACFORGE_ECOSYSTEM_PORTING_PLAN.md",
+    "targetsCatalogCommit": "287e8380290664502ee53ab4fd56d92cdfaf90bf",
+    "targetsCatalogSHA256": "daa740fa15eaf4159c3c0fd4ce70e98e1918164d181cb3e7781f99815cd939d2"
+  },
+  "planSHA256": "86af9a4016df193d70eb73af76027fe4202a487999c0a3315ebe9a6e3ce5bf77",
+  "tableSnapshotSHA256": "db0e257368b571c6135d09eb13665d99d35040a08146cb3cd171b589e98a051b",
+  "planTables": [
+    "\n",
+    "## 目录内插件：56 组\n",
+    "\n",
+    "D 号链接到含该条目的快照；原版仓库未知时仍能按 D 号追溯公开描述。宿主 `*` 只是旧清单范围，不能作为新模块自动批准目标。许可对应主要来源；另版、未证实的旧包许可未知。\n",
+    "\n",
+    "| 原名 / 别名 | ID 或清单 | 宿主 / 范围 | 核心功能 | 来源 | 上游许可 | 排序与具体理由 |\n",
+    "| --- | --- | --- | --- | --- | --- | --- |\n",
+    "| _fullscreenER / fullscreenER | [D01](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) `org.w0lf._fullscreenER`<br>[D31](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.fullscreenER` | AppKit 窗口 | _fullscreenER（文件名 captainFullscreen）允许调整尺寸；fullscreenER 改善绿钮和全屏 | [w0lfschild](https://github.com/w0lfschild/fullscreenER) | 类 BSD 自述，条款未定 | P1 非标准面板的尺寸约束和全屏资格逐宿主验证 |\n",
+    "| Afloat | [D02](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `net.infinite-labs.Afloat` | Cocoa 应用 | 窗口置顶、焦点跟随鼠标等菜单命令 | [w0lfschild](https://github.com/w0lfschild/afloat) | 未识别（NOASSERTION） | P1 焦点跟随与多种窗口命令需适配；可先做 NSWindow.level 置顶 |\n",
+    "| AfloatX | [D03](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.github.jslegendre.AfloatX` | Cocoa 应用（Dock 图标菜单入口） | 浮窗、置底、跨空间、反色、穿透、描边、透明 | [jslegendre](https://github.com/jslegendre/AfloatX) | 未知 | P1 置底、反色及菜单整合待适配；可先做置顶、透明、穿透、所有空间 |\n",
+    "| BatteryExtra | [D05](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.kuglee.batteryextra`<br>[D06](https://github.com/w0lfschild/macplugins/blob/6ca514a10dc35b536d61c7d3e0899720651a72a2/packages_v2.plist) `com.kuglee.BatteryExtra` | SystemUIServer 电池状态项 | 扩展电池指示器 | [kuglee](https://github.com/kuglee/BatteryExtra) | WTFPL | P1 现代控制中心非旧菜单项，需重新核对宿主 |\n",
+    "| BetterDictionary | [D07](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.pooriaazimi.betterdictionary` | Dictionary | 改善词典使用，目录未详列操作 | [pooriaazimi](https://github.com/pooriaazimi/BetterDictionary) | 未知 | P1 词典视图与功能契约待核 |\n",
+    "| binventory | [D08](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.binventory`<br>[D09](https://github.com/w0lfschild/myRepo/blob/56d652b0105a466e30c6333ff93b0b5bf88e67e1/urtweaks/packages.plist) `com.alexzielenski.binventory` | Dock 废纸篓 | 显示废纸篓项目数角标 | [w0lfschild](https://github.com/w0lfschild/binventory_SIMBL) | MIT（README） | P1 文件计数不等于可修改系统废纸篓图块 |\n",
+    "| BlurFocus | [D10](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.BlurFocus` | Cocoa 应用 | 失焦窗口模糊 | [w0lfschild](https://github.com/w0lfschild/BlurFocus) | 类 BSD 自述，条款未定 | P1 背景材质不能等同整窗内容模糊 |\n",
+    "| cDock | [D11](https://github.com/w0lfschild/myRepo/blob/68ac511f65b6f35bfb6bac1a69ea62260e07c4e7/mytweaks/packages.plist) `org.w0lf.cDock` | Dock | 旧集合中的 Dock 外观插件（0.11.4）；同 ID 曾登记 3.0.4 | [w0lfschild](https://github.com/w0lfschild/cDock) | 未知 | P1 旧集合有 bundle，具体主题与现代 Dock 布局不保证对应；GUI 分发另列 |\n",
+    "| ChromeDimBackground | [D14](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.michaelphines.ChromeDimBackground` | Chrome / Canary | 非活动主题窗口随焦点变暗 | [ppvasudevan](https://github.com/ppvasudevan/ChromeDimBackground) · [另版](https://github.com/w0lfschild/ChromeDimBackground) | 未知 | P1 Chromium 主题栏非标准 AppKit |\n",
+    "| cleanHUD | [D15](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.cleanHUD`<br>[D16](https://github.com/w0lfschild/myRepo/blob/68ac511f65b6f35bfb6bac1a69ea62260e07c4e7/mytweaks/packages.plist) `org.w0lf.template` | loginwindow（apps 又写 OSDUIHelper） | 精简音量、亮度 HUD；template 是旧 cleanHUD 条目 | [w0lfschild](https://github.com/w0lfschild/cleanHUD) | 未知 | P1 HUD 绘制宿主跨代变化，需核实 |\n",
+    "| Color Menu | [D17](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.ColorMenuItems` | 菜单栏状态项 | 状态图标匹配强调色 | [w0lfschild](https://github.com/w0lfschild/colorMenu) | GPL-2.0 | P1 只可直接管理自有 NSStatusItem，第三方项逐应用 |\n",
+    "| colorfulSidebar / colorfulSidebar9 | [D18](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) `org.w0lf.colorfulSidebar9`<br>[D19](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) `jp.cvz.colorfulSidebar9` | Finder、打开/保存面板 | 旧版彩色侧边栏图标 | [w0lfschild](https://github.com/w0lfschild/colorfulSidebar) | MIT | P1 跨 Finder 和独立面板进程，需另验 |\n",
+    "| colorfulSidebarX | [D20](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.colorfulSidebarX` | Finder、打开/保存面板 | colorfulSidebarX 恢复彩色图标 | 见 D 号，源码未知 | 未知 | P1 新 ID 单列，未证实与旧版完全等价；同需多宿主 |\n",
+    "| ColorTracks | [D21](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.ColorTracks` | Now Playing Widget（原 ID 有双点） | 给正在播放组件上色 | [w0lfschild](https://github.com/w0lfschild/ColorTracks) | MIT | P1 组件宿主及视图版本待识别 |\n",
+    "| cosyTabs | [D22](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `me.inket.cosyTabs` | Safari 6–10 | 恢复 Safari 5 式紧凑标签 | [inket](https://github.com/inket/cosyTabs) | [GPL-3.0-or-later](https://github.com/inket/cosyTabs/blob/master/LICENSE) | P2 旧 Safari 标签层次已更替；新紧凑布局另议 |\n",
+    "| CustomNC | [D23](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `me.inket.CustomNC` | Notification Center | 个性化通知横幅及提醒 | [inket](https://github.com/inket/CustomNC) | [GPL-3.0-or-later](https://github.com/inket/CustomNC/blob/master/LICENSE) | P1 系统通知界面跨版本不稳定 |\n",
+    "| DarkDock | [D25](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `ca.adambell.DarkDock` | Dock / dock.extra | 单独强制 Dock 深色 | [b3ll](https://github.com/b3ll/DarkDock) · [另版](https://github.com/w0lfschild/DarkDock) | 未知 | P1 系统深色模式不等于仅 Dock 生效 |\n",
+    "| darkNC | [D26](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.darkNC` | 旧 Notification Center | 恢复通知中心深色 | [w0lfschild](https://github.com/w0lfschild/darkNC) | 类 BSD 自述，条款未定 | P2 面向 10.12，今有系统深色外观 |\n",
+    "| DoctorDark | [D28](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.drdark` | 旧版 Cocoa 应用 | 为旧系统提供深色模式 | [w0lfschild](https://github.com/w0lfschild/DoctorDark) | 类 BSD 自述，条款未定 | P2 系统已有原生深色模式 |\n",
+    "| GlobalNoFullscreenButton | [D33](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `me.inket.GlobalNoFullscreenButton` | 标准窗口 | 隐藏独立全屏按钮 | [inket](https://github.com/inket/GlobalNoFullscreenButton) | [GPL-3.0-or-later](https://github.com/inket/GlobalNoFullscreenButton/blob/master/LICENSE) | P1 现代绿钮兼有缩放/平铺，不应无条件移除整个按钮 |\n",
+    "| GlobalNoWindowIcon | [D34](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `me.inket.GlobalNoWindowIcon` | AppKit 标准标题栏 | 仅隐藏文档代理图标，保留标题 | [inket](https://github.com/inket/GlobalNoWindowIcon) | [GPL-3.0-or-later](https://github.com/inket/GlobalNoWindowIcon/blob/master/LICENSE) | P0 标准 documentIconButton 可逆显隐 |\n",
+    "| GlobalNoWindowTitle | [D35](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `me.inket.GlobalNoWindowTitle` | AppKit 标准标题栏 | 同时隐藏标题和存在的文档图标，不删除标题内容 | [inket](https://github.com/inket/GlobalNoWindowTitle) | [GPL-3.0-or-later](https://github.com/inket/GlobalNoWindowTitle/blob/master/LICENSE) | P0 titleVisibility 与代理图标按钮组合；保留真实标题 |\n",
+    "| Goodbye | [D36](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.Goodbye` | AppKit 应用 | 关最后一窗后退出应用 | [MacEnhance](https://github.com/MacEnhance/Goodbye) | 类 BSD 自述，条款未定 | P0 可监听窗口生命周期并走正常退出协商；需显式选择，非后台保活 |\n",
+    "| GrayFocus | [D37](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.GrayFocus`<br>[D38](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) `com.yourcompany.GrayFocus` | Cocoa 应用 | 非主窗口灰度化 | [w0lfschild](https://github.com/w0lfschild/GrayFocus) · [另版](https://github.com/cbowns/GrayFocus) | 类 BSD 自述，条款未定 | P1 对实时整窗去色需要验证合成效果，非调透明度 |\n",
+    "| iMessageParity | [D40](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.sky.imessageParity` | Messages | 发送带效果的信息 | [w0lfschild](https://github.com/w0lfschild/iMessageParity) | 类 BSD 自述，条款未定 | P1 发送效果依赖消息编辑器和协议，不属通用控件 |\n",
+    "| Jello | [D41](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.decode.JelloInject` | Cocoa 应用 | 拖动窗口时果冻形变 | [iamDecode](https://github.com/iamDecode/Jello) | BSD-2-Clause | P1 公开移动 API 不能直接变形整窗 |\n",
+    "| LiftOff | [D42](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.github.jslegendre.LiftOff` | Dock | 在桌面常驻 Launchpad（目录明确 Bundle） | 见 D 号，源码未知 | 未知 | P2 依赖旧 Launchpad 宿主，非普通窗口浮层 |\n",
+    "| lightWin | [D43](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.craptech.lightWin` | Terminal | 无边框、无阴影终端 | [will118](https://github.com/will118/lightWin) | 未知 | P1 改 styleMask 后需核对终端拖动、标签和缩放 |\n",
+    "| MEMiniMe | [D44](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.MEMiniMe` | 系统绘制工具栏 | 统一紧凑工具栏 | [MacEnhance](https://github.com/MacEnhance/MEMiniMe) | BSD-2-Clause | P0 NSWindow.toolbarStyle 的 unifiedCompact；自绘除外 |\n",
+    "| MenuBarHider | [D45](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.yourcompany.MenuBarHider` | OS X 10.10 及以前 | 自动隐藏菜单栏 | [Crazor](https://github.com/Crazor/MenuBarHider) | 未知 | P2 已有原生自动隐藏 |\n",
+    "| message-indicator / Message Indicator | [D46](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.hackingdartmouth.message-indicator` | Messages | 提示尚未回复的对话 | [dado3212](https://github.com/dado3212/message-indicator) | 未知 | P1 需识别消息方向、群聊和会话模型 |\n",
+    "| moreMenu | [D47](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.moreMenu`<br>[D48](https://github.com/w0lfschild/myRepo/blob/47970f9d87e8bf314cd47ac5d831feb418e98e21/mytweaks/packages_v2.plist) `org.w0lf.zinger` | 应用主菜单 | moreMenu 收展当前应用菜单项 | [w0lfschild](https://github.com/w0lfschild/moreMenu) | MIT | P0 自有标准 NSMenu 项可隐藏并还原，动态重建需回归 |\n",
+    "| MouseTerm | [D50](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.bitheap.MouseTerm` | Terminal | xterm 鼠标上报，集合写 MouseTerm_plus | 见 D 号，源码未知 | 未知 | P1 需终端输入模式和转义协议配合；plus 差异未知 |\n",
+    "| MusicPlus / iTunesPlus | [D51](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.iTunesPlus` | iTunes / Music | 曲目封面替换图标、菜单设置 | [w0lfschild](https://github.com/w0lfschild/iTunesPlus) | MIT | P1 Music 曲目信息及图标更新需专门适配，旧 iTunes 另限 |\n",
+    "| NoFavicons | [D52](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.NoFavicons`<br>[D53](https://github.com/w0lfschild/myRepo/blob/3ec13b33e931b92df5c1df1dc442349fca859118/urtweaks/packages.plist) `org.michaelphines.NoFavicons` | Chrome / Canary | 移除书签工具栏 favicon | [w0lfschild](https://github.com/w0lfschild/NoFavicons) · [旧版](https://github.com/michaelphines/NoFavicons) | 类 BSD 自述，条款未定 | P1 Chromium 书签视图非 AppKit 标准栏 |\n",
+    "| noShadows | [D54](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.noShadows` | AppKit 标准窗口 | 移除所有标准窗口阴影（目录版本 2.0） | [MacEnhance](https://github.com/MacEnhance/noShadows) | BSD-2-Clause | P0 NSWindow.hasShadow，可逐窗恢复 |\n",
+    "| Notifica | [D55](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.Notifica` | Notification Center / UI2 | 调整通知显示位置 | 见 D 号，源码未知 | 未知 | P1 需现代通知布局契约 |\n",
+    "| NotificationClear | [D56](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.NotificationClear`<br>[D57](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) `com.chuckhendo.NotificationClear` | Notification Center | 增加清除全部按钮 | [w0lfschild](https://github.com/w0lfschild/NotificationClear) · [另版](https://github.com/chuckhendo/NotificationClear) | 类 BSD 自述，条款未定 | P2 系统已有分组清除，跨组全清不保证等价 |\n",
+    "| noTitleBar-Terminal | [D58](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `me.choco.noTitleBarTerminal` | Terminal | 隐藏整个标题栏 | [choco](https://github.com/choco/noTitleBar-Terminal) | 未知 | P1 不只是标题文字，还涉及拖动区与标签 |\n",
+    "| PaintCan | [D59](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.paintcan` | Cocoa 应用 | 热切换自定义 .car 外观资源 | [MacEnhance](https://github.com/MacEnhance/PaintCan) | 主项目未知；第三方许可分列 | P1 NSAppearance 浅深色切换不等价，资源契约待核 |\n",
+    "| PDFReaderPlugin | [D60](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `name.guoc.excerptor.PDFReaderPlugin` | Preview / Skim | 摘录并定位 PDF 文本 | [guoc](https://github.com/guoc/excerptor) | MIT | P1 PDFKit 有选区，但两个宿主文档模型各异 |\n",
+    "| podcastsPlus | [D61](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.podcastsPlus` | Podcasts | 图标封面、进度与播放控制 | [w0lfschild](https://github.com/w0lfschild/podcastsPlus) | MIT（API）；README 类 BSD，待核 | P1 需播放器状态和菜单适配；描述误写 Spotify，以目标为准 |\n",
+    "| PreviewNoSidebar | [D63](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.elanini.PreviewNoSidebar` | Preview | 打开时不要侧边栏 | [elanini](https://github.com/elanini/PreviewNoSidebar) | 未知 | P1 需验证不同文档类型和保存的布局偏好 |\n",
+    "| RadonChrome | [D64](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.prestonmueller.RadonChrome` | Chrome / Canary | 转发通知到系统通知中心 | [w0lfschild](https://github.com/w0lfschild/RadonChrome) · [另版](https://github.com/mathcolo/RadonChrome) | MIT | P2 现代浏览器已有系统通知通路 |\n",
+    "| safariSoda | [D65](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.safariSoda` | Safari | 增加重新载入全部标签项 | [w0lfschild](https://github.com/w0lfschild/safariSoda) | 类 BSD 自述，条款未定 | P1 需 Safari 标签操作接口和权限 |\n",
+    "| SafariStand | [D66](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.hetima.SafariStand` | Safari | 扩展浏览与标签操作 | [hetima](https://github.com/hetima/SafariStand) | 主体 MIT；附属组件另核 | P1 旧 Safari 内部界面需按子功能重新核对 |\n",
+    "| ScrollbarsOnTheLeft | [D67](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.BenTrask.ScrollbarsOnTheLeft` | AppKit 滚动视图 | 滚动条放在左侧 | [btrask](https://github.com/btrask/ScrollbarsOnTheLeft) | 未知 | P1 覆盖式滚动条、RTL 和自定义布局影响保真 |\n",
+    "| Spaytify | [D71](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `io.callcc.Spaytify` | Spotify | 禁用 Dock 角标与弹跳 | [mfrister](https://github.com/mfrister/spaytify) | 未知 | P1 需处理客户端主动更新，不等同关闭通知 |\n",
+    "| spotifyPlus | [D72](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.spotiHack` | Spotify | 封面图标、静音标记及广告相关增强 | [w0lfschild](https://github.com/w0lfschild/spotifyPlus) | 类 BSD 自述，条款未定 | P1 客户端播放状态专用；本计划只考虑显示功能 |\n",
+    "| TerminalCopyOnSelect | [D73](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.s21g.TerminalCopyOnSelect` | Terminal | 选择文本即复制 | [genki](https://github.com/genki/terminalcopyonselect) · [同名](https://github.com/u-minor/terminalcopyonselect) | 未知 | P1 需正确识别终端选区结束，不能覆盖普通粘贴板操作 |\n",
+    "| Termite | [D74](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.github.jslegendre.Termite` | Bartender 3 | 悬停展开 | [jslegendre](https://github.com/jslegendre/Termite) | 未知 | P2 指向特定旧版第三方应用 |\n",
+    "| TypeStatus | [D76](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `ws.hbang.typestatus.mac` | Messages | 对方输入时发提示 | [w0lfschild](https://github.com/w0lfschild/TypeStatus-Mac) | Apache-2.0（README） | P1 依赖会话输入状态 |\n",
+    "| whosTyping | [D77](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.whosTyping` | Messages | 菜单栏显示输入与已读状态 | [w0lfschild](https://github.com/w0lfschild/whosTyping) | Apache-2.0（README） | P1 需验证新版回执及通知事件来源 |\n",
+    "| winBuddy | [D78](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.winBuddy` | AppKit 窗口 | 阴影、标题栏、焦点边框、应用活跃时收起菜单栏和 Dock | [w0lfschild](https://github.com/w0lfschild/winBuddy) · [功能清单](https://github.com/w0lfschild/winBuddy/blob/master/readme.md) | 类 BSD 自述，条款未定 | P1 整栏隐藏、应用激活与呈现策略需联验；可先做 hasShadow 和焦点描边 |\n",
+    "| WriteReceipt | [D79](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.shishkabibal.WriteReceipt` | Messages | 输入前保留未读状态 | [shishkabibal](https://github.com/shishkabibal/WriteReceipt) | MIT | P1 依赖宿主已读状态机，不是只改徽标 |\n",
+    "| zestyWin | [D80](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.zestyWin` | AppKit 窗口 | 增加 vibrancy 材质 | [w0lfschild](https://github.com/w0lfschild/zestyWin) | 类 BSD 自述，条款未定 | P1 不透明或自绘层不保证还原；标准背景可先用 NSVisualEffectView |\n",
+    "\n",
+    "## 目录外候选：118 行\n",
+    "\n",
+    "含官方未入目录组件、独立项目和合集子项。清单只写构建变量时不猜最终 ID。未知功能的 P1 只排补证，不计可实现承诺；同名 Goodbye 特别保留不同 ID。\n",
+    "\n",
+    "| 原名 / 别名 | ID 或清单 | 宿主 / 范围 | 核心功能 | 来源 | 上游许可 | 排序与具体理由 |\n",
+    "| --- | --- | --- | --- | --- | --- | --- |\n",
+    "| AbsoluteTimeStringForEchofon | 未知 | Echofon | 绝对时间戳 | [norio-nomura](https://github.com/norio-nomura/AbsoluteTimeStringForEchofon) · [合集](https://github.com/norio-nomura/SimblPluginsForEchofon) | 未知 | P2 旧客户端停更 |\n",
+    "| AlwaysDisplayPlugins | [`com.kyab212.AlwaysDisplayPlugins`](https://github.com/kyab/AlwaysDisplayPlugins/blob/master/Info.plist) | Ableton Live | 后台保持音频插件窗口可见 | [kyab](https://github.com/kyab/AlwaysDisplayPlugins) | 未知 | P1 需确认插件窗口归属和宿主隐藏策略 |\n",
+    "| ArchiveUtilityPlus | [`Wowfunhappy.ArchiveUtilityPlus`](https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/ArchiveUtilityPlus/Info.plist) | Archive Utility | 增强项目；未见行为说明 | [Wowfunhappy](https://github.com/Wowfunhappy/SIMBL-Plugins) | 未知 | P1 需归档工具行为契约 |\n",
+    "| base16-256colors-TerminalFix | [`me.choco.base16Terminal256colorsFix`](https://github.com/choco/base16-256colors-TerminalFix/blob/master/Info.plist) | Terminal | 修正 Base16 256 色主题 | [choco](https://github.com/choco/base16-256colors-TerminalFix) | 未知 | P1 终端颜色索引和主题渲染专用 |\n",
+    "| BBLoginWindow | [`com.macenhance.BBLoginWindow`](https://github.com/MacEnhance/BootBuddy/blob/master/BBLoginWindow/Info.plist) | loginwindow | BootBuddy 随附组件；独立职责未知 | [MacEnhance](https://github.com/MacEnhance/BootBuddy) | 类 BSD 自述，条款未定 | P1 登录宿主另行审查，不纳入普通窗口模块 |\n",
+    "| Better-Slides | [`org.playhaus.BetterSlides`](https://github.com/jmah/Better-Slides/blob/master/Resources/Info.plist) | Preview | 幻灯单页、其他文档连续显示 | [jmah](https://github.com/jmah/Better-Slides) | 未识别（NOASSERTION） | P2 上游明示 10.4.7 左右旧宿主 |\n",
+    "| burndeck | [未知（构建变量）](https://github.com/rentzsch/burndeck/blob/master/Info.plist) | TapeDeck | 增加 CD 刻录 | [rentzsch](https://github.com/rentzsch/burndeck) | 未知 | P2 面向旧应用及光驱场景 |\n",
+    "| chelf | [`com.jmlacroix.chelf`](https://github.com/jmlacroix/chelf/blob/master/Info.plist) | Chrome | 快捷键关闭下载栏 | [jmlacroix](https://github.com/jmlacroix/chelf) | 未知 | P2 新版已换用下载气泡 |\n",
+    "| choosy-safari | [`com.choosyosx.ChoosySafari`](https://github.com/choosy-app/choosy-safari/blob/master/Info.plist) | Safari | 链接右键菜单交给 Choosy | [choosy-app](https://github.com/choosy-app/choosy-safari) | CC BY-SA 3.0（例外另核） | P1 需浏览器扩展与外部应用协作 |\n",
+    "| cleanMenuBar / cleanMenu | [未知（构建变量）](https://github.com/w0lfschild/cleanMenuBar/blob/master/CleanMenuBar/Info.plist) | 菜单栏 / Cocoa * | 随应用发布的插件收展状态项 | [w0lfschild](https://github.com/w0lfschild/cleanMenuBar) · [同系](https://github.com/kevinmbeaulieu/CleanMenuBar) | MIT | P1 他方菜单项不受通用状态栏 API 控制 |\n",
+    "| ConceptualCase | [未知（构建变量）](https://github.com/hetima/ConceptualCase/blob/master/ConceptualCase/ConceptualCase-Info.plist) | Photoshop CS6 | 改善字体菜单 | [hetima](https://github.com/hetima/ConceptualCase) | MIT（README） | P2 旧 CS6 专用 |\n",
+    "| ConnectionErrorDisable | [未知（构建变量）](https://github.com/mathcolo/ConnectionErrorDisable/blob/master/ConnectionErrorDisable/Info.plist) | NetAuthAgent | 抑制连接失败提示 | [mathcolo](https://github.com/mathcolo/ConnectionErrorDisable) | MIT | P1 需区分真实失败，不能全局吞错 |\n",
+    "| ContextMenuScrubber | [未知（构建变量）](https://github.com/uasi/ContextMenuScrubber/blob/master/Info.plist) | Safari | 移除不需要的右键项 | [uasi](https://github.com/uasi/ContextMenuScrubber) | 未知 | P1 依赖 WebKit 菜单来源和定制边界 |\n",
+    "| CouchPreview | [`com.codingbadger.couchpreview`](https://github.com/Youx/CouchPreview/blob/master/Info.plist) | Preview | Apple Remote 遥控 | [Youx](https://github.com/Youx/CouchPreview) | 未知 | P2 Leopard 遥控场景 |\n",
+    "| DashInstantScrap | [未知（构建变量）](https://github.com/hetima/DashInstantScrap/blob/master/DashInstantScrap/DashInstantScrap-Info.plist) | Dash | 选区存入临时摘录窗口 | [hetima](https://github.com/hetima/DashInstantScrap) | MIT（README） | P1 需文档选区与菜单协作 |\n",
+    "| deglass | 未知 | Yosemite（具体宿主未知） | 调整 Yosemite 视觉，具体效果未知 | [kaniini](https://github.com/kaniini/deglass) | 未知 | P2 Yosemite 专用；仓库 size=0，仅见摘要，不能验证发行物 |\n",
+    "| DisableMarkAsReadCurrentTab | 未知（构建变量） | Echofon | 切标签不自动标已读 | [norio-nomura](https://github.com/norio-nomura/SimblPluginsForEchofon) | 未知 | P2 旧 Echofon 标签模型 |\n",
+    "| DockKit | [`com.github.jslegendre.DockKit`](https://github.com/MacEnhance/DockKit/blob/master/DockKit.xcodeproj/project.pbxproj) | Dock | 避免 Big Sur 的 Dock 崩溃 | [MacEnhance](https://github.com/MacEnhance/DockKit) | 未知 | P2 旧版稳定性补丁，不把它当通用 Dock API |\n",
+    "| DragZoom | [`org.playhaus.DragZoom`](https://github.com/jmah/DragZoom/blob/master/Resources/Info.plist) | Preview | Command 拖动缩放 | [jmah](https://github.com/jmah/DragZoom) | 未识别（NOASSERTION） | P2 上游说明仅旧 10.5 左右可用，现代需求可重评 |\n",
+    "| EasyTabMovementForYorufukurou | [未知（构建变量）](https://github.com/Nyoho/SimblPluginsForYorufukurou/blob/master/EasyTabMovementForYorufukurou/EasyTabMovementForYorufukurou-Info.plist) | Yorufukurou | 逗号句号切标签 | [Nyoho](https://github.com/Nyoho/SimblPluginsForYorufukurou) | 未知 | P2 旧 Twitter 客户端 |\n",
+    "| EchofonExtension | [未知（构建变量）](https://github.com/rummelonp/EchofonExtension/blob/master/Info.plist) | Echofon | 处理带多条评论的转推 | [rummelonp](https://github.com/rummelonp/EchofonExtension) | 未知 | P2 旧客户端 |\n",
+    "| EnhanceDiskUtility | [`ulcheats.EnhanceDiskUtility`](https://github.com/npyl/EnhanceDiskUtility/blob/master/EnhanceDiskUtility.xcodeproj/project.pbxproj) | Disk Utility | 恢复验证/修复权限 | [npyl](https://github.com/npyl/EnhanceDiskUtility) · [另版](https://github.com/w0lfschild/EnhanceDiskUtility) | README 双许可 996ICU / MIT，逐件核 | P2 旧磁盘工具工作流已移除 |\n",
+    "| EvernoteAdditions | [未知（构建变量）](https://github.com/the-kenny/EvernoteAdditions/blob/master/EvernoteAdditions/EvernoteAdditions-Info.plist) | Evernote | 隐藏广告区域 | [the-kenny](https://github.com/the-kenny/EvernoteAdditions) | 未知 | P1 README 和清单指向 Evernote，与摘要 Sparrow 相悖；新版布局待核 |\n",
+    "| ExtendImageServiceForEchofon | 未知（构建变量） | Echofon | 增加图片预览服务 | [norio-nomura](https://github.com/norio-nomura/SimblPluginsForEchofon) | 未知 | P2 旧客户端与服务接口 |\n",
+    "| ExtendImageServiceForTwitter | [未知（构建变量）](https://github.com/norio-nomura/SimblPluginsForTwitter/blob/master/ExtendImageServiceForTwitter/ExtendImageServiceForTwitter-Info.plist) | Twitter for Mac | 增加图片服务预览 | [norio-nomura](https://github.com/norio-nomura/SimblPluginsForTwitter) | 未知 | P2 旧版 Twitter 客户端 |\n",
+    "| FBEye | [`com.alexzielenski.fbeye2.plugin`](https://github.com/alexzielenski/FBEye/blob/master/FBEye/FBEye-Info.plist) | Cocoa * | 侧边栏与标题文字着色 | [alexzielenski](https://github.com/alexzielenski/FBEye) · [功能](https://github.com/MacTweaks/SIMBLPlugins) | MIT | P1 标题文字样式无通用公开属性 |\n",
+    "| FFS | [未知（构建变量）](https://github.com/evanlucas/FFS/blob/master/FFS/Info.plist) | AppKit | 恢复绿色按钮缩放行为 | [evanlucas](https://github.com/evanlucas/FFS) | MIT | P0 标准窗口 zoom 可用；保留用户全屏入口 |\n",
+    "| Finder-Icon-Overlay | [未知（构建变量）](https://github.com/song09585/Finder-Icon-Overlay/blob/master/FinderIconOverlayExample/FinderIconOverlayExample/FinderIconOverlayExample-Info.plist) | Finder | Finder 图标叠加示例（有可描述的行为） | [song09585](https://github.com/song09585/Finder-Icon-Overlay) | 未知 | P1 Finder Sync 有受限范围徽标，非任意覆盖 |\n",
+    "| FinderSidebarWidth | [未知（构建变量）](https://github.com/MarkVillacampa/FinderSidebarWidth/blob/master/Info.plist) | Finder | 侧栏宽度自适应 | [MarkVillacampa](https://github.com/MarkVillacampa/FinderSidebarWidth) | MIT | P1 依赖 Finder 分栏布局 |\n",
+    "| FinderStand | [未知（构建变量）](https://github.com/hetima/FinderStand/blob/master/FinderStand/FinderStand-Info.plist) | Finder | 列表列宽适配窗口 | [hetima](https://github.com/hetima/FinderStand) | MIT（README） | P1 需 Finder 列表视图契约 |\n",
+    "| FinderTweak | [未知（构建变量）](https://github.com/Xe0n0/FinderTweak/blob/master/FinderTweak/FinderTweak-Info.plist) | Finder | 数字键切换标签 | [Xe0n0](https://github.com/Xe0n0/FinderTweak) | 未知 | P1 需获取当前 Finder 标签和顺序 |\n",
+    "| ForgetMeNot | [`com.fowler.forgetmenot`](https://github.com/kisonecat/ForgetMeNot/blob/master/Info.plist) | Safari | 退出保存会话 | [kisonecat](https://github.com/kisonecat/ForgetMeNot) | 未知 | P2 已有系统恢复窗口机制 |\n",
+    "| gif-man | [`com.tomarnfeld.gif-man`](https://github.com/tarnfeld/gif-man/blob/master/GifMan/GifMan-Info.plist) | Skype | 内联 GIF 和视频 | [tarnfeld](https://github.com/tarnfeld/gif-man) | 未知 | P2 旧 Skype，附带样式不另计模块 |\n",
+    "| Gitbox-Tweaks | [`pxl.fi.tweaks.gitbox`](https://github.com/mdznr/Gitbox-Tweaks/blob/develop/SIMBL%20Plugin/SIMBL%20Plugin-Info.plist) | Gitbox | 优化 Yosemite / Retina 界面 | [mdznr](https://github.com/mdznr/Gitbox-Tweaks) | 未知 | P2 特定旧版视觉修正 |\n",
+    "| GitXPatch | [未知（构建变量）](https://github.com/toy/GitXPatch/blob/master/Info.plist) | GitX | 关最后一窗后隐藏应用 | [toy](https://github.com/toy/GitXPatch) | 未知 | P1 需指定 GitX 版本；隐藏应用不等同移除 Dock 槽 |\n",
+    "| Goodbye | [`Wowfunhappy.Goodbye`](https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/Goodbye/Info.plist) | Cocoa * | 同名不同 ID；具体行为未知 | [Wowfunhappy](https://github.com/Wowfunhappy/SIMBL-Plugins) | 未知 | P1 未证实同 MacEnhance 版 |\n",
+    "| GreenFullscreen | [`Wowfunhappy.greenFullscreen`](https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/GreenFullscreen/info.plist) | AppKit | 为 10.8–9 绿钮补全屏 | [Wowfunhappy](https://github.com/Wowfunhappy/SIMBL-Plugins) | 未知 | P2 已为系统默认行为 |\n",
+    "| growl_reeder | [未知（构建变量）](https://github.com/niw/growl_reeder/blob/master/Info.plist) | Reeder | 转发至 Growl | [niw](https://github.com/niw/growl_reeder) | MIT | P2 Growl 旧通知体系 |\n",
+    "| growl_transition_duration_patch | [未知（构建变量）](https://github.com/niw/growl_transition_duration_patch/blob/master/Info.plist) | Growl | 缩短通知过渡 | [niw](https://github.com/niw/growl_transition_duration_patch) | MIT | P2 Growl 旧宿主 |\n",
+    "| GrowlForTweetbot | [未知（构建变量）](https://github.com/waynezhang/GrowlForTweetbot/blob/master/GrowlForTweetbot/GrowlForTweetbot-Info.plist) | Tweetbot | Growl 通知 | [waynezhang](https://github.com/waynezhang/GrowlForTweetbot) | 未知 | P2 旧客户端与通知体系 |\n",
+    "| iCalColors | [未知（构建变量）](https://github.com/0xced/iCalColors/blob/master/Info.plist) | iCal | 今天和选中日颜色 | [0xced](https://github.com/0xced/iCalColors) | 未知 | P2 旧 iCal 日历网格 |\n",
+    "| INTrafficLightsDisabler | [未知（构建变量）](https://github.com/indragiek/INTrafficLightsDisabler/blob/master/INTrafficLightsDisabler/INTrafficLightsDisabler-Info.plist) | AppKit | 隐藏交通灯按钮 | [indragiek](https://github.com/indragiek/INTrafficLightsDisabler) | 未知 | P0 标准窗控可逆；与 StopStoplightLight 仓库不同 |\n",
+    "| iOSScreenShotHelper | [未知（构建变量）](https://github.com/griffin-stewie/iOSScreenShotHelper/blob/master/iOSScreenShotHelper/iOSScreenShotHelper-Info.plist) | iOS Simulator | 截图助手 | [griffin-stewie](https://github.com/griffin-stewie/iOSScreenShotHelper) | 未知 | P2 当前模拟器已有截图 |\n",
+    "| iOSSimDragDropSIMBLExtension | [未知（构建变量）](https://github.com/sunilphanimanne/iOSSimDragDropSIMBLExtension/blob/master/iOSSimulatorExtension/iOSSimulatorExtension-Info.plist) | iOS Simulator | 自定义文件类型拖放 | [sunilphanimanne](https://github.com/sunilphanimanne/iOSSimDragDropSIMBLExtension) | 未知 | P1 需识别模拟设备和类型路由 |\n",
+    "| KeynoteScrollPresentation | [`Wowfunhappy.KeynoteScrollPresentation`](https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/KeynoteScrollPresentation/info.plist) | Keynote | 演示相关扩展，细项未知 | [Wowfunhappy](https://github.com/Wowfunhappy/SIMBL-Plugins) | 未知 | P1 需演示状态契约 |\n",
+    "| KobitoHacks | [未知（构建变量）](https://github.com/hetima/KobitoHacks/blob/master/KobitoHacks/KobitoHacks-Info.plist) | Kobito | 预览显示本地图片 | [hetima](https://github.com/hetima/KobitoHacks) | 未知 | P1 需该应用预览引擎与文件访问边界 |\n",
+    "| LessWidgets | [未知（构建变量）](https://github.com/btrask/LessWidgets/blob/master/Info.plist) | AppKit | 隐藏窗口控件 | [btrask](https://github.com/btrask/LessWidgets) | 未知 | P0 标准按钮可独立隐藏与恢复 |\n",
+    "| Locat | [未知（构建变量）](https://github.com/hetima/Locat/blob/master/Locat/Info.plist) | Finder / 文件面板 | 把 Finder 选项或目录传入面板 | [hetima](https://github.com/hetima/Locat) | MIT（README） | P1 需跨进程面板协作 |\n",
+    "| LockMyApp | [未知（构建变量）](https://github.com/jtdreisb/LockMyApp/blob/master/Info.plist) | Safari（说明泛指 Cocoa） | 密码锁应用 | [jtdreisb](https://github.com/jtdreisb/LockMyApp) | MIT | P1 宿主边界待核，普通窗口遮罩不构成安全锁 |\n",
+    "| LyncNC | [未知（构建变量）](https://github.com/Daij-Djan/LyncNC/blob/master/LyncNC/LyncNC-Info.plist) | Lync 2011 | 消息接入通知中心 | [Daij-Djan](https://github.com/Daij-Djan/LyncNC) | MIT | P2 Lync 旧宿主 |\n",
+    "| LyncToNotification | [未知（构建变量）](https://github.com/mokemokechicken/LyncToNotification/blob/master/LyncToNotification/LyncToNotification-Info.plist) | Lync | 转发消息至通知中心 | [mokemokechicken](https://github.com/mokemokechicken/LyncToNotification) | MIT | P2 Lync 旧客户端 |\n",
+    "| megazoomer | [`org.ianhenderson.megazoomer`](https://github.com/roidrage/megazoomer/blob/master/Info.plist) | Cocoa | 提供全屏 | [roidrage](https://github.com/roidrage/megazoomer) | 未知 | P2 系统已有全屏模式 |\n",
+    "| Menufela | [未知（构建变量）](https://github.com/fjolnir/Menufela/blob/master/Menufela/Menufela-Info.plist) | Cocoa | 按应用控制菜单栏与 Dock 显隐 | [fjolnir](https://github.com/fjolnir/Menufela) | 未知 | P0 应用活跃期 presentationOptions 可保存和还原 |\n",
+    "| menufela | [未知（构建变量）](https://github.com/caffo/menufela/blob/master/Menufela/Menufela-Info.plist) | Cocoa | Menufela 扩展版：标题栏、焦点边框、焦点跟随鼠标 | [caffo](https://github.com/caffo/menufela) | 未知 | P1 跟随鼠标及呈现策略需额外验证 |\n",
+    "| MenuFinder | [未知（构建变量）](https://github.com/chuthan20/MenuFinder/blob/master/MenuFinder/Info.plist) | AppKit | 快速搜索应用菜单 | [chuthan20](https://github.com/chuthan20/MenuFinder) | 未知 | P0 可遍历本应用 NSMenu，需处理禁用项与动态菜单 |\n",
+    "| MiddleClickClose | [`com.yourcompany.yourcocoabundle`](https://github.com/tomwilsn/MiddleClickClose/blob/master/Info.plist) | Safari | 中键关标签 | [tomwilsn](https://github.com/tomwilsn/MiddleClickClose) | GPL-2.0 | P1 需 Safari 标签命中和关闭权限 |\n",
+    "| Musclecar | [`com.macenhance.Musclecar`](https://github.com/w0lfschild/Musclecar/blob/master/Musclecar.xcodeproj/project.pbxproj) | Sidecar 偏好面板 | 为旧 iPad 扩展随航兼容 | [w0lfschild](https://github.com/w0lfschild/Musclecar) | MIT | P2 针对 10.15 面板和设备代际 |\n",
+    "| MyTrendsForEchofon | 未知 | Echofon | 趋势地区与网站同步 | [norio-nomura](https://github.com/norio-nomura/MyTrendsForEchofon) · [合集](https://github.com/norio-nomura/SimblPluginsForEchofon) | 未知 | P2 旧客户端与 API |\n",
+    "| NCRemover | [未知（构建变量）](https://github.com/botero-dev/NCRemover/blob/master/NCRemover/NCRemover-Info.plist) | Notification Center | 隐藏通知中心菜单栏图标 | [botero-dev](https://github.com/botero-dev/NCRemover) | 未知 | P2 旧常驻图标布局已变 |\n",
+    "| OmniPlus | [未知（构建变量）](https://github.com/btrask/OmniPlus/blob/master/Info.plist) | OmniWeb 5 | 增强浏览器，细项未知 | [btrask](https://github.com/btrask/OmniPlus) | 未知 | P2 旧浏览器专用 |\n",
+    "| pebmessager | [未知（构建变量）](https://github.com/maranas/pebmessager/blob/master/pebmessager/pebmessager-Info.plist) | 通知中心 / PebMessage | 转发通知至 Pebble | [maranas](https://github.com/maranas/pebmessager) | 未知 | P2 旧硬件服务链 |\n",
+    "| PreciseTwitter | [未知（构建变量）](https://github.com/inket/PreciseTwitter/blob/master/PreciseTwitter/PreciseTwitter-Info.plist) | Twitter for Mac 3 | 旧版客户端体验修正，细项未知 | [inket](https://github.com/inket/PreciseTwitter) | [GPL-3.0-or-later](https://github.com/inket/PreciseTwitter/blob/master/LICENSE) | P2 特定旧版本 |\n",
+    "| PreviewPlus | [`Wowfunhappy.PreviewPlus`](https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/PreviewPlus/Info.plist) | Preview | 增强项目，细项未知 | [Wowfunhappy](https://github.com/Wowfunhappy/SIMBL-Plugins) | 未知 | P1 尚无可核验操作清单 |\n",
+    "| QLabCurrentCue | [未知（构建变量）](https://github.com/grivescorbett/QLabCurrentCue/blob/master/QLabCurrentCue/QLabCurrentCue-Info.plist) | QLab 2 | 附加窗口显示当前 cue | [grivescorbett](https://github.com/grivescorbett/QLabCurrentCue) | 未知 | P2 指向旧版 QLab 2 |\n",
+    "| QTXAutoPlayFullscreen | [`org.sjaak.simbl.QTXAutoPlayFullscreen`](https://github.com/sjaek/QTXAutoPlayFullscreen/blob/master/Info.plist) | QuickTime Player X | 进全屏即播放 | [sjaek](https://github.com/sjaek/QTXAutoPlayFullscreen) | 未知 | P1 全屏事件公开，播放控制需宿主支持 |\n",
+    "| ReadabilityForEchofon | 未知（构建变量） | Echofon | 链接稍后读菜单 | [norio-nomura](https://github.com/norio-nomura/SimblPluginsForEchofon) | 未知 | P2 上游停更且 Readability 服务已退役 |\n",
+    "| ReaderLater | [未知（构建变量）](https://github.com/bencochran/ReaderLater/blob/master/ReaderLater/ReaderLater-Info.plist) | Safari 6 | 阅读器按钮接入 Instapaper | [bencochran](https://github.com/bencochran/ReaderLater) | MIT（README） | P2 旧工具栏已变化 |\n",
+    "| redsnapper | [`com.tastyapps.RedSnapper`](https://github.com/jallum/redsnapper/blob/master/Resources/Info.plist) | Safari | 网页截图 | [jallum](https://github.com/jallum/redsnapper) | 未知 | P1 需浏览器页面捕获权限和滚动边界 |\n",
+    "| ReederExtension | [未知（构建变量）](https://github.com/rummelonp/ReederExtension/blob/master/Info.plist) | Reeder | 分享附标题和链接 | [rummelonp](https://github.com/rummelonp/ReederExtension) | 未知 | P2 旧 Twitter 分享接口 |\n",
+    "| ReederExtention | 未知 | Reeder 1.1.5 | 自定义推文模板 | [azur256](https://github.com/azur256/ReederExtention) | 未知 | P2 指定旧版分享路径 |\n",
+    "| ReflectURL | [未知（构建变量）](https://github.com/inket/ReflectURL/blob/master/ReflectURL/Info.plist) | Safari 8 | 地址栏始终显示完整 URL | [inket](https://github.com/inket/ReflectURL) | [GPL-3.0-or-later](https://github.com/inket/ReflectURL/blob/master/LICENSE) | P2 系统已有完整地址偏好 |\n",
+    "| ReplaceReplyWithReplyAllForEchofon | [未知（构建变量）](https://github.com/waynezhang/ReplaceReplyWithReplyAllForEchofon/blob/master/ReplaceReplyWithReplyAllForEchofon/ReplaceReplyWithReplyAllForEchofon-Info.plist) | Echofon | 回复改为回复全部 | [waynezhang](https://github.com/waynezhang/ReplaceReplyWithReplyAllForEchofon) | 未知 | P2 旧社交客户端 |\n",
+    "| RetweetWithCommentSetInReplyToForEchofon | 未知（构建变量） | Echofon | 带评论转推保留回复关系 | [norio-nomura](https://github.com/norio-nomura/SimblPluginsForEchofon) | 未知 | P2 上游说明 2013 已过期 |\n",
+    "| SafariShack | [未知（构建变量）](https://github.com/terath/SafariShack/blob/master/Info.plist) | Safari | Shack 相关增强，细项未知 | [terath](https://github.com/terath/SafariShack) | 未知 | P1 未知页面契约，需补原始需求 |\n",
+    "| SafariTabSwitching | [未知（构建变量）](https://github.com/rs/SafariTabSwitching/blob/master/SafariTabSwitching/Info.plist) | Safari 5.1 / WebKit | 数字快捷键选标签 | [rs](https://github.com/rs/SafariTabSwitching) | 未知 | P2 新版 Safari 已支持按编号切换 |\n",
+    "| SafariWindowsMerger | [未知（构建变量）](https://github.com/wwwjfy/SafariWindowsMerger/blob/master/SafariWindowsMerger/SafariWindowsMerger-Info.plist) | Safari | 快捷键合并窗口等 | [wwwjfy](https://github.com/wwwjfy/SafariWindowsMerger) | 未知 | P1 合并指定窗口需 Safari 窗口模型 |\n",
+    "| screensharing-plugin | [`com.samsouder.ScreenSharingPlugin`](https://github.com/samsouder/screensharing-plugin/blob/master/Info.plist) | Screen Sharing | 恢复旧高级选项 | [samsouder](https://github.com/samsouder/screensharing-plugin) | 未知 | P2 针对 Snow Leopard 的设置差异 |\n",
+    "| Sequential-Browser-Plugin / SequentialBrowserPlugin | [未知（构建变量）](https://github.com/johan/Sequential-Browser-Plugin/blob/master/Info.plist) | Safari / OmniWeb / Shiira | 浏览器整合 Sequential 看图器 | [johan](https://github.com/johan/Sequential-Browser-Plugin) · [同系](https://github.com/btrask/SequentialBrowserPlugin) | 未知 | P2 基于旧 WebKit；与同名两仓合列 |\n",
+    "| SimAdditions | [未知（构建变量）](https://github.com/hezi/SimAdditions/blob/master/SimAdditions/SimAdditions-Info.plist) | iPhone Simulator | 模拟后台抓取 | [hezi](https://github.com/hezi/SimAdditions) | 未知 | P2 旧模拟器调试操作 |\n",
+    "| SIMBL-LegacyFullScreen | [`org.RJVB.LegacyFullScreen`](https://github.com/RJVB/SIMBL-LegacyFullScreen/blob/master/Info.plist) | AppKit | 旧式非独立空间全屏 | [RJVB](https://github.com/RJVB/SIMBL-LegacyFullScreen) | 未知 | P1 需核对多屏呈现策略、菜单与恢复；标准窗口可先验证 frame/styleMask 往返 |\n",
+    "| Skype | [未知（构建变量）](https://github.com/tapbits/Skype/blob/master/Skype/Skype-Info.plist) | Skype | 增加 Lion 全屏 | [tapbits](https://github.com/tapbits/Skype) | 未知 | P2 旧 Skype 客户端 |\n",
+    "| SkypeAnySize | [未知（构建变量）](https://github.com/caius/SkypeAnySize/blob/master/SkypeAnySize/SkypeAnySize-Info.plist) | Skype | 解除最小窗口尺寸 | [caius](https://github.com/caius/SkypeAnySize) | 未知 | P2 Skype 旧客户端 |\n",
+    "| SkypeImageInline | [未知（构建变量）](https://github.com/netpro2k/SkypeImageInline/blob/master/SkypeImageInline/SkypeImageInline-Info.plist) | Skype | 聊天内联外部图片 | [netpro2k](https://github.com/netpro2k/SkypeImageInline) | MIT | P2 Skype 桌面旧宿主退役；附属样式不另计插件 |\n",
+    "| SparrowEmojiPlugin | [未知（构建变量）](https://github.com/skahack/SparrowEmojiPlugin/blob/master/SparrowEmojiPlugin/SparrowEmojiPlugin-Info.plist) | Sparrow | 增加表情符号 | [skahack](https://github.com/skahack/SparrowEmojiPlugin) | MIT | P2 Sparrow 已停更 |\n",
+    "| spotAPI | [`com.lifeupnorth.Spotify-Menubar`](https://github.com/ruaridht/spotAPI/blob/master/Info.plist) | Spotify | 全局快捷键 | [ruaridht](https://github.com/ruaridht/spotAPI) | 未知 | P1 依赖播放命令及快捷键冲突处理 |\n",
+    "| spotify-scrobbler | [`com.georgebrock.SpotifyScrobbler`](https://github.com/georgebrock/spotify-scrobbler/blob/master/Info.plist) | Spotify | 曲目同步 Last.fm | [georgebrock](https://github.com/georgebrock/spotify-scrobbler) | CC BY-SA 3.0（例外另核） | P1 需播放器事件与外部服务授权 |\n",
+    "| SpringboardSearchInRomanOnly | [未知（构建变量）](https://github.com/norio-nomura/SpringboardSearchInRomanOnly/blob/master/SpringboardSearchInRomanOnly/SpringboardSearchInRomanOnly-Info.plist) | Dock / Launchpad | 启动搜索切罗马输入法 | [norio-nomura](https://github.com/norio-nomura/SpringboardSearchInRomanOnly) | 未知 | P2 旧 Launchpad 场景 |\n",
+    "| StickerColorPicker | [`com.shishkabibal.StickerColorPicker`](https://github.com/shishkabibal/StickerColorPicker/blob/main/StickerColorPicker.xcodeproj/project.pbxproj) | Stickies | 黑、橙及自定义颜色 | [shishkabibal](https://github.com/shishkabibal/StickerColorPicker) | MIT | P1 便笺颜色存储由宿主管理 |\n",
+    "| StopStoplightLight | [`com.shishkabibal.StopStoplightLight`](https://github.com/shishkabibal/StopStoplightLight/blob/main/StopStoplightLight.xcodeproj/project.pbxproj) | AppKit | 隐藏交通灯窗控 | [shishkabibal](https://github.com/shishkabibal/StopStoplightLight) | MIT | P0 standardWindowButton 逐项显隐恢复 |\n",
+    "| streamy-for-qtx | [`org.daio.Streamy`](https://github.com/daio/streamy-for-qtx/blob/master/Info.plist) | QuickTime X | 切换音视频等流 | [daio](https://github.com/daio/streamy-for-qtx) | 未知 | P1 需播放器轨道和媒体选择接口 |\n",
+    "| SwapOptCmd | [`com.hayatoito.SwapOptCmd`](https://github.com/hayatoito/SwapOptCmd/blob/master/Info.plist) | Terminal / iTerm / iTerm2 | 交换 Option 和 Command | [hayatoito](https://github.com/hayatoito/SwapOptCmd) | GPL-3.0 | P1 需逐宿主验证快捷键、输入法和转义行为 |\n",
+    "| SyncTwitterClient | [未知（构建变量）](https://github.com/norio-nomura/SyncTwitterClient/blob/master/SyncTwitterClient/SyncTwitterClient-Info.plist) | Twitter for Mac / Tweetbot | 同步时间线位置 | [norio-nomura](https://github.com/norio-nomura/SyncTwitterClient) | 未知 | P2 两个旧客户端 |\n",
+    "| telefrag | [未知（构建变量）](https://github.com/chendo/telefrag/blob/master/Info.plist) | Teleport | 多键盘布局映射 | [chendo](https://github.com/chendo/telefrag) | 未知 | P1 依赖 Teleport 输入转发契约 |\n",
+    "| teraterm_like_paste_for_iterm | [未知（构建变量）](https://github.com/Cloudxtreme/teraterm_like_paste_for_iterm/blob/master/Info.plist) | iTerm | TeraTerm 风格粘贴 | [Cloudxtreme](https://github.com/Cloudxtreme/teraterm_like_paste_for_iterm) | 未知 | P1 需核实原始粘贴语义和现代 iTerm 版本 |\n",
+    "| TerminalColorsFromUserHost | [未知（构建变量）](https://github.com/tomgidden/TerminalColorsFromUserHost/blob/master/TerminalColorsFromUserHost-Info.plist) | Terminal | 按标题内用户和主机切配色 | [tomgidden](https://github.com/tomgidden/TerminalColorsFromUserHost) | Apache-2.0 | P1 标题可见，但终端 profile 控制需专门适配 |\n",
+    "| terminalcolours | [`sh.ciaranwal.terminal-colours`](https://github.com/ciaran/terminalcolours/blob/master/Info.plist) | Terminal | 自定义文字配色 | [ciaran](https://github.com/ciaran/terminalcolours) | 未知 | P2 Leopard 场景已有原生描述文件 |\n",
+    "| TerminalEastAsianAmbiguousClearer | [未知（构建变量）](https://github.com/Nyoho/TerminalEastAsianAmbiguousClearer/blob/master/Info.plist) | Terminal | 调整东亚歧义字符宽度 | [Nyoho](https://github.com/Nyoho/TerminalEastAsianAmbiguousClearer) | 未知 | P1 依赖终端字符格排版 |\n",
+    "| TerminalSelTabOnBell | [`simbl.cpk.terminalseltabonbell`](https://github.com/r4um/TerminalSelTabOnBell/blob/master/Info.plist) | Terminal | 响铃时切到对应标签 | [r4um](https://github.com/r4um/TerminalSelTabOnBell) | 未知 | P1 需关联终端响铃事件和标签 |\n",
+    "| terminaltabswitching | [`sh.ciaranwal.terminaltabswitching`](https://github.com/ciaran/terminaltabswitching/blob/master/Info.plist) | Terminal | 数字快捷键切标签而非窗口 | [ciaran](https://github.com/ciaran/terminaltabswitching) | 未知 | P2 现代终端已有标签快捷键设置 |\n",
+    "| TodayRemoteEnhancer | [未知（构建变量）](https://github.com/wakinchan/TodayRemoteEnhancer/blob/master/TodayRemoteEnhancer/Info.plist) | Today Remote Helper | 全局音量加减 | [wakinchan](https://github.com/wakinchan/TodayRemoteEnhancer) | 未知 | P1 需独立 helper 和媒体键事件 |\n",
+    "| TREnhancements | [未知（构建变量）](https://github.com/keysolutions/TREnhancements/blob/master/TREnhancements/Info.plist) | TrackRecord | 定时保存状态 | [keysolutions](https://github.com/keysolutions/TREnhancements) | 未知 | P1 需文档保存语义与错误处理 |\n",
+    "| trucolor | [未知（构建变量）](https://github.com/earwin/trucolor/blob/master/Info.plist) | Terminal | 关闭前景/背景对比度修正 | [earwin](https://github.com/earwin/trucolor) | 未知 | P1 依赖终端调色逻辑 |\n",
+    "| Tumblrful | [`com.tumblr.do-nothing.Tumblrful.bundle`](https://github.com/yamaya/Tumblrful/blob/master/Info.plist) | Safari | 旧 Tumblr 浏览增强 | [yamaya](https://github.com/yamaya/Tumblrful) | 未知 | P2 上游声明废弃且不支持 Safari 6 |\n",
+    "| TweetMarkerForEchofon | 未知 | Echofon | 同步 TweetMarker 阅读位置 | [norio-nomura](https://github.com/norio-nomura/TweetMarkerForEchofon) · [合集](https://github.com/norio-nomura/SimblPluginsForEchofon) | 未知 | P2 合集明示过期 |\n",
+    "| Twexpand | [`ch.pitaya.twexpand`](https://github.com/0xced/Twexpand/blob/master/Twexpand/Twexpand-Info.plist) | 多款 Twitter 客户端 | 展开链接地址 | [0xced](https://github.com/0xced/Twexpand) | 未知 | P2 目标为旧 Twitter 客户端集合 |\n",
+    "| TwitterForMacPlugin | [未知（构建变量）](https://github.com/mybeky/TwitterForMacPlugin/blob/master/TwitterForMacPlugins/TwitterForMacPlugins-Info.plist) | Twitter for Mac | 图片、来源、短链接和稍后读菜单 | [mybeky](https://github.com/mybeky/TwitterForMacPlugin) | 未知 | P2 旧客户端退役 |\n",
+    "| TwitterOpenLinkHack | [`com.twitter.twitter-mac`](https://github.com/azu/TwitterOpenLinkHack/blob/master/TwitterOpenLinkHack/TwitterOpenLinkHack-Info.plist) | Twitter for Mac | 前台打开链接 | [azu](https://github.com/azu/TwitterOpenLinkHack) | MIT | P2 旧客户端；清单 ID 与宿主相同，不作新模块 ID |\n",
+    "| TypeTelepathy | [`com.shishkabibal.TypeTelepathy`](https://github.com/shishkabibal/TypeTelepathy/blob/main/TypeTelepathy.xcodeproj/project.pbxproj) | Messages | 菜单栏显示正在输入的人 | [shishkabibal](https://github.com/shishkabibal/TypeTelepathy) | MIT | P1 需消息参与者和事件接口 |\n",
+    "| untinyurl | [未知（构建变量）](https://github.com/uasi/untinyurl/blob/master/Info.plist) | Safari | 悬浮显示短链接展开地址 | [uasi](https://github.com/uasi/untinyurl) | Zlib | P1 浏览器网络与隐私策略专用 |\n",
+    "| viXcode | [未知（构建变量）](https://github.com/robertkrimen/viXcode/blob/master/viXcode/viXcode-Info.plist) | Xcode / TextEdit | vi 输入模式 | [robertkrimen](https://github.com/robertkrimen/viXcode) | 未知 | P1 需编辑器键位和文本命令契约 |\n",
+    "| WFHDock | [`Wowfunhappy.WFHDock`](https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/WFHDock/Info.plist) | Dock | 具体功能未知 | [Wowfunhappy](https://github.com/Wowfunhappy/SIMBL-Plugins) | 未知 | P1 宿主版本和动作均待核 |\n",
+    "| WFHFinder | [`Wowfunhappy.WFHFinder`](https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/WFHFinder/info.plist) | Finder | 具体功能未知 | [Wowfunhappy](https://github.com/Wowfunhappy/SIMBL-Plugins) | 未知 | P1 Finder 视图需求待核 |\n",
+    "| WindowBlur | [未知（构建变量）](https://github.com/jspiros/WindowBlur/blob/master/Info.plist) | Terminal | 窗口 Core Image 滤镜 | [jspiros](https://github.com/jspiros/WindowBlur) | 未知 | P1 整窗滤镜与内容层不同 |\n",
+    "| WindowInverter | [未知（构建变量）](https://github.com/NSDex/WindowInverter/blob/master/Inverter/Inverter-Info.plist) | Cocoa | 窗口菜单反色 | [NSDex](https://github.com/NSDex/WindowInverter) | 未知 | P1 整窗反色非公开 NSWindow 属性 |\n",
+    "| xcodeRemoteDeviceFixer | [未知（构建变量）](https://github.com/evands/xcodeRemoteDeviceFixer/blob/master/xcodeRemoteDeviceFixer-Info.plist) | Xcode ≤4.1 | 修复 Wi-Fi 同步 CPU 异常 | [evands](https://github.com/evands/xcodeRemoteDeviceFixer) | 未知 | P2 旧 Xcode / iOS 5 缺陷 |\n",
+    "| xquartzhack | 未知 | XQuartz | 增强 XQuartz，细项未知 | [slam](https://github.com/slam/xquartzhack) | 未知 | P1 X11 与 AppKit 窗口映射待核 |\n",
+    "| xVim | [`com.warwithinme.xvim`](https://github.com/WarWithinMe/xVim/blob/master/xVim/xVim-SIMBL-Info.plist) | Xcode | Vim 键位 | [WarWithinMe](https://github.com/WarWithinMe/xVim) | 未知 | P1 编辑器命令与输入法需专门适配 |\n",
+    "| yubnubsearch | [`com.tildesoft.yubnubsearch`](https://github.com/lilyball/yubnubsearch/blob/master/Info.plist) | Safari | 将 Google 搜索栏变为 YubNub | [lilyball](https://github.com/lilyball/yubnubsearch) | 未知 | P2 独立搜索栏已变更 |\n",
+    "\n",
+    "## 非插件、资源、加载器及不计入项：42 行\n",
+    "\n",
+    "本表含有历史包 ID 的记录及其他排除项；MacForge、SIPKit、appcast、Forum 等组织级记录另外见全组织表，目录索引不再算成模块。附属 App 只在功能插件有独立依据时保留插件行（如 cleanMenuBar），不将 App 本体重复计数。\n",
+    "\n",
+    "| 原名 / 别名 | ID 或清单 | 宿主 / 范围 | 核心功能 | 来源 | 上游许可 | 排序与具体理由 |\n",
+    "| --- | --- | --- | --- | --- | --- | --- |\n",
+    "| airbrush | [未知（构建变量）](https://github.com/okt/airbrush/blob/master/Info.plist) | 全局 * | 部署系统主题 | [okt](https://github.com/okt/airbrush) | 未知 | 主题引擎；P1 非独立窗口行为 |\n",
+    "| Alcatraz | [D04](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.mneorr.Alcatraz` | Xcode | 管理 Xcode 插件 | [alcatraz](https://github.com/alcatraz/Alcatraz) | MIT | 加载/管理工具；P2 旧 Xcode 插件生态 |\n",
+    "| ASPPhotoImprover | [未知（构建变量）](https://github.com/aspcartman/ASPPhotoImprover/blob/master/ASPPhotoImprover/Info.plist) | Photos | 意图按日期排序相簿；README 称尚未实现 | [aspcartman](https://github.com/aspcartman/ASPPhotoImprover) | 未知 | 实验；P1 宿主数据模型待核，不算现成功能 |\n",
+    "| Black-Mac-OS-X | [未知（构建变量）](https://github.com/alexzielenski/Black-Mac-OS-X/blob/master/Black%20Mac%20OS%20X/Black_Mac_OS_X-Info.plist) | Snow Leopard | 黑色全局主题 | [alexzielenski](https://github.com/alexzielenski/Black-Mac-OS-X) | 未知 | 主题；P2 10.6 资源 |\n",
+    "| BootBuddy | [`com.macenhance.BootBuddy`](https://github.com/MacEnhance/BootBuddy/blob/master/BootBuddy.xcodeproj/project.pbxproj) | 独立应用 | 启动与登录画面、启动选项 | [MacEnhance](https://github.com/MacEnhance/BootBuddy) | 类 BSD 自述，条款未定 | App；P2 不涉及运行中窗口，组件另列 |\n",
+    "| cDock 3 / cDock / cDock 4 | [D12](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.cDock-GUI`<br>[D13](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.cDock-GUI` | 独立应用 → Dock | cDock / cDock 3 / cDock 4 外观与主题管理 | [w0lfschild](https://github.com/w0lfschild/cDock) | 未知 | App；P1 将效果拆项评估，不把 GUI 版本计入插件 |\n",
+    "| CustomXcodeTemplates | 未知 | Xcode 6 | Xcode / SIMBL 模板 | [hetima](https://github.com/hetima/CustomXcodeTemplates) | MIT（README） | 模板；P2 旧项目生成工具 |\n",
+    "| Dark Boot | [D24](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.DarkBoot` | 独立应用 | Dark Boot 自定义启动和登录画面 | [w0lfschild](https://github.com/w0lfschild/DarkBoot) | 类 BSD 自述，条款未定 | App；P2 非窗口功能且涉及启动环境 |\n",
+    "| Debug-SIMBL-Plugin | 未知 | 未知 | 插件调试辅助 | [iandai](https://github.com/iandai/Debug-SIMBL-Plugin) | 未知 | 开发工具；P2 未证实终端功能 |\n",
+    "| DockMate | [D27](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.macenhance.dockmate` | 独立应用 → Dock | Dock 窗口预览 | 见 D 号，源码未知 | 未知 | App；P1 另作窗口预览产品评估 |\n",
+    "| EasySIMBL | 未知 | macOS | 旧版加载管理工具 | [norio-nomura](https://github.com/norio-nomura/EasySIMBL) | 未知 | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| EasySIMBL-Bundle-Template | 未知 | 开发者 | 工程模板 | [poboke](https://github.com/poboke/EasySIMBL-Bundle-Template) | 未知 | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| Flashlight | [D29](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.nateparrott.Flashlight` | 独立应用 → Spotlight | 为 Spotlight 管理插件 | [w0lfschild](https://github.com/w0lfschild/Flashlight) | GPL + MIT（README） | App / 管理器；P2 旧 Spotlight 插件体系 |\n",
+    "| fscript-osax | 未知 | Cocoa | F-Script 基础设施 | [binaryage](https://github.com/binaryage/fscript-osax) | 未识别（NOASSERTION） | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| FScript-SIMBL | 未知 | 未知 | F-Script 镜像 | [dainkaplan](https://github.com/dainkaplan/FScript-SIMBL) | BSD-3-Clause | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| FScriptAnywhereSIMBL | 未知 | Cocoa | F-Script 加载工具 | [albertz](https://github.com/albertz/FScriptAnywhereSIMBL) | 未识别（NOASSERTION） | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| FScriptLoader | [D30](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `org.w0lf.FScriptLoader` | Cocoa 应用 | 加载 F-Script 检查环境 | [w0lfschild](https://github.com/w0lfschild/FScriptLoader) | 未知 | 加载器；P2 不纳入功能移植 |\n",
+    "| FuterTech Cursor | [D32](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.allan.futuretech` | Mousecape | 未来风格指针 | 见 D 号，源码未知 | 未知 | cape；P2 静态主题，不引入资源 |\n",
+    "| GreaseKit | [D39](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `info.8-p.GreaseKit` | Safari（声明 *） | 用户脚本扩展 | 见 D 号，源码未知 | 未知 | 脚本加载器；P2 旧 WebKit 注入式扩展不沿用 |\n",
+    "| iFilterMusic | [`com.macenhance.iFilterMusic`](https://github.com/MacEnhance/iFilterMusic/blob/master/iFilterMusic.xcodeproj/project.pbxproj) | 独立应用 → Music | 保持过滤栏可见 | [MacEnhance](https://github.com/MacEnhance/iFilterMusic) | 未知 | App；P1 辅助功能面板适配，不是插件 |\n",
+    "| MacForgeFramework | 未知 | 开发者 | MacForge 框架 | [w0lfschild](https://github.com/w0lfschild/MacForgeFramework) | MIT | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| MacTheme | [`com.w0lf.macenhance.MacTheme`](https://github.com/w0lfschild/MacTheme/blob/master/MacTheme.xcodeproj/project.pbxproj) | SystemUIServer / Finder / Dock | 系统主题加载 | [w0lfschild](https://github.com/w0lfschild/MacTheme) | MIT | 主题引擎；P1 跨宿主资源体系 |\n",
+    "| MIP | 未知 | macOS 10.9 | SIMBL 兼容加载平台 | [Wowfunhappy](https://github.com/Wowfunhappy/MIP) | 未识别（NOASSERTION） | 加载器；P2 旧基础设施 |\n",
+    "| Mousecape | [D49](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.alexzielenski.Mousecape` | 独立应用 | 制作并应用鼠标指针集 | [alexzielenski](https://github.com/alexzielenski/Mousecape) | 未识别（NOASSERTION） | App；P2 主题编辑器非插件 |\n",
+    "| mySIMBL | 未知 | macOS | 旧插件管理器 | [w0lfschild](https://github.com/w0lfschild/mySIMBL) | MIT | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| mySIMBLFixes | [`Wowfunhappy.mySIMBLFixes`](https://github.com/Wowfunhappy/SIMBL-Plugins/blob/master/mySIMBLFixes/info.plist) | Cocoa * | 具体修正未知 | [Wowfunhappy](https://github.com/Wowfunhappy/SIMBL-Plugins) | 未知 | 旧兼容辅助记录；P2 未证实独立用户功能 |\n",
+    "| NotficationPeek | [未知（构建变量）](https://github.com/yellinben/NotficationPeek/blob/master/NotificationPeek/NotificationPeek-Info.plist) | Cocoa * | 检查内部 NSNotification | [yellinben](https://github.com/yellinben/NotficationPeek) | 未知 | 调试工具；P2 非用户窗口功能 |\n",
+    "| PIPChrome | 未知 | 未知 | 仓库 size=0，未确认实际插件 | [w0lfschild](https://github.com/w0lfschild/PIPChrome) | 未知 | 未确认；空仓不作功能分级 |\n",
+    "| Pointing2 | [D62](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.ann.Pointing2` | Mousecape | 手指指针 | 见 D 号，源码未知 | 未知 | cape；P2 静态主题，不引入资源 |\n",
+    "| Pyjector | 未知 | Cocoa | 开发加载工具 | [albertz](https://github.com/albertz/Pyjector) | 未知 | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| SavePanelWithURL / FartingAroundPlugin | [未知（构建变量）](https://github.com/mateuszr/FartingAroundPlugin/blob/master/SavePanelWithURL/SavePanelWithURL-Info.plist) | Finder | SIMBL 学习示例，实际功能未知 | [mateuszr](https://github.com/mateuszr/FartingAroundPlugin) | 未知 | 示例；P2 缺可验收的行为说明 |\n",
+    "| simbl | 未知 | macOS | SIMBL 加载器 | [albertz](https://github.com/albertz/simbl) | 未知 | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| SIMBL-FScript | [D68](https://github.com/w0lfschild/macplugins/blob/85bfc867469fb51363baf28ba3cb31be34ddef7b/packages_v2.plist) `com.faramaz.SIMBL-FScript` | Cocoa 应用 | F-Script 运行期检查 | [perfaram](https://github.com/perfaram/SIMBL-fscript) | MIT | 加载器；P2 非界面功能 |\n",
+    "| SIMBL-Plugin-Template | 未知 | 开发者 | SIMBL 插件模板 | [don-yan](https://github.com/don-yan/SIMBL-Plugin-Template) | 未知 | 模板；P2 非成品 |\n",
+    "| SIMBL.xctemplate | 未知 | Xcode | SIMBL 工程模板 | [hirakujira](https://github.com/hirakujira/SIMBL.xctemplate) | 未知 | 模板；P2 不移植模板 |\n",
+    "| SIMPLSIMBL | 未知 | 开发者 | SIMBL 起始模板 | [jtdreisb](https://github.com/jtdreisb/SIMPLSIMBL) | 未知 | 模板；P2 非功能模块 |\n",
+    "| spaces-renamer | [D69](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `com.alexbeals.SpacesRenamer`<br>[D70](https://github.com/w0lfschild/macplugins/blob/73baa88a7a6a2e5934caadfdcacc7d82644f1bd1/packages_v2.plist) `com.alexbeals.spaces-renamer` | 独立应用 → Dock | 命名桌面空间 | [dado3212](https://github.com/dado3212/spaces-renamer) | MIT | App；P1 空间标签非公开窗口属性；早期无 type |\n",
+    "| Todeska | [D75](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) `app.todeska.Todeska` | 独立应用 / Today 扩展 | 桌面展示 Today 组件 | 见 D 号，源码未知 | 未知 | App；P2 旧扩展已由桌面组件体系接替 |\n",
+    "| totalfinder-osax | 未知 | Finder | TotalFinder 基础设施 | [binaryage](https://github.com/binaryage/totalfinder-osax) | 未识别（NOASSERTION） | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| totalspaces-osax | 未知 | Spaces | TotalSpaces 基础设施 | [binaryage](https://github.com/binaryage/totalspaces-osax) | 未识别（NOASSERTION） | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| totalterminal-osax | 未知 | Terminal | TotalTerminal 基础设施 | [binaryage](https://github.com/binaryage/totalterminal-osax) | 未识别（NOASSERTION） | P2 工具、空仓或基础设施，不计功能移植 |\n",
+    "| XcodeTemplates | 未知 | 开发者 | Coda / SIMBL 模板 | [evanlucas](https://github.com/evanlucas/XcodeTemplates) | 未知 | 模板；P2 非功能模块 |\n",
+    "\n",
+    "## 历史 ID 账本：80 个\n",
+    "\n",
+    "来源字母链接至固定提交；**†** 表示该路径现在没有此 ID，链接指向曾包含它的版本。“仅历史”表示全部已知 HEAD 均没有该精确 ID；“在录”不保证链接可用或支持新系统。版本为全路径字符串并集，不按大小推断发布时间。10 个仅历史项：D01、D06、D09、D19、D38、D48、D53、D57、D68、D70。\n",
+    "\n",
+    "| 编号 | 目录名 / 旧名 | 原始 package ID | 逐源证据 | 现状 | version 去重值 | 归类 |\n",
+    "| --- | --- | --- | --- | --- | --- | --- |\n",
+    "| D01 | _fullscreenER / captainFullscreen | `org.w0lf._fullscreenER` | [K†](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) | 仅历史 | 0.1 | P1 |\n",
+    "| D02 | Afloat | `net.infinite-labs.Afloat` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [C†](https://github.com/w0lfschild/myRepo/blob/024164f5cffb6ee6bfa57de26b7744a73ce828f0/featuredRepo/packages_v2.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/eee6fcbab88fb4c93d71269f9a4bc366896e1a17/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/8e587dc7ded4a2324a3f774fe6224bd13777372c/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 2.3, 2.5.2 | P1 |\n",
+    "| D03 | AfloatX | `com.github.jslegendre.AfloatX` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) | 在录 | 1.0.2, 1.0.3, 1.0.7, 1.1.0, 1.2.8, 1.2.9, 1.2.95, 1.2.97, 1.3.0, 1.3.1, 1.3.4, 1.3.5, 1.3.6, 1.4.0, 1.4.1, 1.4.2, 1.5, 1.6 | P1 |\n",
+    "| D04 | Alcatraz | `com.mneorr.Alcatraz` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.2.1 | 另表 |\n",
+    "| D05 | BatteryExtra | `com.kuglee.batteryextra` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.3.1 | P1 |\n",
+    "| D06 | BatteryExtra | `com.kuglee.BatteryExtra` | [B†](https://github.com/w0lfschild/macplugins/blob/6ca514a10dc35b536d61c7d3e0899720651a72a2/packages_v2.plist) | 仅历史 | 1.0, 1.1.1, 1.2 | P1 |\n",
+    "| D07 | BetterDictionary | `com.pooriaazimi.betterdictionary` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 0.992 | P1 |\n",
+    "| D08 | binventory | `org.w0lf.binventory` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 2.6.7 | P1 |\n",
+    "| D09 | binventory | `com.alexzielenski.binventory` | [G†](https://github.com/w0lfschild/myRepo/blob/56d652b0105a466e30c6333ff93b0b5bf88e67e1/urtweaks/packages.plist) [K†](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 仅历史 | 1.0, 2.1, 2.2, 2.4 | P1 |\n",
+    "| D10 | BlurFocus | `org.w0lf.BlurFocus` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 1.0, 1.0.1, 1.0.18 | P1 |\n",
+    "| D11 | cDock | `org.w0lf.cDock` | [C†](https://github.com/w0lfschild/myRepo/blob/e8a5e589b46a1e0be40c73cb052b0ba48c205fb3/featuredRepo/packages_v2.plist) [E†](https://github.com/w0lfschild/myRepo/blob/b0b2125cf8cd204341559c4bf71628b5fdbcad34/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 0.11.4, 3.0.4 | P1 |\n",
+    "| D12 | cDock / cDock 3 | `org.w0lf.cDock-GUI` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) [D](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist) | 在录 | 1.2.0, 3.0.8, 3.1.2, 4.1.5 | 另表 |\n",
+    "| D13 | cDock 4 | `com.macenhance.cDock-GUI` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 4.1.5, 4.4.3, 4.5.0 | 另表 |\n",
+    "| D14 | ChromeDimBackground | `org.michaelphines.ChromeDimBackground` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) | 在录 | 0.1.1 | P1 |\n",
+    "| D15 | cleanHUD | `org.w0lf.cleanHUD` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) [D](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist) [E†](https://github.com/w0lfschild/myRepo/blob/6956e8ff0acd69bfa309507a3a34cf812ac9afe3/mytweaks/packages_v2.plist) [J†](https://github.com/w0lfschild/myRepo/blob/a8f01ec46d329ad370476c4afa408a1ebaea23fd/test/packages_v2.plist) | 在录 | 0.1.32, 0.10.4, 0.10.6, 0.11.1, 0.11.2, 0.11.3, 0.11.4, 0.2.4, 0.2.9, 0.3.4, 0.4.2, 0.4.3, 0.5.2, 0.5.3, 0.6.1, 0.7.2, 0.7.3, 0.9.1, 1.0.1 | P1 |\n",
+    "| D16 | cleanHUD | `org.w0lf.template` | [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 0.1.32 | P1 |\n",
+    "| D17 | Color Menu | `com.macenhance.ColorMenuItems` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) | 在录 | 0.6.9, 0.7.1, 0.7.4 | P1 |\n",
+    "| D18 | colorfulSidebar / colorfulSidebar9 | `org.w0lf.colorfulSidebar9` | [A†](https://github.com/MacEnhance/MacForgeRepo/blob/da684e12008321d471cee696451202c123dbee37/repo/packages.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) [D](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist) [E†](https://github.com/w0lfschild/myRepo/blob/6956e8ff0acd69bfa309507a3a34cf812ac9afe3/mytweaks/packages_v2.plist) [J†](https://github.com/w0lfschild/myRepo/blob/a8f01ec46d329ad370476c4afa408a1ebaea23fd/test/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 1.3.3, 1.5.0, 1.6.1, 1.7.0, 1.7.1, 2.0.2, 2.0.3, 2.1.2 | P1 |\n",
+    "| D19 | colorfulSidebar9 | `jp.cvz.colorfulSidebar9` | [K†](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) | 仅历史 | 1.3.2 | P1 |\n",
+    "| D20 | colorfulSidebarX | `com.macenhance.colorfulSidebarX` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 2.0.2, 2.1.1, 2.2.0, 2.4.0, 2.4.1 | P1 |\n",
+    "| D21 | ColorTracks | `com.macenhance.ColorTracks` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) | 在录 | 1.0.3, 1.1.0 | P1 |\n",
+    "| D22 | cosyTabs | `me.inket.cosyTabs` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) | 在录 | 1.4.2 | P2 |\n",
+    "| D23 | CustomNC | `me.inket.CustomNC` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 1.4, 1.5 | P1 |\n",
+    "| D24 | Dark Boot（另误标 Flashlight） | `org.w0lf.DarkBoot` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) | 在录 | 6.0.3 | 另表 |\n",
+    "| D25 | DarkDock | `ca.adambell.DarkDock` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 1.0 | P1 |\n",
+    "| D26 | darkNC | `org.w0lf.darkNC` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) | 在录 | 1.0, 1.1.2 | P2 |\n",
+    "| D27 | DockMate | `com.macenhance.dockmate` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 0.4.11, 0.7.1 | 另表 |\n",
+    "| D28 | DoctorDark | `org.w0lf.drdark` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 0.2.178, 0.2.36, 0.2.61 | P2 |\n",
+    "| D29 | Flashlight | `com.nateparrott.Flashlight` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) | 在录 | 1.1.0, 1.2.0 | 另表 |\n",
+    "| D30 | FScriptLoader | `org.w0lf.FScriptLoader` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B†](https://github.com/w0lfschild/macplugins/blob/a41615954818e36ce197bbef0906624ddf36eb53/packages_v2.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) | 在录 | 1.0, 1.1 | 另表 |\n",
+    "| D31 | fullscreenER | `org.w0lf.fullscreenER` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 1.1.1, 1.2.1, 1.2.2, 1.2.3, 1.2.4 | P1 |\n",
+    "| D32 | FuterTech Cursor | `com.allan.futuretech` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 1 | 另表 |\n",
+    "| D33 | GlobalNoFullscreenButton | `me.inket.GlobalNoFullscreenButton` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.0 | P1 |\n",
+    "| D34 | GlobalNoWindowIcon | `me.inket.GlobalNoWindowIcon` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.0 | P0 |\n",
+    "| D35 | GlobalNoWindowTitle | `me.inket.GlobalNoWindowTitle` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.0 | P0 |\n",
+    "| D36 | Goodbye | `com.macenhance.Goodbye` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 1.2.2, 1.3.0, 1.3.1 | P0 |\n",
+    "| D37 | GrayFocus | `org.w0lf.GrayFocus` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 2.2.1 | P1 |\n",
+    "| D38 | GrayFocus | `com.yourcompany.GrayFocus` | [K†](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) | 仅历史 | 2.0.2 | P1 |\n",
+    "| D39 | GreaseKit | `info.8-p.GreaseKit` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.7 | 另表 |\n",
+    "| D40 | iMessageParity | `com.sky.imessageParity` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) | 在录 | 0.1.2, 0.1.3 | P1 |\n",
+    "| D41 | Jello | `com.decode.JelloInject` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 0.0.2, 3 | P1 |\n",
+    "| D42 | LiftOff（测试误标 cDock 3） | `com.github.jslegendre.LiftOff` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) [D†](https://github.com/w0lfschild/myRepo/blob/97a03d6dbc365859320fe57b3afa055cfac62258/myPaidRepo/packages_v2.plist) [F†](https://github.com/w0lfschild/myRepo/blob/f51094db85c44d6f939d1b36d4f590ea43d5f5f6/demoRepo/packages.plist) [I†](https://github.com/w0lfschild/myRepo/blob/0c9ac9cf7e6a8596ebda6a3bfb5ba9aa6a4216f0/testRepo/packages_v2.plist) | 在录 | 0.0.2885, 1.1.3, 1.1.4, 1.1.5, 1.1.6, 1.1.7 | P2 |\n",
+    "| D43 | lightWin | `org.craptech.lightWin` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 0.1.14 | P1 |\n",
+    "| D44 | MEMiniMe | `com.macenhance.MEMiniMe` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 1.3.0, 2.0.1, 2.0.3 | P0 |\n",
+    "| D45 | MenuBarHider | `com.yourcompany.MenuBarHider` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 1.0 | P2 |\n",
+    "| D46 | Message Indicator / message-indicator | `com.hackingdartmouth.message-indicator` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.0.0, 1.1.0 | P1 |\n",
+    "| D47 | moreMenu | `org.w0lf.moreMenu` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) [D](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist) [J†](https://github.com/w0lfschild/myRepo/blob/a8f01ec46d329ad370476c4afa408a1ebaea23fd/test/packages_v2.plist) | 在录 | 0.3.2, 0.3.3, 0.4.1, 0.4.2 | P0 |\n",
+    "| D48 | moreMenu | `org.w0lf.zinger` | [E†](https://github.com/w0lfschild/myRepo/blob/47970f9d87e8bf314cd47ac5d831feb418e98e21/mytweaks/packages_v2.plist) | 仅历史 | 0.2.1, 0.3.1 | P0 |\n",
+    "| D49 | Mousecape | `com.alexzielenski.Mousecape` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 1813 | 另表 |\n",
+    "| D50 | MouseTerm | `org.bitheap.MouseTerm` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) | 在录 | plus-1.0a10, 缺 | P1 |\n",
+    "| D51 | MusicPlus / iTunesPlus | `org.w0lf.iTunesPlus` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) | 在录 | 1.0, 2.1, 2.2, 2.4.2 | P1 |\n",
+    "| D52 | NoFavicons | `org.w0lf.NoFavicons` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 1.4.1, 1.5.1, 1.5.2, 1.6.2, 1.6.3, 1.7.1, 1.8.0, 1.8.1 | P1 |\n",
+    "| D53 | NoFavicons | `org.michaelphines.NoFavicons` | [G†](https://github.com/w0lfschild/myRepo/blob/3ec13b33e931b92df5c1df1dc442349fca859118/urtweaks/packages.plist) [K†](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 仅历史 | 1.0, 1.4.0 | P1 |\n",
+    "| D54 | noShadows | `com.macenhance.noShadows` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 1.1.2, 2.0 | P0 |\n",
+    "| D55 | Notifica | `com.macenhance.Notifica` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 0.2.5 | P1 |\n",
+    "| D56 | NotificationClear | `org.w0lf.NotificationClear` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 0.2.2, 0.2.4 | P2 |\n",
+    "| D57 | NotificationClear | `com.chuckhendo.NotificationClear` | [K†](https://github.com/w0lfschild/myRepo/blob/d7a71a532d93be555acb3a18fc57a6c193890a24/mytweaks/packages.plist) | 仅历史 | 0.1.0, 0.2.1 | P2 |\n",
+    "| D58 | noTitleBar-Terminal | `me.choco.noTitleBarTerminal` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/1178ad46a092f7a8d420d892b1ea2f2202a1f2d0/urtweaks/packages_v2.plist) | 在录 | 0.2, 缺 | P1 |\n",
+    "| D59 | PaintCan | `com.macenhance.paintcan` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 1.0.0 | P1 |\n",
+    "| D60 | PDFReaderPlugin | `name.guoc.excerptor.PDFReaderPlugin` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.2 | P1 |\n",
+    "| D61 | podcastsPlus | `com.macenhance.podcastsPlus` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) | 在录 | 1.1.0 | P1 |\n",
+    "| D62 | Pointing2 | `com.ann.Pointing2` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) | 在录 | 3 | 另表 |\n",
+    "| D63 | PreviewNoSidebar | `com.elanini.PreviewNoSidebar` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 1.0 | P1 |\n",
+    "| D64 | RadonChrome | `com.prestonmueller.RadonChrome` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 1.0 | P2 |\n",
+    "| D65 | safariSoda | `org.w0lf.safariSoda` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 1.0 | P1 |\n",
+    "| D66 | SafariStand | `com.hetima.SafariStand` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 9.0.217Yosemite | P1 |\n",
+    "| D67 | ScrollbarsOnTheLeft | `com.BenTrask.ScrollbarsOnTheLeft` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) | 在录 | 1.0, 缺 | P1 |\n",
+    "| D68 | SIMBL-FScript | `com.faramaz.SIMBL-FScript` | [B†](https://github.com/w0lfschild/macplugins/blob/85bfc867469fb51363baf28ba3cb31be34ddef7b/packages_v2.plist) | 仅历史 | 1.0 | 另表 |\n",
+    "| D69 | spaces-renamer | `com.alexbeals.SpacesRenamer` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) | 在录 | 1.7.1, 1.8.1, 1.9.0, 1.9.1 | 另表 |\n",
+    "| D70 | spaces-renamer | `com.alexbeals.spaces-renamer` | [B†](https://github.com/w0lfschild/macplugins/blob/73baa88a7a6a2e5934caadfdcacc7d82644f1bd1/packages_v2.plist) [C†](https://github.com/w0lfschild/myRepo/blob/67ab42db2d7dc185278320245840def4dbada5de/featuredRepo/packages_v2.plist) | 仅历史 | 1.4.1, 1.7.0, 1.7.1 | 另表 |\n",
+    "| D71 | Spaytify | `io.callcc.Spaytify` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) | 在录 | 1.0.1 | P1 |\n",
+    "| D72 | spotifyPlus | `org.w0lf.spotiHack` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 0.5.2, 0.5.3, 0.6.0, 0.6.11, 0.6.3, 0.9.2, 0.9.4 | P1 |\n",
+    "| D73 | TerminalCopyOnSelect | `com.s21g.TerminalCopyOnSelect` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 0.1.0, 0.1.2, 缺 | P1 |\n",
+    "| D74 | Termite | `com.github.jslegendre.Termite` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.0.37, 1.0.38, 1.0.42, 缺 | P2 |\n",
+    "| D75 | Todeska | `app.todeska.Todeska` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) | 在录 | 1.3.6, 1.4.1 | 另表 |\n",
+    "| D76 | TypeStatus | `ws.hbang.typestatus.mac` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) [G†](https://github.com/w0lfschild/myRepo/blob/5ee5149004e76db930df4c5ce7f3588c3054ede0/urtweaks/packages.plist) [H†](https://github.com/w0lfschild/myRepo/blob/f8c3e4b4da671f4b4ccb5b63d5db327de7f3aecb/urtweaks/packages_v2.plist) [L†](https://github.com/w0lfschild/myRepo/blob/71aa15dc994790dd21910960e67d70a7acb2c6c6/urtweaks/repo/packages.plist) | 在录 | 1.0 | P1 |\n",
+    "| D77 | whosTyping | `org.w0lf.whosTyping` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [C](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/featuredRepo/packages_v2.plist) [D](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/myPaidRepo/packages_v2.plist) [E†](https://github.com/w0lfschild/myRepo/blob/6956e8ff0acd69bfa309507a3a34cf812ac9afe3/mytweaks/packages_v2.plist) [J†](https://github.com/w0lfschild/myRepo/blob/a8f01ec46d329ad370476c4afa408a1ebaea23fd/test/packages_v2.plist) | 在录 | 0.0.2, 0.1.3, 0.2.5 | P1 |\n",
+    "| D78 | winBuddy | `org.w0lf.winBuddy` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 0.2.5, 0.2.7, 0.2.8, 0.3.1, 0.3.5 | P1 |\n",
+    "| D79 | WriteReceipt | `com.shishkabibal.WriteReceipt` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [B](https://github.com/w0lfschild/macplugins/blob/bf8730d862b04834b3041bea2452035865b3cf5c/packages_v2.plist) | 在录 | 1.1 | P1 |\n",
+    "| D80 | zestyWin | `org.w0lf.zestyWin` | [A](https://github.com/MacEnhance/MacForgeRepo/blob/8cfc36ce41ac1153f99ceb91a80af03834535a45/repo/packages.plist) [E](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages_v2.plist) [K](https://github.com/w0lfschild/myRepo/blob/a4394b46dc7c5e5e37cfd0f04a86a5832fd1932d/mytweaks/packages.plist) | 在录 | 0.1.41, 0.2.49, 0.3.0 | P1 |\n"
+  ],
+  "currentTargets": {
+    "org.w0lf.fullscreenER": [
+      "*"
+    ],
+    "net.infinite-labs.Afloat": [
+      "*"
+    ],
+    "com.github.jslegendre.AfloatX": [
+      "*"
+    ],
+    "com.kuglee.batteryextra": [
+      "com.apple.systemuiserver"
+    ],
+    "com.pooriaazimi.betterdictionary": [
+      "com.apple.Dictionary"
+    ],
+    "org.w0lf.binventory": [
+      "com.apple.dock"
+    ],
+    "org.w0lf.BlurFocus": [
+      "*"
+    ],
+    "org.w0lf.cDock": [
+      "com.apple.dock"
+    ],
+    "org.michaelphines.ChromeDimBackground": [
+      "com.google.Chrome",
+      "com.google.Chrome.canary"
+    ],
+    "org.w0lf.cleanHUD": [
+      "com.apple.loginwindow"
+    ],
+    "org.w0lf.template": [
+      "com.apple.loginwindow"
+    ],
+    "com.macenhance.ColorMenuItems": [
+      "*"
+    ],
+    "org.w0lf.colorfulSidebar9": [
+      "com.apple.appkit.xpc.openAndSavePanelService",
+      "com.apple.finder",
+      "com.apple.security.pboxd"
+    ],
+    "com.macenhance.colorfulSidebarX": [
+      "com.apple.appkit.xpc.openAndSavePanelService",
+      "com.apple.finder",
+      "com.apple.security.pboxd"
+    ],
+    "com.macenhance.ColorTracks": [
+      "com.apple..NowPlayingWidgetContainer"
+    ],
+    "me.inket.cosyTabs": [
+      "com.apple.Safari"
+    ],
+    "me.inket.CustomNC": [
+      "com.apple.notificationcenterui"
+    ],
+    "ca.adambell.DarkDock": [
+      "com.apple.dock",
+      "com.apple.dock.extra"
+    ],
+    "org.w0lf.darkNC": [
+      "com.apple.notificationcenterui"
+    ],
+    "org.w0lf.drdark": [
+      "*"
+    ],
+    "me.inket.GlobalNoFullscreenButton": [
+      "*"
+    ],
+    "me.inket.GlobalNoWindowIcon": [
+      "*"
+    ],
+    "me.inket.GlobalNoWindowTitle": [
+      "*"
+    ],
+    "com.macenhance.Goodbye": [
+      "*"
+    ],
+    "org.w0lf.GrayFocus": [
+      "*"
+    ],
+    "com.sky.imessageParity": [
+      "com.apple.iChat"
+    ],
+    "com.decode.JelloInject": [
+      "*"
+    ],
+    "com.github.jslegendre.LiftOff": [
+      "com.apple.dock"
+    ],
+    "org.craptech.lightWin": [
+      "com.apple.Terminal"
+    ],
+    "com.macenhance.MEMiniMe": [
+      "*"
+    ],
+    "com.yourcompany.MenuBarHider": [
+      "*"
+    ],
+    "com.hackingdartmouth.message-indicator": [
+      "com.apple.iChat"
+    ],
+    "org.w0lf.moreMenu": [
+      "*"
+    ],
+    "org.bitheap.MouseTerm": [
+      "com.apple.Terminal"
+    ],
+    "org.w0lf.iTunesPlus": [
+      "com.apple.Music",
+      "com.apple.iTunes"
+    ],
+    "org.w0lf.NoFavicons": [
+      "com.google.Chrome",
+      "com.google.Chrome.canary"
+    ],
+    "com.macenhance.noShadows": [
+      "*"
+    ],
+    "com.macenhance.Notifica": [
+      "com.apple.notificationcenterui",
+      "com.apple.notificationcenterui2"
+    ],
+    "org.w0lf.NotificationClear": [
+      "com.apple.notificationcenterui"
+    ],
+    "me.choco.noTitleBarTerminal": [
+      "com.apple.Terminal"
+    ],
+    "com.macenhance.paintcan": [
+      "*"
+    ],
+    "name.guoc.excerptor.PDFReaderPlugin": [
+      "com.apple.Preview",
+      "net.sourceforge.skim-app.skim"
+    ],
+    "com.macenhance.podcastsPlus": [
+      "com.apple.podcasts"
+    ],
+    "com.elanini.PreviewNoSidebar": [
+      "com.apple.Preview"
+    ],
+    "com.prestonmueller.RadonChrome": [
+      "com.google.Chrome",
+      "com.google.Chrome.canary"
+    ],
+    "org.w0lf.safariSoda": [
+      "com.apple.Safari"
+    ],
+    "com.hetima.SafariStand": [
+      "com.apple.Safari"
+    ],
+    "com.BenTrask.ScrollbarsOnTheLeft": [
+      "*"
+    ],
+    "io.callcc.Spaytify": [
+      "com.spotify.client"
+    ],
+    "org.w0lf.spotiHack": [
+      "com.spotify.client"
+    ],
+    "com.s21g.TerminalCopyOnSelect": [
+      "com.apple.Terminal"
+    ],
+    "com.github.jslegendre.Termite": [
+      "com.surteesstudios.Bartender"
+    ],
+    "ws.hbang.typestatus.mac": [
+      "com.apple.iChat"
+    ],
+    "org.w0lf.whosTyping": [
+      "com.apple.iChat"
+    ],
+    "org.w0lf.winBuddy": [
+      "*"
+    ],
+    "com.shishkabibal.WriteReceipt": [
+      "com.apple.iChat"
+    ],
+    "org.w0lf.zestyWin": [
+      "*"
+    ],
+    "com.mneorr.Alcatraz": [
+      "com.apple.dt.Xcode"
+    ],
+    "org.w0lf.cDock-GUI": [
+      "com.apple.dock"
+    ],
+    "com.macenhance.cDock-GUI": [
+      "com.apple.dock"
+    ],
+    "org.w0lf.DarkBoot": [
+      "org.w0lf.DarkBoot"
+    ],
+    "com.macenhance.dockmate": [
+      "com.apple.dock"
+    ],
+    "com.nateparrott.Flashlight": [
+      "com.apple.Spotlight"
+    ],
+    "org.w0lf.FScriptLoader": [
+      "*"
+    ],
+    "com.allan.futuretech": [
+      "com.alexzielenski.Mousecape"
+    ],
+    "info.8-p.GreaseKit": [
+      "*"
+    ],
+    "com.alexzielenski.Mousecape": [
+      "*"
+    ],
+    "com.ann.Pointing2": [
+      "com.alexzielenski.Mousecape"
+    ],
+    "com.alexbeals.SpacesRenamer": [
+      "com.apple.dock"
+    ],
+    "app.todeska.Todeska": [
+      "com.apple.notificationcenterui"
+    ]
+  }
+}
