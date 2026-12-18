@@ -89,6 +89,10 @@ make -C SDK/examples/reading_width test
 
 对于 [Afloat](Modules/Afloat) 等多目标模块，在 **Target Approvals…** 中核对 SHA-256，仅批准所需的应用。批准「文本编辑」不会同时批准「预览」。实际运行状态看实例报告，而不是开关。
 
+**服务与模块状态**：下图是隔离测试示例。服务显示 `Active`，但 Dock Zero-Slot 仍显示 `disable_requested`，表示已请求停用，尚未确认卸载。刷新服务状态不会改变模块状态。
+
+<img src="docs/assets/macfoundry-module-pending.png" alt="模块页同时显示服务运行中和 Dock Zero-Slot 待卸载。" width="820" />
+
 生命周期、构建命令与更多示例见 [SDK 指南](SDK/README.md)。附加的[阅读宽度示例](SDK/README.md#reading-width)在自有进程中运行，不在文档应用内运行。运行机制见[架构说明](docs/ARCHITECTURE.md)。
 
 ## License

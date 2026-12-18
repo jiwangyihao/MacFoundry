@@ -89,6 +89,10 @@ The checks run in local test processes. To try a complete packaged C module, run
 
 For a multi-target module such as [Afloat](Modules/Afloat), review the SHA-256 in **Target Approvals…** and approve only the intended app. Approval for TextEdit does not cover Preview. Review the instance report, not the switch, for live status.
 
+**Service and module status:** In this isolated example, the service is `Active` while Dock Zero-Slot still shows `disable_requested`. The module has not confirmed unloading. A service refresh does not change that status.
+
+<img src="docs/assets/macfoundry-module-pending.png" alt="The Modules tab shows an active service and a pending Dock Zero-Slot unload." width="820" />
+
 The [SDK guide](SDK/README.md) covers the lifecycle, build commands and additional examples. The separate [Reading Width](SDK/README.md#reading-width) demo runs in its own process, not inside the document app. See [architecture](docs/ARCHITECTURE.md) for the runtime design.
 
 ## License
