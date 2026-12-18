@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.terminal-sel-tab-on-bell",
+  "name": "MacFoundry Terminal Select Tab on Bell",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "abiVersion": 1,
+  "entryDylib": "libTerminalSelTabOnBell.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.Terminal",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "description": "Select the ringing tab in its own Terminal window without bringing Terminal forward by default.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "selectTabOnBell": {
+        "type": "boolean",
+        "default": true
+      },
+      "onlyWhenBackgroundTab": {
+        "type": "boolean",
+        "default": true
+      },
+      "bringWindowToFront": {
+        "type": "boolean",
+        "default": false
+      },
+      "suppressBeepOnBackgroundTab": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "defaultConfig": {
+    "selectTabOnBell": true,
+    "onlyWhenBackgroundTab": true,
+    "bringWindowToFront": false,
+    "suppressBeepOnBackgroundTab": false
+  }
+}
