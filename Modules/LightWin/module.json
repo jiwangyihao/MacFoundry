@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.light-win",
+  "name": "MacFoundry LightWin",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "abiVersion": 1,
+  "entryDylib": "libLightWin.dylib",
+  "targets": [
+    {"bundleId": "com.apple.Terminal", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "description": "Give Terminal full-size, shadowless windows with background dragging, native resizing and tabs.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "borderless": {"type": "boolean", "default": true},
+      "shadowless": {"type": "boolean", "default": true},
+      "movableByBackground": {"type": "boolean", "default": true},
+      "preserveTabs": {"type": "boolean", "default": true}
+    }
+  },
+  "defaultConfig": {
+    "borderless": true,
+    "shadowless": true,
+    "movableByBackground": true,
+    "preserveTabs": true
+  }
+}
