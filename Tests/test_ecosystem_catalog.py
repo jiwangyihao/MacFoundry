@@ -1,4 +1,5 @@
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -19,6 +20,42 @@ class EcosystemCatalogTests(unittest.TestCase):
 
     def named(self, name):
         return next(row for row in self.entries if row['name'] == name)
+
+    def test_all_native_associations_bind_current_manifests_and_real_test_hosts(self):
+        native = [entry['native'] for entry in self.entries if entry.get('native')]
+        self.assertEqual(len(native), 34)
+        for mapping in native:
+            with self.subTest(directory=mapping['directory']):
+                source = ROOT / 'Modules' / mapping['directory']
+                data = (source / 'module.json').read_bytes()
+                manifest = json.loads(data)
+                self.assertEqual(mapping['id'], manifest['id'])
+                self.assertEqual(manifest['license'], 'MPL-2.0')
+                self.assertEqual(manifest['entryDylib'], f'lib{source.name}.dylib')
+                self.assertTrue((source / 'Makefile').is_file())
+                proof = mapping['verification']
+                self.assertIs(proof['sourceVerified'], True)
+                self.assertEqual(proof['manifestSHA256'], hashlib.sha256(data).hexdigest())
+                self.assertIn(proof['host'], [target['bundleId'] for target in manifest['targets']])
+                self.assertTrue((ROOT / proof['sourceTest']).is_file())
+                self.assertEqual(proof['binaryVerification'], 'build/ecosystem-modules/index.json')
+                if 'binarySHA256' in proof:
+                    self.assertRegex(proof['binarySHA256'], r'^[0-9a-f]{64}$')
+                else:
+                    self.assertNotIn('directSDK', proof)
+                    self.assertNotIn('receiptSHA256', proof)
+
+    def test_historical_fixture_is_not_current_binary_evidence(self):
+        proof = next(row['native']['verification'] for row in self.entries
+                     if row.get('native', {}).get('directory') == 'FinderSidebar')
+        self.assertNotIn('binarySHA256', proof)
+        self.assertNotIn('directSDK', proof)
+        historical = proof['historicalFixture']
+        self.assertEqual(historical['manifestSHA256'],
+                         'c0415e8231005aa1c2d84c49b7f45c46f9c804501c96fc7362b2d67aad6e0229')
+        self.assertEqual(historical['binarySHA256'],
+                         '064e173eb7d83682f1ada93ff87c6bb3621fbf79f8c3025ffb06e36f88eae302')
+        self.assertNotEqual(historical['manifestSHA256'], proof['manifestSHA256'])
 
     def test_missing_and_duplicate_entries_fail_closed(self):
         removed = self.entries.pop()
@@ -89,10 +126,26 @@ class EcosystemCatalogTests(unittest.TestCase):
                 self.assertEqual(native['directory'], directory)
                 self.assertEqual(native['id'], manifest['id'])
                 self.assertEqual(native['group'], 'batch6-modules')
-        self.assertNotIn('native', entries['history-D43'])
+        self.assertEqual(entries['history-D43']['native']['directory'], 'LightWin')
+        self.assertEqual(entries['history-D43']['native']['group'], 'batch8-modules')
         entries['history-D43']['native'] = entries['history-D58']['native']
         with self.assertRaisesRegex(ValueError, 'native association'):
             validate_catalog(self.document)
+
+    def test_batches_8_to_11_bind_the_correct_historical_projects(self):
+        for batch, projects in {
+            8: {'lightWin': 'LightWin', '_fullscreenER': 'FullscreenER', 'SIMBL-LegacyFullScreen': 'LegacyFullScreen'},
+            9: {'SwapOptCmd': 'SwapOptCmd', 'GlobalNoFullscreenButton': 'GlobalNoFullscreenButton', 'WindowBlur': 'WindowBlur'},
+            10: {'PDFReaderPlugin': 'PDFExcerpt', 'TerminalSelTabOnBell': 'TerminalSelTabOnBell'},
+            11: {'QTXAutoPlayFullscreen': 'QTXAutoPlayFullscreen', 'StickerColorPicker': 'StickerColorPicker'},
+        }.items():
+            for project, directory in projects.items():
+                with self.subTest(project=project):
+                    native = self.named(project)['native']
+                    self.assertEqual(native['directory'], directory)
+                    self.assertEqual(native['group'], f'batch{batch}-modules')
+        self.assertNotIn('native', self.named('GreenFullscreen'))
+        self.assertNotIn('native', self.named('streamy-for-qtx'))
 
     def test_batch7_associations_distinguish_the_menufela_fork(self):
         entries = {row['id']: row for row in self.entries}

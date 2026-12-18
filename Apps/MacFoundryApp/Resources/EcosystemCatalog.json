@@ -52,7 +52,19 @@
       "reason": "非标准面板的尺寸约束和全屏资格逐宿主验证",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.fullscreen-er",
+        "directory": "FullscreenER",
+        "group": "batch8-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch8_fullscreen_er.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "2b11b0e61c1ae44e83c53670e19c808628ed396bccc29fe26374d4f65ad35d4c",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-D02",
@@ -97,6 +109,9 @@
         "directory": "Afloat",
         "group": "batch3-modules",
         "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch3_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
           "manifestSHA256": "9fc0850bd73fd102818b0ed756543e39deff98c8954cb4c3207cd452416c8289",
           "binarySHA256": "7b0b278ea1cf41075180c2d3a3606e66e1ad2d03f94cdaa3d0f65c2f1d3c39ec",
           "host": "com.macfoundry.ecosystem.batch3-fixture",
@@ -164,6 +179,9 @@
         "directory": "AfloatX",
         "group": "batch3-modules",
         "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch3_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
           "manifestSHA256": "713c5768364b53ba801376bdb222dc846df11d37dc57a307ec9a6797034abbdd",
           "binarySHA256": "3653dee371350938a404ea6c2d97e037bc2d25e6c81a96b09d94f29e8effbd7a",
           "host": "com.macfoundry.ecosystem.batch3-fixture",
@@ -343,7 +361,14 @@
       "native": {
         "id": "com.macfoundry.blur-focus",
         "directory": "BlurFocus",
-        "group": "batch6-modules"
+        "group": "batch6-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch6_blurfocus.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "61796de00a2e31ce8488d6893c60d250829964f79549847a8136c5724965a0cc",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -584,9 +609,15 @@
         "directory": "FinderSidebar",
         "group": "host-specific-modules",
         "verification": {
-          "manifestSHA256": "c0415e8231005aa1c2d84c49b7f45c46f9c804501c96fc7362b2d67aad6e0229",
-          "binarySHA256": "064e173eb7d83682f1ada93ff87c6bb3621fbf79f8c3025ffb06e36f88eae302",
-          "host": "com.macfoundry.ecosystem.hosts-fixture"
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_host_specific_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "bdca805eca1c9effba30e3b2ff933fe0ef96de1da5c5324f816f8d15965f74fb",
+          "host": "com.macfoundry.ecosystem.hosts-fixture",
+          "historicalFixture": {
+            "manifestSHA256": "c0415e8231005aa1c2d84c49b7f45c46f9c804501c96fc7362b2d67aad6e0229",
+            "binarySHA256": "064e173eb7d83682f1ada93ff87c6bb3621fbf79f8c3025ffb06e36f88eae302"
+          }
         }
       }
     },
@@ -876,7 +907,19 @@
       "upstreamLicense": "GPL-3.0-or-later",
       "priority": "P1",
       "reason": "现代绿钮兼有缩放/平铺，不应无条件移除整个按钮",
-      "evidenceGaps": []
+      "evidenceGaps": [],
+      "native": {
+        "id": "com.macfoundry.global-no-fullscreen-button",
+        "directory": "GlobalNoFullscreenButton",
+        "group": "batch9-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch9_global_no_fullscreen_button.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "ae99dba31e8e167f1023e10b2e364484c1f661fc2027ca13b0b1221cd7165a76",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-D34",
@@ -915,6 +958,9 @@
         "directory": "WindowIconHider",
         "group": "classic-window-modules",
         "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_classic_window_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
           "manifestSHA256": "065ac29339d40a2a40ae90c4eb8320518ae134ff2e066ca873ec8aee9a9a4c8f",
           "binarySHA256": "6b563a34513803d8f23a0d79d6327ae024680fa6d6a5b1a8406b0cff1fbc7231",
           "host": "com.macfoundry.ecosystem.fixture",
@@ -980,6 +1026,9 @@
         "directory": "WindowTitleHider",
         "group": "classic-window-modules",
         "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_classic_window_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
           "manifestSHA256": "66c8e64b2163c9316363ce495079d6114d5078c556a98d563cb10219d07202d8",
           "binarySHA256": "43ba34ef39214472086e47a11f666e742218f2d2c613881868989dbedbae73c4",
           "host": "com.macfoundry.ecosystem.fixture",
@@ -1028,7 +1077,14 @@
       "native": {
         "id": "com.macfoundry.goodbye",
         "directory": "Goodbye",
-        "group": "batch5-modules"
+        "group": "batch5-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch5_goodbye.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "121935d40e927ee12acd8887f1a9803701e237cf079f7b2a70f189dec44363a9",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -1079,7 +1135,14 @@
       "native": {
         "id": "com.macfoundry.gray-focus",
         "directory": "GrayFocus",
-        "group": "batch5-modules"
+        "group": "batch5-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch5_grayfocus.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "9259d2371f5795af9d67be4be56184f43de0cc6c9f4d2928bc24a9c0a7187cbb",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -1227,7 +1290,19 @@
       "reason": "改 styleMask 后需核对终端拖动、标签和缩放",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.light-win",
+        "directory": "LightWin",
+        "group": "batch8-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch8_light_win.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "0f41c0a8f31621baa62172546ac7ca607fdfb6b0dbf80c32b06b29c52b99ff12",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-D44",
@@ -1264,7 +1339,14 @@
       "native": {
         "id": "com.macfoundry.memini-me",
         "directory": "MEMiniMe",
-        "group": "batch2-modules"
+        "group": "batch2-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch2_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "4d88b8b30002db73585c5255c43a51e6342d8ee14304f0d5a9be5378f3efc6e6",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -1393,6 +1475,9 @@
         "directory": "MoreMenu",
         "group": "batch3-modules",
         "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch3_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
           "manifestSHA256": "6030df6a26ffb82753ec256325427631f31ea082af6f313da6bab5c61b4fd5cb",
           "binarySHA256": "3060aafb915d9d728c263ee416b1fa6fb4e355fc3864ca73c05d4cd8b9ee593a",
           "host": "com.macfoundry.ecosystem.batch3-fixture",
@@ -1574,6 +1659,9 @@
         "directory": "NoShadows",
         "group": "classic-window-modules",
         "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_classic_window_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
           "manifestSHA256": "15facdc020e288373840440cda5d01e9d39ec8eda124e00021b9f56eeceaaa14",
           "binarySHA256": "5aa00a6def9bf55b89755ec6e24b4dd407e6e71b2cd72434dc27a6e4ec154850",
           "host": "com.macfoundry.ecosystem.fixture",
@@ -1723,7 +1811,14 @@
       "native": {
         "id": "com.macfoundry.no-titlebar-terminal",
         "directory": "NoTitleBarTerminal",
-        "group": "batch6-modules"
+        "group": "batch6-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch6_notitlebar_terminal.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "b20f029b38562a8cfdcf8d81da8d2d641b0a17ff2986c72d207445443ccdbdec",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -1790,7 +1885,19 @@
       "upstreamLicense": "MIT",
       "priority": "P1",
       "reason": "PDFKit 有选区，但两个宿主文档模型各异",
-      "evidenceGaps": []
+      "evidenceGaps": [],
+      "native": {
+        "id": "com.macfoundry.pdf-excerpt",
+        "directory": "PDFExcerpt",
+        "group": "batch10-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch10_pdf_excerpt.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "0dc999c118712ff8d30aca6d7941c6e47be73ba1348035b2d9ac35c21cf59cae",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-D61",
@@ -1865,6 +1972,9 @@
         "directory": "PreviewNoSidebar",
         "group": "host-specific-modules",
         "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_host_specific_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
           "manifestSHA256": "f5dabacffcbb88350fb91ac351f954223691be999136589093d03a60c7a88693",
           "binarySHA256": "ef6eda87c29f43b30031a9440cf6f1d3817dcc225ffccff6a214d9e5669da1b5",
           "host": "com.macfoundry.ecosystem.hosts-fixture"
@@ -2017,7 +2127,14 @@
       "native": {
         "id": "com.macfoundry.scrollbars-on-the-left",
         "directory": "ScrollbarsOnTheLeft",
-        "group": "batch6-modules"
+        "group": "batch6-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch6_scrollbars_left.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "1250225c8d9a67543b9537f69b1b14d0e85650f61817f6e83ba7e7cbcfc0b4df",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -2141,6 +2258,9 @@
         "directory": "TerminalCopyOnSelect",
         "group": "host-specific-modules",
         "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_host_specific_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
           "manifestSHA256": "f05c91cc0573ec4173695092baa504f62009ec6d200f630ef93872b05d694fef",
           "binarySHA256": "72787391a4bf47fba265727d47855ba4c0ef78c452b60654897a021787514b13",
           "host": "com.macfoundry.ecosystem.hosts-fixture"
@@ -2298,7 +2418,14 @@
       "native": {
         "id": "com.macfoundry.win-buddy",
         "directory": "WinBuddy",
-        "group": "batch2-modules"
+        "group": "batch2-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch2_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "19bc95918b15b5821a19f89b949dd4aec054c71a2255aac76a1e36fb4e1e19dd",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -2372,7 +2499,14 @@
       "native": {
         "id": "com.macfoundry.zesty-win",
         "directory": "ZestyWin",
-        "group": "batch5-modules"
+        "group": "batch5-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch5_zestywin.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "e56845fc202dd2352587074eac16d4ffc842d9d0b31222a18bbefa11d29be173",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -2979,7 +3113,14 @@
       "native": {
         "id": "com.macfoundry.ffs-zoom",
         "directory": "FFS",
-        "group": "batch5-modules"
+        "group": "batch5-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch5_ffs.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "7fd4e6491a9cc82bf0a1b562535af8315ca4a1575fd570460606698cccf61b28",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -3316,7 +3457,14 @@
       "native": {
         "id": "com.macfoundry.traffic-lights-disabler",
         "directory": "TrafficLightsDisabler",
-        "group": "batch7-modules"
+        "group": "batch7-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch7_traffic_lights_disabler.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "d2411d68d41200f25ea1cdfacb71da4a892a90e1216d9dd7f423fcbc2f5bb99b",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -3433,7 +3581,14 @@
       "native": {
         "id": "com.macfoundry.less-widgets",
         "directory": "LessWidgets",
-        "group": "batch2-modules"
+        "group": "batch2-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch2_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "5212bb91d184f7b98f12f65d8a1a530e2cae44ccb5885b0926f6e440e8780070",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -3567,7 +3722,14 @@
       "native": {
         "id": "com.macfoundry.menufela",
         "directory": "Menufela",
-        "group": "batch7-modules"
+        "group": "batch7-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch7_menufela.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "598d6100592b6457bf5f8e264195631a9742f58b39638d9bd595a62ff8b2489d",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -3618,6 +3780,9 @@
         "directory": "MenuFinder",
         "group": "batch3-modules",
         "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch3_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
           "manifestSHA256": "9514d1aa66cc3694b85d0154b3b9bb9f599427647127f27a64cef7e280d6952e",
           "binarySHA256": "da16c2b20830e847619b7e5b9cbc690002b92e9917d69477f4f233075219fbaf",
           "host": "com.macfoundry.ecosystem.batch3-fixture",
@@ -3852,7 +4017,19 @@
       "evidenceGaps": [
         "上游授权待核实",
         "未核实历史版本"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.qtx-auto-play-fullscreen",
+        "directory": "QTXAutoPlayFullscreen",
+        "group": "batch11-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch11_qtx_auto_play_fullscreen.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "ee66d586881985e4bd8da68788983c2facdf36715636995a6c115db413c85730",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-7e1e8c1852bef824",
@@ -4185,7 +4362,19 @@
       "evidenceGaps": [
         "上游授权待核实",
         "未核实历史版本"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.legacy-fullscreen",
+        "directory": "LegacyFullScreen",
+        "group": "batch8-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch8_legacy_fullscreen.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "383bcc5ea4060310b6751cbbe7c7a23d514a9157dd3e17a9a74b8238f8458ffb",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-9ea0d934962799b7",
@@ -4360,7 +4549,19 @@
       "reason": "便笺颜色存储由宿主管理",
       "evidenceGaps": [
         "未核实历史版本"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.sticker-color-picker",
+        "directory": "StickerColorPicker",
+        "group": "batch11-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch11_sticker_color_picker.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "ffddfb069fc30f7159a98f862c09b3dd702e3a63b9783573ab884aa2af44bc13",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-04f99bf18f54087c",
@@ -4386,7 +4587,14 @@
       "native": {
         "id": "com.macfoundry.stop-stoplight-light",
         "directory": "StopStoplightLight",
-        "group": "batch2-modules"
+        "group": "batch2-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch2_modules.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "57035692ed6ee8eb7a3d3dd3b970761ba66193f3569394c506294a745a38503d",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {
@@ -4432,7 +4640,19 @@
       "reason": "需逐宿主验证快捷键、输入法和转义行为",
       "evidenceGaps": [
         "未核实历史版本"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.swap-opt-cmd",
+        "directory": "SwapOptCmd",
+        "group": "batch9-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch9_swap_opt_cmd.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "50eb0d7fb392899c188310792da31e32049d9c06ff90feba684945e637571916",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-88c299634de3845e",
@@ -4587,7 +4807,19 @@
       "evidenceGaps": [
         "上游授权待核实",
         "未核实历史版本"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.terminal-sel-tab-on-bell",
+        "directory": "TerminalSelTabOnBell",
+        "group": "batch10-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch10_terminal_sel_tab_on_bell.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "a5dab4e9a94429ef68c9542dd21d872d1fd0bd00fb5d2dbe5ffe3991ac63916b",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-d1a08d1a64c12af9",
@@ -4923,7 +5155,19 @@
         "上游授权待核实",
         "未核实历史版本",
         "原始 bundle ID 未知"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.window-blur",
+        "directory": "WindowBlur",
+        "group": "batch9-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch9_window_blur.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "12af2f56e8b411c5e1d44fd24cd48ab96d69e94bfe3c833c3aaa63ec3bcda86a",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
+      }
     },
     {
       "id": "history-484f03cb016def38",
@@ -4949,7 +5193,14 @@
       "native": {
         "id": "com.macfoundry.window-inverter",
         "directory": "WindowInverter",
-        "group": "batch7-modules"
+        "group": "batch7-modules",
+        "verification": {
+          "sourceVerified": true,
+          "sourceTest": "Tests/test_batch7_window_inverter.py",
+          "binaryVerification": "build/ecosystem-modules/index.json",
+          "manifestSHA256": "142e9a4528a70d9272e4c3513410aa435d406de1debe9152d21280a5213d31c1",
+          "host": "com.macfoundry.ecosystem.batch2-fixture"
+        }
       }
     },
     {

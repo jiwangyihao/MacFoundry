@@ -52,7 +52,7 @@ struct CatalogCheck {
         let packages = all.compactMap { NativeCatalogPackage.resolve($0, repoRoot: root) }
         let required = ProcessInfo.processInfo.environment["MF_CATALOG_REQUIRE_PACKAGE"] == "1"
         let associations = all.compactMap(\.native)
-        let expected = Set(associations.filter { $0.verification != nil }.map(\.id))
+        let expected = Set(associations.filter { $0.verification?.binarySHA256 != nil }.map(\.id))
         let matched = Set(packages.filter { $0.status == .verified }.map(\.id))
         guard matched.isSubset(of: expected) else {
             throw Failure("Verified without evidence: \(matched.subtracting(expected).sorted())")
@@ -61,7 +61,7 @@ struct CatalogCheck {
             throw Failure("Missing, undecodable or mismatched packages: \(expected.subtracting(matched).sorted())")
         }
         print("Fixture-matched (\(matched.count)): \(matched.sorted())")
-        print("No verification evidence: \(associations.filter { $0.verification == nil }.map(\.id).sorted())")
+        print("No current binary hash evidence: \(associations.filter { $0.verification?.binarySHA256 == nil }.map(\.id).sorted())")
         // The rebuilt title module has fixture evidence, not the old image's direct App checks.
         let directChecks = Set(["com.macfoundry.no-shadows", "com.macfoundry.window-icon-hider"])
         for package in packages {
