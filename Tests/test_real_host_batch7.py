@@ -435,6 +435,100 @@ class Batch7EvidenceTests(unittest.TestCase):
         self.assertIn("receipt", process.stdout)
 
 
+    def initialization_archive(self, response):
+        directory, record, rows = self.fixture(process_start=1700000000.125)
+        for path in directory.glob("rpc-*.json"):
+            path.unlink()
+        metadata = {key: record[key] for key in ("runID", "moduleId", "host", "binarySHA256")}
+        data = {"state": "enabled", "faultCount": 0, "lastError": 0, "metrics": {}}
+        extra = lambda operation, value: dict(metadata, operation=operation, response=value)
+        archive = (("rpc-001-load_and_init.json", extra("load_and_init", response)),
+                   ("rpc-002-enable.json", rows[0]),
+                   ("rpc-003-status.json", extra("status", {"returnCode": 0, "data": data, "raw": json.dumps(data)})),
+                   ("rpc-004-configure.json", extra("configure", {"returnCode": 0})),
+                   ("rpc-006-disable.json", rows[1]),
+                   ("rpc-008-unload.json", rows[2]))
+        for name, row in archive:
+            self.dump(directory / name, row)
+        return directory
+
+    def test_native_and_legacy_initialization_archives_keep_proven_lifecycle(self):
+        native = {"loaded": True, "initReturnCode": 0, "probeReturnCode": 0}
+        rich = dict(native, nativePid=71, runtimePid=71,
+                    manifest={"moduleId": evidence.BATCH7_MODULES[self.package], "targetBundleId": self.target},
+                    probe={"moduleId": evidence.BATCH7_MODULES[self.package], "modulePid": 71})
+        for response in (native, rich, 0, {"returnCode": 0}):
+            with self.subTest(response=response):
+                self.initialization_archive(response)
+                before = self.snapshot()
+                process = self.run_cli("batch7", self.root, self.target, self.package)
+                self.assertEqual(process.returncode, 1, process.stderr)
+                report = json.loads(process.stdout)["results"][0]
+                self.assert_state(report, "lifecycle-only")
+                self.assertIn("PNG image reference", report["reasons"][0])
+                self.assertEqual(before, self.snapshot())
+
+    def test_native_initialization_requires_loaded_and_integer_init_probe_success(self):
+        native = {"loaded": True, "initReturnCode": 0, "probeReturnCode": 0, "returnCode": 0}
+        for key, values in (("loaded", (None, False, 1, 1.0, "true")),
+                            ("initReturnCode", (None, False, True, 0.0, "0", 1, -1)),
+                            ("probeReturnCode", (None, False, True, 0.0, "0", 1, -1))):
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    response = dict(native)
+                    if value is None:
+                        response.pop(key)
+                    else:
+                        response[key] = value
+                    self.initialization_archive(response)
+                    self.assert_state(self.select(), "no-real-evidence")
+        for response in ({}, {"loaded": True}, {"initReturnCode": 0}, {"probeReturnCode": 0},
+                         {"returnCode": 0, "loaded": True}, {"returnCode": 0, "initReturnCode": 0},
+                         False, 0.0, "0", {"returnCode": False}):
+            with self.subTest(response=response):
+                self.initialization_archive(response)
+                self.assert_state(self.select(), "no-real-evidence")
+
+    def test_native_initialization_rejects_conflicting_failure_and_identity_fields(self):
+        native = {"loaded": True, "initReturnCode": 0, "probeReturnCode": 0}
+        for key, value in (("returnCode", 1), ("returnCode", False), ("exitCode", 1),
+                           ("unloadReturnCode", 1), ("dlcloseReturn", 1),
+                           ("ok", False), ("error", "failed"), ("imageMapped", False),
+                           ("nativePid", 72), ("nativePid", True), ("runtimePid", 71.0),
+                           ("manifest", None), ("manifest", {"moduleId": "different"}),
+                           ("manifest", {"targetBundleId": "com.apple.Preview"}),
+                           ("probe", []), ("probe", {"moduleId": "different"}),
+                           ("probe", {"modulePid": 72}), ("probe", {"modulePid": True}),
+                           ("probe", {"error": "failed"})):
+            with self.subTest(key=key, value=value):
+                self.initialization_archive(dict(native, **{key: value}))
+                self.assert_state(self.select(), "no-real-evidence")
+
+    def test_initialization_success_shape_cannot_substitute_for_toggle_returns(self):
+        native = {"loaded": True, "initReturnCode": 0, "probeReturnCode": 0}
+        for name in ("rpc-002-enable.json", "rpc-004-configure.json", "rpc-006-disable.json"):
+            with self.subTest(name=name):
+                directory = self.initialization_archive(native)
+                path = directory / name
+                row = json.loads(path.read_text(encoding="utf-8"))
+                row["response"] = native
+                self.dump(path, row)
+                self.assert_state(self.select(), "no-real-evidence")
+
+    def test_status_and_unload_keep_their_independent_return_types(self):
+        native = {"loaded": True, "initReturnCode": 0, "probeReturnCode": 0}
+        for name, field, value in (("rpc-003-status.json", "returnCode", False),
+                                    ("rpc-003-status.json", "returnCode", 1),
+                                    ("rpc-008-unload.json", "unloadReturnCode", 0.0),
+                                    ("rpc-008-unload.json", "stillResidentAfterDlclose", True)):
+            with self.subTest(name=name, field=field):
+                directory = self.initialization_archive(native)
+                path = directory / name
+                row = json.loads(path.read_text(encoding="utf-8"))
+                row["response"][field] = value
+                self.dump(path, row)
+                self.assert_state(self.select(), "no-real-evidence")
+
     def test_legacy_numeric_and_ps_starts_and_wrapped_returns_prove_only_lifecycle(self):
         for start in (1700000000, 1700000000.125, "ps:temporary-start-identity"):
             with self.subTest(start=start):

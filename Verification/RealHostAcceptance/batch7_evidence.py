@@ -162,6 +162,34 @@ def _response_identity(response, record, target):
             _observed_identity(instance, record["host"])
 
 
+def _verify_initialization(response, record, target):
+    """Accept native load/init/probe receipts as well as legacy zero returns."""
+    if isinstance(response, dict):
+        for key in ("nativePid", "runtimePid"):
+            if key in response:
+                _require(type(response[key]) is int and response[key] == record["host"]["pid"],
+                         f"initialization {key} mismatch")
+        for key in ("manifest", "probe"):
+            if key in response:
+                nested = response[key]
+                _require(isinstance(nested, dict), f"invalid initialization {key}")
+                _response_identity(nested, record, target)
+                if key == "probe" and "modulePid" in nested:
+                    _require(type(nested["modulePid"]) is int and nested["modulePid"] == record["host"]["pid"],
+                             "initialization probe modulePid mismatch")
+        if any(key in response for key in ("loaded", "initReturnCode", "probeReturnCode")):
+            _require(response.get("loaded") is True, "initialization loaded is not true")
+            for key in ("initReturnCode", "probeReturnCode"):
+                _require(_zero(response.get(key)), f"initialization {key} is not integer zero")
+            for key in ("unloadReturnCode", "dlcloseReturn"):
+                if key in response:
+                    _require(_zero(response[key]), f"initialization {key} is not integer zero")
+            if "imageMapped" in response:
+                _require(response["imageMapped"] is True, "initialization reports an unmapped image")
+            return
+    _require(_return_succeeded(response), "load_and_init RPC did not return zero")
+
+
 def _lifecycle(record, target):
     _require(record.get("lifecyclePassed") is True, "lifecyclePassed is not true")
     code = record.get("exitCode")
@@ -215,7 +243,9 @@ def _verify_rpc(rows, record, root, target, package):
         _identity(row, root, target, package, reference=record, require_package=False)
         _require(isinstance(row.get("operation"), str), "missing RPC operation")
         _response_identity(row.get("response"), record, target)
-        if row["operation"] in ("load_and_init", "enable", "configure", "disable"):
+        if row["operation"] == "load_and_init":
+            _verify_initialization(row.get("response"), record, target)
+        elif row["operation"] in ("enable", "configure", "disable"):
             _require(_return_succeeded(row.get("response")), f"{row['operation']} RPC did not return zero")
         if row["operation"] in ("enable", "disable", "unload"):
             operation = row["operation"]
