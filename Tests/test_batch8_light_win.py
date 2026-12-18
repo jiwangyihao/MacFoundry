@@ -89,6 +89,7 @@ class LightWinTests(unittest.TestCase):
                     }))
                     subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", arch, "-mmacosx-version-min=14.0",
                                     "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "SDK/include",
+                                    "-I", ROOT / "Modules/NoShadows",
                                     "-x", "objective-c", "-", "-framework", "AppKit", "-o", binary],
                                    input=APPKIT_HOST, text=True, check=True)
                     subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
@@ -105,6 +106,7 @@ APPKIT_HOST = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "CooperativeHooks.h"
 
 #define LW_REQUIRE(expr) do { if (!(expr)) { fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #expr); exit(1); } } while (0)
 
@@ -154,6 +156,11 @@ static NSRect lwConstrain(NSRect frame) {
     if (self.movableByWindowBackground != value) [super setMovableByWindowBackground:value];
 }
 @end
+
+static IMP lwPriorShadow;
+static void lwForwardShadow(NSWindow *window, SEL cmd, BOOL value) {
+    ((void (*)(NSWindow *, SEL, BOOL))lwPriorShadow)(window, cmd, value);
+}
 
 #define lwOffscreen(w) lwOffscreenAt(w, __LINE__)
 static void lwOffscreenAt(NSWindow *w, int caller) {
@@ -330,9 +337,27 @@ static void lwLifecycle(const char *path, const char *arch, NSURL *url) {
     lwCheckWindow(w, NO, NO, YES);
     Method order = class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:));
     IMP before = method_getImplementation(order);
+    // Break the shadow setter chain so enable fails after hiding the document title.
+    Method shadow = class_getInstanceMethod(LWHostWindow.class, @selector(setHasShadow:));
+    LW_REQUIRE(hookClass(LWHostWindow.class, @selector(setHasShadow:), (IMP)lwForwardShadow, &lwPriorShadow) == EW_OK);
+    LW_REQUIRE(method_setImplementation(shadow, lwPriorShadow) == (IMP)lwForwardShadow);
+    LW_REQUIRE(m.enable("{\"shadowless\":true}") == EW_ERR_RUNTIME);
+    NSDictionary *rolledBack = lwStatus(m, @"disabled");
+    LW_REQUIRE([rolledBack[@"lastError"] isEqual:@(EW_OK)] && [rolledBack[@"activeHooks"] isEqual:@0]);
+    LW_REQUIRE([rolledBack[@"configuration"][@"shadowless"] isEqual:@NO]);
+    LW_REQUIRE(method_getImplementation(order) == before);
+    LW_REQUIRE([w.representedURL isEqual:url]);
+    lwCheckWindow(w, NO, NO, YES);
+    // Draw the restored proxy, then force vibrancy on re-enable before any
+    // simulated full-screen notifications or sheet teardown.
+    [w display];
     LW_REQUIRE(m.enable("{}") == EW_OK);
     [w display]; // No intervening layout or run-loop turn before AppKit's vibrancy pass.
     lwCheckWindow(w, YES, YES, YES);
+    LW_REQUIRE([w.representedURL isEqual:url]);
+    LW_REQUIRE(method_setImplementation(shadow, (IMP)lwForwardShadow) == lwPriorShadow);
+    LW_REQUIRE(canRevertHooks() == EW_OK);
+    revertHooks();
     LW_REQUIRE(m.configure("{\"shadowless\":true}") == EW_OK);
     lwCheckWindow(w, YES, YES, NO);
     NSDictionary *active = lwStatus(m, @"enabled");

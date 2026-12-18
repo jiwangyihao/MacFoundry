@@ -46,6 +46,17 @@ static void hideTitle(NSWindow *window) {
     mfClaimBits(window, @selector(titleVisibility), @selector(setTitleVisibility:), NSUIntegerMax, NSWindowTitleHidden);
 }
 
+static void finishHiddenTitlebar(NSWindow *window) {
+    [window layoutIfNeeded];
+    if (!window.representedURL || ![window standardWindowButton:NSWindowDocumentIconButton]) return;
+
+    // On Sequoia a restored proxy can survive layout until the zoom button checks
+    // full-screen eligibility. Validate now so AppKit detaches it before the
+    // vibrancy pass enumerates the titlebar's subviews, without changing Spaces.
+    NSMenuItem *toggle = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(toggleFullScreen:) keyEquivalent:@""];
+    [window validateUserInterfaceItem:toggle];
+}
+
 static NSButton *restoreDocumentProxy(NSWindow *window) {
     NSURL *url = window.representedURL;
     if (!url || window.titleVisibility != NSWindowTitleVisible || !(window.styleMask & NSWindowStyleMaskTitled))
@@ -88,15 +99,19 @@ static int ensureWordSetter(NSWindow *window, SEL getter, SEL setter) {
                 mfReleaseProperty(receiver, @selector(titleVisibility));
             }
             ((void (*)(NSWindow *, SEL, NSUInteger))*previous)(receiver, setter, effective);
-            if (rebuilding) restoreDocumentProxy(receiver);
+            if (rebuilding) {
+                restoreDocumentProxy(receiver);
+                if (![windowButtons objectForKey:receiver]) return;
+                // Hiding the rebuilt title invalidates the visible-title layout above.
+                // Keep synchronous layout notifications under the same applying guard.
+                hideTitle(receiver);
+                finishHiddenTitlebar(receiver);
+            }
         } @finally {
             mfEndRequest(receiver, getter);
             if (rebuilding) applying = NO;
-            if (rebuilding && [windowButtons objectForKey:receiver]) {
-                hideTitle(receiver);
-                updateWindow(receiver, nil);
-            }
         }
+        if (rebuilding) updateWindow(receiver, nil);
     });
     int rc = hookClass(owner, setter, replacement, previous);
     if (rc == EW_OK) wordSetters[wordSetterCount++].replacement = replacement;
@@ -144,8 +159,7 @@ static int hideChrome(NSWindow *window) {
         hideTitle(window);
         rc = claimFlag(window, @selector(titlebarAppearsTransparent), @selector(setTitlebarAppearsTransparent:), YES);
         if (rc != EW_OK) return rc;
-        // Finish replacing titlebar views before AppKit traverses them for vibrancy on display.
-        [window layoutIfNeeded];
+        finishHiddenTitlebar(window);
     }
     return hideButtons(window, buttons);
 }
