@@ -78,6 +78,7 @@ class TrafficLightsDisabler(unittest.TestCase):
                 with self.subTest(arch=arch):
                     image = root / f"TrafficLightsDisabler-{arch}.dylib"
                     run("lipo", package / self.module["entryDylib"], "-thin", arch, "-output", image)
+                    self.assertEqual(run("lipo", "-archs", image).split(), [arch])
                     run("codesign", "--verify", "--strict", image)
                     app = root / f"TrafficLightsHost-{arch}.app"
                     binary = app / "Contents/MacOS/TrafficLightsHost"
@@ -179,20 +180,31 @@ static NSDictionary *snapshot(void) {
     return [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:buf length:strlen(buf)] options:0 error:NULL];
 }
 
+static void checkMetrics(NSWindow *window, BOOL close, BOOL minimize, BOOL zoom) {
+    NSDictionary *metrics = snapshot()[@"metrics"];
+    NSArray *windows = metrics[@"windows"];
+    CHECK(windows.count == 1);
+    NSDictionary *row = windows.firstObject;
+    CHECK([row[@"windowNumber"] isEqual:@(window.windowNumber)]);
+    CHECK([row[@"closeDisabled"] isEqual:@(close)] && [row[@"minimizeDisabled"] isEqual:@(minimize)]);
+    CHECK([row[@"zoomDisabled"] isEqual:@(zoom)]);
+    CHECK([metrics[@"disabledButtonCount"] isEqual:@(close + minimize + zoom)]);
+}
+
 // Different concrete setter owners let the second install fail after the first
 // succeeded. The same-value fast path must not swallow the host's latest NO.
 @interface CountingButton : NSButton
 @property NSUInteger writes;
-@property(weak) NSWindow *hideOnDisable;
+@property(copy) dispatch_block_t onDisable;
 @end
 @implementation CountingButton
 - (void)setEnabled:(BOOL)value {
     self.writes++;
     if (self.enabled != value) [super setEnabled:value];
-    if (!value && self.hideOnDisable) {
-        NSWindow *sibling = self.hideOnDisable;
-        self.hideOnDisable = nil;
-        [sibling orderOut:nil];
+    if (!value && self.onDisable) {
+        dispatch_block_t action = self.onDisable;
+        self.onDisable = nil;
+        action();
     }
 }
 @end
@@ -233,7 +245,7 @@ static void checkRollback(Document *window, NSWindow *sibling, __typeof__(&ew_mo
     show(sibling);
     NSButton *siblingZoom = [sibling standardWindowButton:NSWindowZoomButton];
     siblingZoom.enabled = YES;
-    yellow.hideOnDisable = sibling;
+    yellow.onDisable = ^{ [sibling orderOut:nil]; };
     CHECK(configure(patch) == EW_OK);
     CHECK(!sibling.visible && siblingZoom.enabled);
     CHECK(red.enabled && !yellow.enabled && !green.enabled);
@@ -253,6 +265,19 @@ static void checkRollback(Document *window, NSWindow *sibling, __typeof__(&ew_mo
     method_setImplementation(first, installed);
     CHECK(configure("{\"disableMinimize\":false,\"disableZoom\":false}") == EW_OK);
     CHECK(!yellow.enabled && green.enabled);
+
+    // Keep the window visible through both events. An ordinary refresh must
+    // not cancel the pending close, even before orderOut: takes effect.
+    show(sibling);
+    yellow.enabled = siblingZoom.enabled = YES;
+    yellow.onDisable = ^{
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center postNotificationName:NSWindowWillCloseNotification object:sibling];
+        [center postNotificationName:NSWindowDidChangeOcclusionStateNotification object:sibling];
+    };
+    CHECK(configure(patch) == EW_OK);
+    CHECK(!yellow.enabled && !green.enabled && sibling.visible && siblingZoom.enabled);
+    [sibling orderOut:nil];
     window.customMinimize = window.customZoom = nil;
 }
 
@@ -314,6 +339,8 @@ int main(int argc, const char **argv) {
         CHECK(app.windowScans == scans && doc.lookups == lookups);
         [other endSheet:sheet];
         [sheet orderOut:nil];
+        [other orderOut:nil];
+        checkMetrics(doc, YES, YES, YES);
 
         NSDictionary *initial = snapshot();
         for (NSString *bad in @[@"[]", @"{", @"{\"disableZoom\":0}", @"{\"disableClose\":null}",
@@ -324,11 +351,15 @@ int main(int argc, const char **argv) {
         red.hidden = YES;
         CHECK(configure("{\"disableClose\":false}") == EW_OK);
         CHECK(red.enabled && !yellow.enabled && !green.enabled);
+        checkMetrics(doc, NO, YES, YES);
         CHECK(configure("{\"disableMinimize\":false}") == EW_OK);
         CHECK(red.enabled && yellow.enabled && !green.enabled);
+        checkMetrics(doc, NO, NO, YES);
         CHECK(configure("{\"disableZoom\":false}") == EW_OK);
         CHECK(red.enabled && yellow.enabled && green.enabled && red.hidden && !yellow.hidden && !green.hidden);
+        checkMetrics(doc, NO, NO, NO);
         green.enabled = NO;
+        checkMetrics(doc, NO, NO, YES);  // The host, not a module switch, disabled Zoom.
         const char *all = "{\"disableClose\":true,\"disableMinimize\":true,\"disableZoom\":true}";
         CHECK(configure(all) == EW_OK);
         red.enabled = NO;       // Same as the forced value, different from the original request.
@@ -349,12 +380,20 @@ int main(int argc, const char **argv) {
         CHECK(!lateClose.enabled);
         [late orderOut:nil];
         CHECK(lateClose.enabled);
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center postNotificationName:NSWindowWillEnterFullScreenNotification object:doc];
+        CHECK(!(doc.styleMask & NSWindowStyleMaskFullScreen) && red.enabled && yellow.enabled && green.enabled);
+        update(doc);
+        CHECK(red.enabled && yellow.enabled && green.enabled);
+        CHECK([snapshot()[@"metrics"][@"windows"] count] == 0);
         doc.fullScreenStyle = YES;
+        [center postNotificationName:NSWindowDidEnterFullScreenNotification object:doc];
         update(doc);
         CHECK(red.enabled && yellow.enabled && green.enabled);
         doc.fullScreenStyle = NO;
-        update(doc);
+        [center postNotificationName:NSWindowDidExitFullScreenNotification object:doc];
         CHECK(!red.enabled && !yellow.enabled && !green.enabled);
+        checkMetrics(doc, YES, YES, YES);
 
         checkRollback(doc, late, configure, unload);
         CHECK(configure(all) == EW_OK);

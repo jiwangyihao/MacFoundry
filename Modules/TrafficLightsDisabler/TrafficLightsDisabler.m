@@ -29,6 +29,7 @@ static ButtonMap *claimed[LightCount];
 static NSDictionary *configuration;
 static NSMutableArray *observers;
 static NSMapTable<NSWindow *, NSNumber *> *pending;
+static NSHashTable<NSWindow *> *enteringFullScreen;
 static IMP previousOrder, previousLevel, previousStyle;
 static BOOL enabled, applying;
 static int lastError;
@@ -42,7 +43,7 @@ static int onMain(int (^work)(void)) {
 
 static BOOL eligible(NSWindow *window) {
     if (!window.visible || window.miniaturized || [window isKindOfClass:NSPanel.class] ||
-        window.isSheet || window.level != NSNormalWindowLevel) return NO;
+        window.isSheet || window.level != NSNormalWindowLevel || [enteringFullScreen containsObject:window]) return NO;
     NSWindowStyleMask style = window.styleMask;
     return (style & NSWindowStyleMaskTitled) && !(style & NSWindowStyleMaskFullScreen);
 }
@@ -103,7 +104,9 @@ static void refresh(NSWindow *window, BOOL closing) {
     if (!pthread_main_np() || !enabled) return;
     if (applying) {
         if (!pending) pending = [NSMapTable strongToStrongObjectsMapTable];
-        [pending setObject:@(closing) forKey:window];
+        // A closing window may still be visible when later occlusion changes arrive.
+        BOOL mustRelease = closing || [[pending objectForKey:window] boolValue];
+        [pending setObject:@(mustRelease) forKey:window];
         return;
     }
     applying = YES;
@@ -135,14 +138,26 @@ static int installWindowHooks(void) {
 
 static void observeWindows(void) {
     observers = [NSMutableArray array];
+    enteringFullScreen = [NSHashTable weakObjectsHashTable];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[NSWindowDidUpdateNotification, NSWindowDidBecomeKeyNotification,
             NSWindowDidChangeOcclusionStateNotification, NSWindowDidMiniaturizeNotification,
-            NSWindowDidDeminiaturizeNotification, NSWindowDidEnterFullScreenNotification,
-            NSWindowDidExitFullScreenNotification, NSWindowWillCloseNotification]) {
+            NSWindowDidDeminiaturizeNotification, NSWindowWillEnterFullScreenNotification,
+            NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+            NSWindowWillCloseNotification]) {
         [observers addObject:[center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
-            if (pthread_main_np() && applying && [note.name isEqualToString:NSWindowDidUpdateNotification]) return;
-            refresh(note.object, [note.name isEqualToString:NSWindowWillCloseNotification]);
+            if (!pthread_main_np() || !enabled) return;
+            NSString *event = note.name;
+            if (applying && [event isEqualToString:NSWindowDidUpdateNotification]) return;
+            NSWindow *window = note.object;
+            BOOL closing = [event isEqualToString:NSWindowWillCloseNotification];
+            // AppKit sets the full-screen style bit after the transition starts.
+            if ([event isEqualToString:NSWindowWillEnterFullScreenNotification])
+                [enteringFullScreen addObject:window];
+            else if (closing || [event isEqualToString:NSWindowDidEnterFullScreenNotification] ||
+                     [event isEqualToString:NSWindowDidExitFullScreenNotification])
+                [enteringFullScreen removeObject:window];
+            refresh(window, closing);
         }]];
     }
 }
@@ -245,6 +260,8 @@ static int stop(void) {
     enabled = NO;
     for (id token in observers) [NSNotificationCenter.defaultCenter removeObserver:token];
     observers = nil;
+    pending = nil;
+    enteringFullScreen = nil;
     for (NSUInteger i = 0; i < LightCount; ++i) claimed[i] = nil;
     // Restoration calls the host. Snapshot weak keys before any of those calls
     // can destroy a sibling window, then let the shared helper reset its state.
@@ -297,12 +314,29 @@ static int writeJSON(NSDictionary *payload, char *out, size_t cap) {
     return EW_OK;
 }
 
+static NSDictionary *windowMetrics(void) {
+    NSMutableArray *windows = [NSMutableArray array];
+    NSUInteger count = 0;
+    for (NSWindow *window in NSApp.windows) {
+        if (!eligible(window)) continue;
+        BOOL disabled[LightCount];
+        for (NSUInteger i = 0; i < LightCount; ++i) {
+            NSButton *button = [window standardWindowButton:kinds[i]];
+            disabled[i] = button && !button.enabled;
+            if (disabled[i]) ++count;
+        }
+        [windows addObject:@{@"windowNumber":@(window.windowNumber), @"closeDisabled":@(disabled[0]),
+            @"minimizeDisabled":@(disabled[1]), @"zoomDisabled":@(disabled[2])}];
+    }
+    return @{@"trackedObjects":@(mfProperties.count), @"disabledButtonCount":@(count), @"windows":windows};
+}
+
 int ew_module_status_v1(char *out, size_t cap) {
     return onMain(^int{
         NSString *state = !configuration ? @"uninitialized" : !enabled ? @"disabled" :
                           lastError == EW_OK ? @"enabled" : @"error";
         return writeJSON(@{@"state":state, @"configuration":configuration ?: @{}, @"lastError":@(lastError),
-            @"activeHooks":@(hookCount), @"faultCount":@0, @"metrics":@{@"trackedObjects":@(mfProperties.count)}}, out, cap);
+            @"activeHooks":@(hookCount), @"faultCount":@0, @"metrics":windowMetrics()}, out, cap);
     });
 }
 
