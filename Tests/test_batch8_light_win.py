@@ -331,6 +331,7 @@ static void lwLifecycle(const char *path, const char *arch, NSURL *url) {
     Method order = class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:));
     IMP before = method_getImplementation(order);
     LW_REQUIRE(m.enable("{}") == EW_OK);
+    [w display]; // No intervening layout or run-loop turn before AppKit's vibrancy pass.
     lwCheckWindow(w, YES, YES, YES);
     LW_REQUIRE(m.configure("{\"shadowless\":true}") == EW_OK);
     lwCheckWindow(w, YES, YES, NO);
@@ -388,8 +389,16 @@ static void lwLifecycle(const char *path, const char *arch, NSURL *url) {
     LW_REQUIRE(first && m.enable(NULL) == EW_OK);
     first.hidden = YES;
     [w display];
+    // A directory supplied while the title is hidden has no original proxy claim to restore.
+    NSWindow *late = lwDocument(LWOffscreenWindow.class, nil, YES);
+    late.representedURL = url;
+    late.title = @"Host title independent of the directory";
     lwPump();
     LW_REQUIRE(m.disable() == EW_OK);
+    LW_REQUIRE([late.representedURL isEqual:url] && [late.title isEqual:@"Host title independent of the directory"]);
+    NSButton *lateProxy = lwAwaitProxy(late, YES);
+    LW_REQUIRE(lateProxy && !lateProxy.hidden);
+    [late close];
     NSButton *restored = lwAwaitProxy(w, NO);
     LW_REQUIRE(first.hidden && restored && restored.hidden);
     LW_REQUIRE(m.enable(NULL) == EW_OK);
@@ -400,6 +409,7 @@ static void lwLifecycle(const char *path, const char *arch, NSURL *url) {
     [w display];
     lwPump();
     lwCheckWindow(w, YES, YES, NO);
+    LW_REQUIRE([w.representedURL isEqual:url]);
     LW_REQUIRE(m.disable() == EW_OK);
     lwCheckWindow(w, NO, NO, YES);
     LW_REQUIRE([w.representedURL isEqual:url]);

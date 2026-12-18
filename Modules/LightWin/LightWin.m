@@ -46,6 +46,26 @@ static void hideTitle(NSWindow *window) {
     mfClaimBits(window, @selector(titleVisibility), @selector(setTitleVisibility:), NSUIntegerMax, NSWindowTitleHidden);
 }
 
+static NSButton *restoreDocumentProxy(NSWindow *window) {
+    NSURL *url = window.representedURL;
+    if (!url || window.titleVisibility != NSWindowTitleVisible || !(window.styleMask & NSWindowStyleMaskTitled))
+        return nil;
+    [window layoutIfNeeded];
+    NSButton *proxy = [window standardWindowButton:NSWindowDocumentIconButton];
+    if (proxy) return proxy;
+
+    // Sequoia may discard the proxy and leave it missing after layout. Rebind the URL
+    // without letting a derived filename replace Terminal's title.
+    NSString *title = [window.title copy];
+    @try { window.representedURL = nil; }
+    @finally {
+        window.representedURL = url;
+        if (![window.title isEqualToString:title]) window.title = title;
+    }
+    [window layoutIfNeeded];
+    return [window standardWindowButton:NSWindowDocumentIconButton];
+}
+
 // Hook the actual implementation, including overrides that short-circuit same-value requests.
 static int ensureWordSetter(NSWindow *window, SEL getter, SEL setter) {
     Class owner = object_getClass(window);
@@ -62,10 +82,16 @@ static int ensureWordSetter(NSWindow *window, SEL getter, SEL setter) {
         BOOL rebuilding = getter == @selector(styleMask) && pthread_main_np() && !applying &&
             (effective & NSWindowStyleMaskTitled) && !(receiver.styleMask & NSWindowStyleMaskTitled) &&
             [windowButtons objectForKey:receiver] && receiver.representedURL;
-        if (rebuilding) mfReleaseProperty(receiver, @selector(titleVisibility));
-        @try { ((void (*)(NSWindow *, SEL, NSUInteger))*previous)(receiver, setter, effective); }
-        @finally {
+        @try {
+            if (rebuilding) {
+                applying = YES;
+                mfReleaseProperty(receiver, @selector(titleVisibility));
+            }
+            ((void (*)(NSWindow *, SEL, NSUInteger))*previous)(receiver, setter, effective);
+            if (rebuilding) restoreDocumentProxy(receiver);
+        } @finally {
             mfEndRequest(receiver, getter);
+            if (rebuilding) applying = NO;
             if (rebuilding && [windowButtons objectForKey:receiver]) {
                 hideTitle(receiver);
                 updateWindow(receiver, nil);
@@ -118,6 +144,8 @@ static int hideChrome(NSWindow *window) {
         hideTitle(window);
         rc = claimFlag(window, @selector(titlebarAppearsTransparent), @selector(setTitlebarAppearsTransparent:), YES);
         if (rc != EW_OK) return rc;
+        // Finish replacing titlebar views before AppKit traverses them for vibrancy on display.
+        [window layoutIfNeeded];
     }
     return hideButtons(window, buttons);
 }
@@ -133,13 +161,9 @@ static void releaseChrome(NSWindow *window) {
     mfReleaseProperty(window, @selector(titlebarAppearsTransparent));
     mfReleaseProperty(window, @selector(styleMask));
     for (NSButton *button in buttons.allObjects) mfReleaseProperty(button, @selector(isHidden));
-    if (hidden && window.representedURL && window.titleVisibility == NSWindowTitleVisible &&
-            (window.styleMask & NSWindowStyleMaskTitled)) {
-        [window layoutIfNeeded];
-        NSButton *proxy = [window standardWindowButton:NSWindowDocumentIconButton];
-        if (proxy && ![buttons containsObject:proxy] && proxy.hidden != hidden.boolValue)
-            proxy.hidden = hidden.boolValue;
-    }
+    NSButton *proxy = restoreDocumentProxy(window);
+    if (proxy && hidden && ![buttons containsObject:proxy] && proxy.hidden != hidden.boolValue)
+        proxy.hidden = hidden.boolValue;
 }
 
 static void releaseWindow(NSWindow *window) {
