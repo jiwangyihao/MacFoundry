@@ -5,9 +5,20 @@
 The signed `MacFoundry.app` includes **MacFoundry Modules**, a sandboxed Finder Sync extension. It uses Apple's extension point, not the legacy module below. No change to Finder or library validation is required.
 
 1. Enable **MacFoundry Modules** under Finder extensions in System Settings. If needed, add its button using Finder's **Customize Toolbar**.
-2. Choose **Choose Modules Folder…** and select a directory named `Modules` (case insensitive). For installed packages, use **Go to Folder** (`Shift-Command-G`) and enter `~/.local/share/MacFoundry/modules`.
+2. The default folder is `~/.local/share/MacFoundry/modules`. To monitor a different folder, choose **Choose Modules Folder…** and select a directory named `modules` (case insensitive).
 3. Drag this root to Favorites yourself to use the sidebar template. Inside a module directory, file badges distinguish `module.json` (orange) from `config.json` (blue); they do not indicate trust, approval or execution.
 4. Choose **Stop Marking** from the same menu to stop monitoring. Removing the favorite and disabling the extension are separate Finder and System Settings actions.
+
+You can also manage the installed extension from the CLI:
+
+```sh
+macfoundry finder-sync status --json
+macfoundry finder-sync enable
+macfoundry finder-sync set-root --root "$HOME/Projects/modules"
+macfoundry finder-sync disable
+```
+
+`set-root` updates the monitored folder without enabling a disabled extension. `disable` stops marking, clears the custom root and disables the extension.
 
 [Apple's Finder Sync guide](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/Finder.html) limits sidebar artwork to monochrome templates for monitored roots. It excludes subfolders and system folders such as Desktop, Documents, Downloads and Applications. Colored file badges are **not** colored sidebar icons.
 

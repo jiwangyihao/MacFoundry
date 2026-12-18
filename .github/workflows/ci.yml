@@ -46,6 +46,7 @@ jobs:
           python3 -m unittest discover -s Tests -p test_sdk_v1_hooks.py -v
           python3 -m unittest discover -s Tests -p test_menubar_app.py -v
           python3 -m unittest discover -s Tests -p test_manager_signing.py -v
+          python3 -m unittest discover -s Tests -p test_finder_sync.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
           python3 -m unittest discover -s Tests -p test_sdk_contract.py -v
           python3 -m unittest discover -s Tests -p test_reviewed_module_admission.py -v
@@ -101,6 +102,7 @@ jobs:
           make -C SDK/examples/reading_width test
           python3 -m unittest -v Tests.test_manager_state
           python3 -m unittest discover -s Tests -p test_menubar_app.py -v
+          python3 -m unittest discover -s Tests -p test_finder_sync.py -v
           python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
           ruby -c Packaging/homebrew/macfoundry.rb

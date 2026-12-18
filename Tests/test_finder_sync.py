@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+FINDER_SYNC_VERSION = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
 RUNTIME_DIR = REPO_ROOT / "Runtime"
 if str(RUNTIME_DIR) not in sys.path:
     sys.path.insert(0, str(RUNTIME_DIR))
@@ -73,7 +74,7 @@ class FinderSyncCLITests(unittest.TestCase):
                     self.running_pids = [42420] if mode == "use" else []
                     return 0, "", ""
                 line = (
-                    f"{self.election}    {FINDER_SYNC_BUNDLE_ID}(0.4.0)\t"
+                    f"{self.election}    {FINDER_SYNC_BUNDLE_ID}({FINDER_SYNC_VERSION})\t"
                     "E15CF7A5-828F-4963-994E-1E8AAA776B7E\t2026-12-18 03:35:56 +0000\t"
                     "/Applications/MacFoundry.app/Contents/PlugIns/MacFoundryFinderSync.appex\n"
                     " (1 plug-in)\n"
@@ -108,12 +109,13 @@ class FinderSyncCLITests(unittest.TestCase):
 
     def test_pluginkit_parser_handles_default_use_and_ignore(self):
         sample = (
-            "     com.macfoundry.Manager.FinderSync(0.4.0)\tE15CF7A5-828F-4963-994E-1E8AAA776B7E\t2026-12-18 03:35:56 +0000\t/Applications/A.appex\n"
-            "+    com.macfoundry.Manager.FinderSync(0.4.0)\t1BDDF29B-7F8F-456F-B26E-895403B9CA20\t2026-12-18 03:35:56 +0000\t/Applications/B.appex\n"
-            "-    com.macfoundry.Manager.FinderSync(0.4.0)\t4CF7DD34-0777-4ACB-B920-7D16946A7F24\t2026-12-18 03:35:56 +0000\t/Applications/C.appex\n"
+            f"     com.macfoundry.Manager.FinderSync({FINDER_SYNC_VERSION})\tE15CF7A5-828F-4963-994E-1E8AAA776B7E\t2026-12-18 03:35:56 +0000\t/Applications/A.appex\n"
+            f"+    com.macfoundry.Manager.FinderSync({FINDER_SYNC_VERSION})\t1BDDF29B-7F8F-456F-B26E-895403B9CA20\t2026-12-18 03:35:56 +0000\t/Applications/B.appex\n"
+            f"-    com.macfoundry.Manager.FinderSync({FINDER_SYNC_VERSION})\t4CF7DD34-0777-4ACB-B920-7D16946A7F24\t2026-12-18 03:35:56 +0000\t/Applications/C.appex\n"
         )
         entries = _parse_pluginkit_entries(sample)
         self.assertEqual([e["election"] for e in entries], ["default", "use", "ignore"])
+        self.assertEqual(entries[1]["version"], FINDER_SYNC_VERSION)
         self.assertEqual(entries[1]["path"], "/Applications/B.appex")
 
     def test_normalize_root_enforces_modules_basename_and_private_prefix(self):

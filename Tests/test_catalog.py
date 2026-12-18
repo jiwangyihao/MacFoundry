@@ -8,9 +8,13 @@ import unittest
 from pathlib import Path
 
 
-CLI = Path(sys.argv.pop(1)).resolve()
+if __name__ == '__main__':
+    CLI = Path(sys.argv.pop(1)).resolve()
+else:
+    CLI = Path(__file__).resolve().parents[1] / 'build/mf-catalog'
 
 
+@unittest.skipUnless(__name__ == '__main__' or CLI.is_file(), 'requires the native mf-catalog CLI')
 class CatalogContract(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

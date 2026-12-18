@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.4.0" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.4.1" width="420" />
 </h1>
 
 <p>
@@ -30,11 +30,11 @@
 
 ## 安装与使用
 
-**DMG** — 下载 [MacFoundry-v0.4.0-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.4.0)，将 `MacFoundry.app` 拖入 `/Applications`。App 是管理器，CLI 和 SDK 位于镜像的 `CLI-SDK` 目录。首次安装且没有现有运行时或 Homebrew 安装时，先将该目录复制到标准位置，再打开管理器：
+**DMG** — 下载 [MacFoundry-v0.4.1-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.4.1)，将 `MacFoundry.app` 拖入 `/Applications`。App 是管理器，CLI 和 SDK 位于镜像的 `CLI-SDK` 目录。首次安装且没有现有运行时或 Homebrew 安装时，先将该目录复制到标准位置，再打开管理器：
 
 ```sh
 root="$HOME/.local/share/MacFoundry"
-mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.4.0/CLI-SDK" "$root/runtime"
+mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.4.1/CLI-SDK" "$root/runtime"
 ```
 
 **Homebrew**
@@ -65,7 +65,7 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 
 ## 访达集成
 
-签名版 App 内含可选的 [Finder Sync 扩展](Modules/FinderSidebar/README.md) **MacFoundry Modules**。在系统设置中启用后，从访达工具栏菜单选择 **Choose Modules Folder…**，指定模块目录（默认 `~/.local/share/MacFoundry/modules`）。将这个目录拖入「个人收藏」即可使用侧栏图标。扩展不会给系统内置收藏换色，也不会替你批准插件。
+签名版 App 内含可选的 [Finder Sync 扩展](Modules/FinderSidebar/README.md) **MacFoundry Modules**。在系统设置中启用或执行 `macfoundry finder-sync enable` 后，扩展默认监看 `~/.local/share/MacFoundry/modules`。如需更改目录，请从访达工具栏菜单选择 **Choose Modules Folder…**。将目录拖入「个人收藏」即可使用侧栏图标。扩展不会给系统内置收藏换色，也不会替你批准插件。
 
 ## 构建和审核插件
 

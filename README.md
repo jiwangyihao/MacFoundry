@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.4.0" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.4.1" width="420" />
 </h1>
 
 <p>
@@ -30,11 +30,11 @@
 
 ## Install
 
-**DMG** — download [MacFoundry-v0.4.0-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.4.0) and drag `MacFoundry.app` into `/Applications`. The app is the manager; the CLI and SDK are in `CLI-SDK` on the disk image. If you have no existing runtime or Homebrew installation, copy that folder to the standard location before opening the manager:
+**DMG** — download [MacFoundry-v0.4.1-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.4.1) and drag `MacFoundry.app` into `/Applications`. The app is the manager; the CLI and SDK are in `CLI-SDK` on the disk image. If you have no existing runtime or Homebrew installation, copy that folder to the standard location before opening the manager:
 
 ```sh
 root="$HOME/.local/share/MacFoundry"
-mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.4.0/CLI-SDK" "$root/runtime"
+mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.4.1/CLI-SDK" "$root/runtime"
 ```
 
 **Homebrew**
@@ -65,7 +65,7 @@ Moving an ad-hoc installation to certificate signing may require one standard Ac
 
 ## Finder integration
 
-The signed app includes **MacFoundry Modules**, an optional [Finder Sync extension](Modules/FinderSidebar/README.md). Enable it in System Settings, then use its Finder toolbar menu to **Choose Modules Folder…**. The default installed folder is `~/.local/share/MacFoundry/modules`. Drag the folder to Favorites for a sidebar icon. The extension does not recolor built-in favorites or approve any plugin.
+The signed app includes **MacFoundry Modules**, an optional [Finder Sync extension](Modules/FinderSidebar/README.md). Enable it in System Settings or run `macfoundry finder-sync enable`. It monitors `~/.local/share/MacFoundry/modules` by default. To change the folder, use **Choose Modules Folder…** in the Finder toolbar menu. Drag the folder to Favorites for a sidebar icon. The extension does not recolor built-in favorites or approve any plugin.
 
 ## Build and review plugins
 

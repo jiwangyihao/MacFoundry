@@ -6,9 +6,13 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
-CLI = Path(sys.argv.pop(1)).resolve()
+if __name__ == '__main__':
+    CLI = Path(sys.argv.pop(1)).resolve()
+else:
+    CLI = Path(__file__).resolve().parents[1] / 'build/ew-preflight'
 
 
+@unittest.skipUnless(__name__ == '__main__' or CLI.is_file(), 'requires the macOS ew-preflight CLI')
 class PreflightContract(unittest.TestCase):
     def test_absent_host_is_not_an_identity_or_authorization_success(self):
         identifier = "org.extensionworkbench.nonexistent." + uuid4().hex
