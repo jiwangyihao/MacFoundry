@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.traffic-lights-disabler",
+  "name": "MacFoundry Traffic Lights Disabler",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Disable the standard close, minimize and zoom buttons without hiding them.",
+  "abiVersion": 1,
+  "entryDylib": "libTrafficLightsDisabler.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "disableClose": {
+        "type": "boolean",
+        "default": true,
+        "description": "Disable the red Close button. Turn off to let the app control it."
+      },
+      "disableMinimize": {
+        "type": "boolean",
+        "default": true,
+        "description": "Disable the yellow Minimize button. Turn off to let the app control it."
+      },
+      "disableZoom": {
+        "type": "boolean",
+        "default": true,
+        "description": "Disable the green Zoom button. Turn off to let the app control it."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "disableClose": true,
+    "disableMinimize": true,
+    "disableZoom": true
+  }
+}
