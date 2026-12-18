@@ -7,6 +7,7 @@
 #import <AVKit/AVPlayerView.h>
 #include <dlfcn.h>
 #include <ew_module_sdk.h>
+#include <math.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
@@ -41,6 +42,7 @@ static BOOL eligible(NSWindow *window) {
 }
 
 static AVPlayer *findAVPlayer(NSView *view, Class playerViewClass, BOOL *foundView) {
+    if (view.hidden) return nil;
     if ([view isKindOfClass:playerViewClass]) {
         *foundView = YES;
         AVPlayer *player = [(AVPlayerView *)view player];
@@ -61,6 +63,7 @@ static char resultType(Class cls, SEL selector) {
 // Accept a view as the playback object only if all three method signatures agree.
 // In particular, never guess a player property on an arbitrary host view.
 static AVPlayer *findMediaView(NSView *view, double *rate) {
+    if (view.hidden) return nil;
     Class cls = view.class;
     char type = resultType(cls, @selector(rate));
     if ((type == 'f' || type == 'd') && resultType(cls, @selector(play)) == 'v' &&
@@ -75,20 +78,22 @@ static AVPlayer *findMediaView(NSView *view, double *rate) {
     return nil;
 }
 
-static AVPlayer *playerForWindow(NSWindow *window, double *rate) {
+static AVPlayer *playerForWindow(NSWindow *window, BOOL *active) {
     NSView *root = window.contentView;
     if (!root) return nil;
     Class playerViewClass = NSClassFromString(@"AVPlayerView");
-    if (playerViewClass) {
-        BOOL foundView = NO;
-        AVPlayer *player = findAVPlayer(root, playerViewClass, &foundView);
-        if (foundView) {
-            // An empty AVPlayerView is not permission to play another control.
-            *rate = player.rate;
-            return player;
-        }
-    }
-    return findMediaView(root, rate);
+    BOOL foundView = NO;
+    AVPlayer *player = playerViewClass ? findAVPlayer(root, playerViewClass, &foundView) : nil;
+    double rate;
+    // An empty AVPlayerView is not permission to play another control.
+    if (foundView) rate = player.rate;
+    else player = findMediaView(root, &rate);
+    if (!player || isnan(rate)) return nil;
+
+    // Reverse playback is active. AVPlayer can also be waiting for data at rate zero.
+    *active = rate != 0 || ([player respondsToSelector:@selector(timeControlStatus)] &&
+                            player.timeControlStatus != AVPlayerTimeControlStatusPaused);
+    return player;
 }
 
 static void windowEvent(NSNotification *note) {
@@ -99,14 +104,14 @@ static void windowEvent(NSNotification *note) {
         return;
     }
 
-    double rate;
+    BOOL active;
     if ([note.name isEqualToString:NSWindowDidEnterFullScreenNotification]) {
         if (![configuration[@"playOnEnterFullscreen"] boolValue] || !eligible(window)) return;
-        AVPlayer *player = playerForWindow(window, &rate);
-        if (!player || (rate > 0 && [configuration[@"onlyIfPaused"] boolValue])) return;
+        AVPlayer *player = playerForWindow(window, &active);
+        if (!player || (active && [configuration[@"onlyIfPaused"] boolValue])) return;
         // Reissuing play on manual playback does not grant ownership. Record before
         // calling the host so a synchronous close inside play can release the claim.
-        if (rate == 0) [autoStarted setObject:player forKey:window];
+        if (!active) [autoStarted setObject:player forKey:window];
         ++autoPlayedCount;
         [player play];
         return;
@@ -117,8 +122,8 @@ static void windowEvent(NSNotification *note) {
     [autoStarted removeObjectForKey:window];
     BOOL ownedOnly = [configuration[@"onlyPauseIfAutoStarted"] boolValue];
     if (![configuration[@"pauseOnExitFullscreen"] boolValue] || (ownedOnly && !started) || !eligible(window)) return;
-    AVPlayer *player = playerForWindow(window, &rate);
-    if (!player || (ownedOnly && player != started) || rate <= 0) return;
+    AVPlayer *player = playerForWindow(window, &active);
+    if (!player || !active || (ownedOnly && player != started)) return;
     ++autoPausedCount;
     [player pause];
 }
@@ -206,11 +211,27 @@ static int writeJSON(NSDictionary *payload, char *out, size_t cap) {
     return EW_OK;
 }
 
+static NSUInteger trackedWindowCount(void) {
+    // Weak values can disappear before their table entries. Prune after enumeration.
+    NSUInteger live = 0;
+    NSMutableArray *expired = nil;
+    for (NSWindow *window in autoStarted.keyEnumerator) {
+        if ([autoStarted objectForKey:window]) {
+            ++live;
+        } else {
+            if (!expired) expired = [NSMutableArray array];
+            [expired addObject:window];
+        }
+    }
+    for (NSWindow *window in expired) [autoStarted removeObjectForKey:window];
+    return live;
+}
+
 int ew_module_status_v1(char *out, size_t cap) {
     return onMain(^int{
         NSString *state = !configuration ? @"uninitialized" : observers ? @"enabled" : @"disabled";
         NSDictionary *metrics = @{@"autoPlayedCount":@(autoPlayedCount), @"autoPausedCount":@(autoPausedCount),
-                                  @"trackedAutoStartedWindows":@(autoStarted.count)};
+                                  @"trackedAutoStartedWindows":@(trackedWindowCount())};
         return writeJSON(@{@"state":state, @"configuration":configuration ?: @{}, @"activeHooks":@0,
                            @"faultCount":@0, @"metrics":metrics}, out, cap);
     });

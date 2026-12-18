@@ -117,6 +117,7 @@ APPKIT_HOST = r'''
 #import <AVKit/AVKit.h>
 #include <dlfcn.h>
 #include <ew_module_sdk.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,12 +129,31 @@ APPKIT_HOST = r'''
 // Real AVKit view, deterministic player state. No file, output device or asynchronous item loading.
 @interface CountingPlayer : AVPlayer
 @property float simulatedRate;
+@property BOOL waiting;
+@property(copy) dispatch_block_t onPlay;
 @property NSUInteger plays, pauses;
 @end
 @implementation CountingPlayer
 - (float)rate { return self.simulatedRate; }
-- (void)play { self.plays++; self.simulatedRate = 1; }
-- (void)pause { self.pauses++; self.simulatedRate = 0; }
+- (AVPlayerTimeControlStatus)timeControlStatus {
+    if (self.waiting) return AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
+    return self.simulatedRate != 0 ? AVPlayerTimeControlStatusPlaying : AVPlayerTimeControlStatusPaused;
+}
+- (void)play {
+    self.plays++;
+    self.waiting = NO;
+    self.simulatedRate = 1;
+    if (self.onPlay) self.onPlay();
+}
+- (void)pause { self.pauses++; self.waiting = NO; self.simulatedRate = 0; }
+@end
+
+// Keep the preview mounted while its player goes away, independent of AVKit's internal retains.
+@interface PreviewView : AVPlayerView
+@property(weak) AVPlayer *borrowedPlayer;
+@end
+@implementation PreviewView
+- (AVPlayer *)player { return self.borrowedPlayer; }
 @end
 
 @interface MediaView : NSView
@@ -281,6 +301,11 @@ int main(int argc, const char **argv) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         NSWindow *movie = makeWindow(Document.class, titled, YES);
         MediaView *decoy = addMedia(movie);
+        PreviewView *preview = [[PreviewView alloc] initWithFrame:movie.contentView.bounds];
+        preview.hidden = YES;
+        CountingPlayer *thumbnail = [CountingPlayer new];
+        preview.borrowedPlayer = thumbnail;
+        [movie.contentView addSubview:preview];
         NSView *container = [[NSView alloc] initWithFrame:movie.contentView.bounds];
         [movie.contentView addSubview:container];
         AVPlayerView *video = [[AVPlayerView alloc] initWithFrame:container.bounds];
@@ -306,14 +331,14 @@ int main(int argc, const char **argv) {
         CHECK(init(&ctx) == EW_ERR_CAPABILITY_DENIED);
         ctx.target_bundle_id = NSBundle.mainBundle.bundleIdentifier.UTF8String;
         CHECK(init(&ctx) == EW_OK);
-        CHECK(enable("{\"onlyIfPaused\":1}") == EW_ERR_INVALID_ARG);
-        CHECK(enable(NULL) == EW_OK);
+        CHECK(enable("") == EW_OK);
         NSDictionary *defaults = @{@"playOnEnterFullscreen":@YES, @"pauseOnExitFullscreen":@NO,
                                    @"onlyIfPaused":@YES, @"onlyPauseIfAutoStarted":@YES};
         CHECK([snapshot()[@"configuration"] isEqual:defaults]);
         checkMetrics(0, 0, 0);
         enter(movie); enter(movie);
         CHECK(player.plays == 1 && player.rate == 1 && !decoy.plays);
+        CHECK(!thumbnail.plays && !thumbnail.pauses);
         checkMetrics(1, 0, 1);
         leave(movie);
         CHECK(!player.pauses && player.rate == 1);
@@ -324,6 +349,12 @@ int main(int argc, const char **argv) {
         enter(movie); leave(movie);
         CHECK(player.plays == 1 && !player.pauses && player.rate == 1.5);
         player.simulatedRate = 0;
+        player.waiting = YES;
+        enter(movie);
+        checkMetrics(1, 0, 0);
+        leave(movie);
+        CHECK(player.waiting && player.plays == 1 && !player.pauses);
+        player.waiting = NO;
         enter(movie);
         checkMetrics(2, 0, 1);
         NSDictionary *before = snapshot();
@@ -356,6 +387,8 @@ int main(int argc, const char **argv) {
         // Two independent claims. The direct media view is eligible only in the second document.
         CHECK(configure("{\"onlyIfPaused\":true}") == EW_OK);
         NSWindow *other = makeWindow(Document.class, titled, YES);
+        MediaView *hiddenMedia = addMedia(other);
+        hiddenMedia.hidden = YES;
         MediaView *media = addMedia(other);
         player.simulatedRate = 0;
         enter(movie); enter(other); enter(other);
@@ -363,6 +396,7 @@ int main(int argc, const char **argv) {
         checkMetrics(5, 2, 2);
         leave(other);
         CHECK(media.pauses == 1 && media.rate == 0 && player.rate == 1);
+        CHECK(!hiddenMedia.plays && !hiddenMedia.pauses);
         enter(other);
         checkMetrics(6, 3, 2);
         [other close];
@@ -384,11 +418,36 @@ int main(int argc, const char **argv) {
         checkExclusions();
         checkMetrics(6, 3, 0);
 
+        preview.hidden = NO;
+        __weak CountingPlayer *releasedPlayer;
+        @autoreleasepool {
+            CountingPlayer *temporary = [CountingPlayer new];
+            releasedPlayer = temporary;
+            preview.borrowedPlayer = temporary;
+            temporary.simulatedRate = -2;
+            enter(movie);
+            CHECK(!temporary.plays && temporary.rate == -2);
+            leave(movie);
+            CHECK(temporary.pauses == 1 && temporary.rate == 0);
+            temporary.waiting = YES;
+            enter(movie);
+            CHECK(!temporary.plays && temporary.waiting);
+            leave(movie);
+            CHECK(temporary.pauses == 2 && !temporary.waiting);
+            checkMetrics(6, 5, 0);
+            enter(movie);
+            checkMetrics(7, 5, 1);
+            CHECK(temporary.plays == 1);
+        }
+        CHECK(movie.visible && !releasedPlayer);
+        checkMetrics(7, 5, 0);
+        preview.hidden = YES;
+
         video.player = replacement;
         replacement.simulatedRate = 0;
         enter(movie);
         CHECK(replacement.plays == 1 && replacement.rate == 1);
-        checkMetrics(7, 3, 1);
+        checkMetrics(8, 5, 1);
         NSDictionary *saved = snapshot()[@"configuration"];
         CHECK(disable() == EW_OK && [snapshot()[@"state"] isEqual:@"disabled"]);
         leave(movie);
@@ -396,16 +455,29 @@ int main(int argc, const char **argv) {
         replacement.simulatedRate = 0;
         enter(movie);
         CHECK(replacement.plays == 1 && replacement.rate == 0);
-        checkMetrics(7, 3, 0);
+        checkMetrics(8, 5, 0);
+        CHECK(enable("{\"onlyIfPaused\":1}") == EW_ERR_INVALID_ARG);
         CHECK(enable("") == EW_OK && [snapshot()[@"configuration"] isEqual:saved]);
         CHECK(disable() == EW_OK && configure("{\"onlyIfPaused\":false}") == EW_OK);
         saved = snapshot()[@"configuration"];
         CHECK(enable(NULL) == EW_OK && [snapshot()[@"configuration"] isEqual:saved]);
+        replacement.simulatedRate = NAN;
+        enter(movie); leave(movie);
+        CHECK(isnan(replacement.rate) && replacement.plays == 1 && !replacement.pauses);
+        checkMetrics(8, 5, 0);
+        replacement.simulatedRate = 0;
+        __block BOOL reentered = NO;
+        replacement.onPlay = ^{
+            CHECK(disable() == EW_ERR_RUNTIME);
+            CHECK(unload() == EW_ERR_RUNTIME);
+            reentered = YES;
+        };
         enter(movie);
-        CHECK(replacement.plays == 2 && replacement.rate == 1);
-        checkMetrics(8, 3, 1);
+        replacement.onPlay = nil;
+        CHECK(reentered && replacement.plays == 2 && replacement.rate == 1);
+        checkMetrics(9, 5, 1);
         CHECK(unload() == EW_OK && [snapshot()[@"state"] isEqual:@"uninitialized"]);
-        checkMetrics(8, 3, 0);
+        checkMetrics(9, 5, 0);
         CHECK(dlclose(image) == 0);
         void *resident = dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD);
         if (resident) dlclose(resident);
