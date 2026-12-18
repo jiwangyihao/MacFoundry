@@ -5,9 +5,9 @@
 class Macfoundry < Formula
   desc "Modern Apple Silicon macOS plugin framework (MacForge successor), SDK v1, and Dock Zero-Slot"
   homepage "https://github.com/jiwangyihao/MacFoundry"
-  url "https://github.com/jiwangyihao/MacFoundry/releases/download/v0.5.0/MacFoundry-v0.5.0-macos-arm64.tar.gz"
-  version "0.5.0"
-  sha256 "78140f6d767a593d4bf8bf6267d9dd6d6bc5d9436d3d8414ff4b28fb1b8238ef"
+  url "https://github.com/jiwangyihao/MacFoundry/releases/download/v0.6.0/MacFoundry-v0.6.0-macos-arm64.tar.gz"
+  version "0.6.0"
+  sha256 "4c4ee7307db593122ea0276acc56cf0459f11c7831115ea67245f0f11dbdd735"
   license "MPL-2.0"
 
   depends_on :macos

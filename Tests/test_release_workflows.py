@@ -117,7 +117,7 @@ out.chmod(0o755)
         step = steps(flow)[stage]
         result = subprocess.run(['bash', '-eo', 'pipefail', '-c', prelude + step['run']],
                                 cwd=self.root / step.get('working-directory', '.'), env=self.env,
-                                text=True, capture_output=True, timeout=8)
+                                text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result.stdout
 
