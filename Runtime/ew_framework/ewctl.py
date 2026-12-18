@@ -11,16 +11,18 @@ Strictly ordinary-user (no sudo, no root daemon), preserves Authenticated Root,
 and keeps install / install-module fail-closed.
 """
 import argparse
+import ctypes
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import platform
+import plistlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-
 from .admission import AdmissionStore, StoreCorruptionError, ValidationError, sha256_file
 from .app_observer_session import AppSessionManager, SessionError
 from .observer_identity import IdentityError
@@ -48,6 +50,178 @@ from .registry import ModuleRegistry
 from .scaffold import ALLOWED_LANGUAGES, DEFAULT_MODULE_TARGET, build_module_dir, scaffold_module
 
 BUILTIN_DOCK_MODULE_ID = "com.macfoundry.dock-zero-slot"
+FINDER_SYNC_BUNDLE_ID = "com.macfoundry.Manager.FinderSync"
+FINDER_SYNC_EXECUTABLE = "MacFoundryFinderSync"
+FINDER_SYNC_CONFIG_NOTIFICATION = "com.macfoundry.Manager.FinderSync.configChanged"
+FINDER_SYNC_ROOT_PATH_KEY = "modulesDirectoryPath"
+FINDER_SYNC_DISABLED_KEY = "monitoringDisabled"
+
+_PLUGINKIT_LINE_RE = re.compile(
+    r"^([+\-\s])\s+(\S+?)\(([^)]*)\)\t([^\t]+)\t([^\t]+)\t(.+)$"
+)
+
+
+def _normalize_finder_modules_root(path):
+    if path is None or not str(path).strip():
+        raise ValidationError("Finder Sync root path must not be empty")
+    raw = os.path.normpath(os.path.abspath(os.path.expanduser(str(path).strip())))
+    if raw == "/tmp" or raw.startswith("/tmp/"):
+        raw = "/private" + raw
+    elif raw == "/var" or raw.startswith("/var/"):
+        raw = "/private" + raw
+    if Path(raw).name.lower() != "modules":
+        raise ValidationError(
+            f"Finder Sync root must be a directory named 'modules' (case-insensitive), got: {raw}"
+        )
+    return raw
+
+
+def _parse_pluginkit_entries(stdout):
+    entries = []
+    for line in (stdout or "").splitlines():
+        m = _PLUGINKIT_LINE_RE.match(line)
+        if not m:
+            continue
+        flag, bundle_id, version, uuid, timestamp, bundle_path = m.groups()
+        election = "use" if flag == "+" else ("ignore" if flag == "-" else "default")
+        entries.append(
+            {
+                "election": election,
+                "flag": flag,
+                "bundleId": bundle_id,
+                "version": version,
+                "uuid": uuid,
+                "timestamp": timestamp.strip(),
+                "path": bundle_path.strip(),
+            }
+        )
+    return entries
+
+
+def _default_finder_sync_plist_path():
+    return (
+        Path.home()
+        / "Library"
+        / "Containers"
+        / FINDER_SYNC_BUNDLE_ID
+        / "Data"
+        / "Library"
+        / "Preferences"
+        / f"{FINDER_SYNC_BUNDLE_ID}.plist"
+    )
+
+
+def _finder_sync_config_json_path(plist_path):
+    path = Path(plist_path)
+    if path.parent.name == "Preferences":
+        return path.parent.parent / "Application Support" / "MacFoundry" / "finder-sync-config.json"
+    return path.with_suffix(".json")
+
+
+def _read_finder_sync_prefs(plist_path):
+    cfg_path = _finder_sync_config_json_path(plist_path)
+    if cfg_path.is_file():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                root_path = data.get(FINDER_SYNC_ROOT_PATH_KEY)
+                return {
+                    "monitoringDisabled": bool(data.get(FINDER_SYNC_DISABLED_KEY, False)),
+                    "modulesDirectoryPath": str(root_path) if isinstance(root_path, str) and root_path.strip() else None,
+                }
+        except Exception:
+            pass
+    path = Path(plist_path)
+    if not path.is_file():
+        return {"monitoringDisabled": False, "modulesDirectoryPath": None}
+    try:
+        data = plistlib.loads(path.read_bytes())
+    except Exception:
+        return {"monitoringDisabled": False, "modulesDirectoryPath": None}
+    if not isinstance(data, dict):
+        return {"monitoringDisabled": False, "modulesDirectoryPath": None}
+    root_path = data.get(FINDER_SYNC_ROOT_PATH_KEY)
+    return {
+        "monitoringDisabled": bool(data.get(FINDER_SYNC_DISABLED_KEY, False)),
+        "modulesDirectoryPath": str(root_path) if isinstance(root_path, str) and root_path.strip() else None,
+    }
+
+
+def _write_finder_sync_prefs(plist_path, *, disable_monitoring, root_path):
+    path = Path(plist_path)
+    data = {}
+    if path.is_file():
+        try:
+            loaded = plistlib.loads(path.read_bytes())
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    data[FINDER_SYNC_DISABLED_KEY] = bool(disable_monitoring)
+    if root_path:
+        data[FINDER_SYNC_ROOT_PATH_KEY] = str(root_path)
+    else:
+        data.pop(FINDER_SYNC_ROOT_PATH_KEY, None)
+    data.pop("modulesDirectory", None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".mf-fs-", suffix=".plist", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            plistlib.dump(data, fh, fmt=plistlib.FMT_BINARY)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    cfg_path = _finder_sync_config_json_path(plist_path)
+    cfg_obj = {FINDER_SYNC_DISABLED_KEY: bool(disable_monitoring)}
+    if root_path:
+        cfg_obj[FINDER_SYNC_ROOT_PATH_KEY] = str(root_path)
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfd, ctmp = tempfile.mkstemp(prefix=".mf-fs-", suffix=".json", dir=str(cfg_path.parent))
+    try:
+        with os.fdopen(cfd, "w", encoding="utf-8") as fh:
+            json.dump(cfg_obj, fh, sort_keys=True)
+        os.replace(ctmp, cfg_path)
+    except Exception:
+        try:
+            os.unlink(ctmp)
+        except OSError:
+            pass
+        raise
+
+def _post_distributed_notification(name, obj, platform_name=None):
+    plat = platform_name if platform_name is not None else sys.platform
+    if plat != "darwin":
+        return False
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cf.CFNotificationCenterGetDistributedCenter.restype = ctypes.c_void_p
+    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cf.CFNotificationCenterPostNotification.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_bool,
+    ]
+    cf.CFNotificationCenterPostNotification.restype = None
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.restype = None
+    kCFStringEncodingUTF8 = 0x08000100
+    center = cf.CFNotificationCenterGetDistributedCenter()
+    cf_name = cf.CFStringCreateWithCString(None, name.encode("utf-8"), kCFStringEncodingUTF8)
+    cf_obj = cf.CFStringCreateWithCString(None, obj.encode("utf-8"), kCFStringEncodingUTF8) if obj is not None else None
+    try:
+        cf.CFNotificationCenterPostNotification(center, cf_name, cf_obj, None, True)
+    finally:
+        if cf_obj:
+            cf.CFRelease(cf_obj)
+        if cf_name:
+            cf.CFRelease(cf_name)
+    return True
 
 def _utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -123,6 +297,8 @@ class EwctlController:
         modules_dir=None,
         registry=None,
         observer_sessions=None,
+        finder_sync_plist_path=None,
+        post_notification_fn=None,
     ):
         self.cfg = config.resolved()
         self._run = run_cmd_fn or _default_run_cmd
@@ -142,6 +318,10 @@ class EwctlController:
                 platform_name=self._platform,
             )
         )
+        self._finder_sync_plist_path = (
+            Path(finder_sync_plist_path) if finder_sync_plist_path is not None else _default_finder_sync_plist_path()
+        )
+        self._post_notification = post_notification_fn
 
     def _core_artifacts(self):
         root = self.cfg.repo_root
@@ -1072,6 +1252,101 @@ class EwctlController:
             **res,
         }
 
+    def _default_finder_modules_root(self):
+        candidate = self.registry.modules_dir
+        if Path(candidate).name.lower() == "modules":
+            return _normalize_finder_modules_root(candidate)
+        return _normalize_finder_modules_root(Path.home() / ".local" / "share" / "MacFoundry" / "modules")
+
+    def _notify_finder_sync(self, command_obj):
+        if self._post_notification is not None:
+            return bool(self._post_notification(FINDER_SYNC_CONFIG_NOTIFICATION, command_obj))
+        return _post_distributed_notification(
+            FINDER_SYNC_CONFIG_NOTIFICATION, command_obj, platform_name=self._platform
+        )
+
+    def finder_sync(self, action="status", root=None):
+        allowed = ("status", "enable", "disable", "set-root", "default-root", "stop-marking", "refresh")
+        if action not in allowed:
+            raise ValidationError(f"Unsupported finder-sync action {action!r}; expected one of {allowed}")
+        default_root = self._default_finder_modules_root()
+        notif_obj = None
+        notif_sent = False
+
+        if action == "enable":
+            if root is not None:
+                norm_root = _normalize_finder_modules_root(root)
+                _write_finder_sync_prefs(self._finder_sync_plist_path, disable_monitoring=False, root_path=norm_root)
+                notif_obj = f"set:{norm_root}"
+            else:
+                existing = _read_finder_sync_prefs(self._finder_sync_plist_path)
+                keep_root = existing.get("modulesDirectoryPath")
+                _write_finder_sync_prefs(self._finder_sync_plist_path, disable_monitoring=False, root_path=keep_root)
+                notif_obj = f"set:{keep_root}" if keep_root else "default"
+            rc, out, err = self._run(["/usr/bin/pluginkit", "-e", "use", "-i", FINDER_SYNC_BUNDLE_ID], timeout=15.0)
+            if rc != 0:
+                raise RuntimeError(f"pluginkit enable failed (rc={rc}): {(err or out).strip()}")
+            notif_sent = self._notify_finder_sync(notif_obj)
+        elif action == "disable":
+            _write_finder_sync_prefs(self._finder_sync_plist_path, disable_monitoring=True, root_path=None)
+            notif_obj = "stop"
+            notif_sent = self._notify_finder_sync(notif_obj)
+            rc, out, err = self._run(["/usr/bin/pluginkit", "-e", "ignore", "-i", FINDER_SYNC_BUNDLE_ID], timeout=15.0)
+            if rc != 0:
+                raise RuntimeError(f"pluginkit disable failed (rc={rc}): {(err or out).strip()}")
+        elif action == "set-root":
+            if root is None:
+                raise ValidationError("finder-sync set-root requires --root <path/to/modules>")
+            norm_root = _normalize_finder_modules_root(root)
+            _write_finder_sync_prefs(self._finder_sync_plist_path, disable_monitoring=False, root_path=norm_root)
+            notif_obj = f"set:{norm_root}"
+            notif_sent = self._notify_finder_sync(notif_obj)
+        elif action == "default-root":
+            _write_finder_sync_prefs(self._finder_sync_plist_path, disable_monitoring=False, root_path=None)
+            notif_obj = "default"
+            notif_sent = self._notify_finder_sync(notif_obj)
+        elif action == "stop-marking":
+            _write_finder_sync_prefs(self._finder_sync_plist_path, disable_monitoring=True, root_path=None)
+            notif_obj = "stop"
+            notif_sent = self._notify_finder_sync(notif_obj)
+        elif action == "refresh":
+            notif_obj = "refresh"
+            notif_sent = self._notify_finder_sync(notif_obj)
+
+        pk_rc, pk_out, pk_err = self._run(
+            ["/usr/bin/pluginkit", "-m", "-A", "-D", "-v", "-i", FINDER_SYNC_BUNDLE_ID], timeout=15.0
+        )
+        entries = _parse_pluginkit_entries(pk_out) if pk_rc == 0 else []
+        pg_rc, pg_out, _ = self._run(["/usr/bin/pgrep", "-f", FINDER_SYNC_EXECUTABLE], timeout=10.0)
+        pids = []
+        if pg_rc == 0:
+            for token in (pg_out or "").split():
+                if token.isdigit():
+                    pids.append(int(token))
+        prefs = _read_finder_sync_prefs(self._finder_sync_plist_path)
+        effective_root = None if prefs["monitoringDisabled"] else (prefs["modulesDirectoryPath"] or default_root)
+        return {
+            "schemaVersion": 1,
+            "command": "finder-sync",
+            "action": action,
+            "bundleId": FINDER_SYNC_BUNDLE_ID,
+            "checkedAtUTC": _utc_now(),
+            "registered": bool(entries),
+            "enabled": any(e["election"] == "use" for e in entries),
+            "entries": entries,
+            "pluginkitExitCode": pk_rc,
+            "pluginkitError": pk_err.strip() if pk_rc != 0 else "",
+            "runningPids": pids,
+            "runningExtensionInstances": len(pids),
+            "monitoringDisabled": prefs["monitoringDisabled"],
+            "configuredRoot": prefs["modulesDirectoryPath"],
+            "effectiveRoot": effective_root,
+            "plistPath": str(self._finder_sync_plist_path),
+            "notificationSent": notif_sent,
+            "notificationObject": notif_obj,
+            "exitCode": 0,
+        }
+
 
 def format_human(payload):
     cmd = payload.get("command")
@@ -1247,6 +1522,15 @@ def format_human(payload):
             f"uninstalled={payload.get('uninstalled')} revokedCount={payload.get('revokedCount')}"
         )
         return "\n".join(lines)
+    if cmd == "finder-sync":
+        lines.append(
+            f"MacFoundry FinderSync ({payload.get('action')}) — registered={payload.get('registered')} "
+            f"enabled={payload.get('enabled')} running={payload.get('runningExtensionInstances')} "
+            f"effectiveRoot={payload.get('effectiveRoot')}"
+        )
+        if payload.get("runningPids"):
+            lines.append(f"  PIDs: {payload['runningPids']}")
+        return "\n".join(lines)
     return json.dumps(payload, indent=2, sort_keys=True)
 
 
@@ -1389,6 +1673,19 @@ def build_ewctl_parser(prog=None):
     _add_common_flags(p_umod, suppress_defaults=True)
     p_umod.add_argument("module_id", help="Installed module identifier")
 
+    p_fs = sub.add_parser(
+        "finder-sync",
+        help="Inspect, enable/disable, or configure the MacFoundry Finder Sync extension",
+    )
+    _add_common_flags(p_fs, suppress_defaults=True)
+    p_fs.add_argument(
+        "finder_sync_action",
+        nargs="?",
+        choices=("status", "enable", "disable", "set-root", "default-root", "stop-marking", "refresh"),
+        default="status",
+    )
+    p_fs.add_argument("--root", type=Path, default=None, help="Modules directory named 'modules' (case-insensitive)")
+
     return parser
 
 
@@ -1484,6 +1781,8 @@ def run_ewctl(argv=None, controller_factory=None):
             res = ctrl.module_status(args.module_id)
         elif cmd == "uninstall-module":
             res = ctrl.uninstall_module(args.module_id)
+        elif cmd == "finder-sync":
+            res = ctrl.finder_sync(action=args.finder_sync_action, root=args.root)
         else:
             return 2
         reply = res.get("ipcResponse")
