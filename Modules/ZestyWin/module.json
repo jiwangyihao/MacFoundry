@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.zesty-win",
+  "name": "MacFoundry ZestyWin",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libZestyWin.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "description": "Reversible AppKit vibrancy behind standard window content, with optional transparent scroll and text backgrounds.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "type": "boolean",
+        "default": true
+      },
+      "material": {
+        "type": "string",
+        "enum": [
+          "hudWindow",
+          "sidebar",
+          "underWindowBackground",
+          "popover",
+          "headerView"
+        ],
+        "default": "hudWindow"
+      },
+      "blendingMode": {
+        "type": "string",
+        "enum": [
+          "behindWindow",
+          "withinWindow"
+        ],
+        "default": "behindWindow"
+      },
+      "state": {
+        "type": "string",
+        "enum": [
+          "followsWindowActiveState",
+          "active",
+          "inactive"
+        ],
+        "default": "active"
+      },
+      "transparentContentBackground": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  },
+  "defaultConfig": {
+    "enabled": true,
+    "material": "hudWindow",
+    "blendingMode": "behindWindow",
+    "state": "active",
+    "transparentContentBackground": true
+  }
+}
