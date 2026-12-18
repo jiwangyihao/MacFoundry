@@ -256,11 +256,14 @@ class StageManifestDiffTests(unittest.TestCase):
             "Tests/test_sdk_contract.py": b"non-executable SDK contract data\n",
             "Tests/test_sdk_v1_hooks.py": b"non-executable SDK hook data\n",
             "Tests/sdk_observer_host.c": b"non-executable SDK host data\n",
+            "Scripts/check_release_catalog.py": b"inert checker filename collision; not Python code\n",
+            "Scripts/package_release.py": b"inert packager filename collision; not Python code\n",
         }
         rows = []
         for name in ("Alpha", "Beta", "Gamma"):
             image_name = f"lib{name}.dylib"
             manifest = json.dumps({
+                "schemaVersion": 1,
                 "id": f"com.macfoundry.fixture.{name}", "abiVersion": 1,
                 "entryDylib": image_name, "license": "MPL-2.0",
                 "targets": [{"bundleId": "org.example.Inert"}],
@@ -277,6 +280,19 @@ class StageManifestDiffTests(unittest.TestCase):
             })
         payload["build/ecosystem-modules/index.json"] = json.dumps(
             {"schemaVersion": 1, "modules": rows}, sort_keys=True).encode()
+        payload[self.indexer.RESOURCE.as_posix()] = json.dumps({
+            "schemaVersion": 1,
+            "entries": [{
+                "id": "inert-" + row["directory"], "kind": "candidate",
+                "native": {
+                    "id": row["id"], "directory": row["directory"], "group": "inert-fixture",
+                    "verification": {
+                        "manifestSHA256": row["manifestSHA256"], "binarySHA256": row["binarySHA256"],
+                        "binaryVerification": self.indexer.INDEX.as_posix(),
+                    },
+                },
+            } for row in rows],
+        }, sort_keys=True).encode()
         for root in (self.repo, self.stage):
             for relative, data in payload.items():
                 path = root / relative
@@ -290,7 +306,10 @@ class StageManifestDiffTests(unittest.TestCase):
                 "CFBundleIdentifier": "org.example.Inert",
             }))
             (root / "Contents/Resources/data.txt").write_text("inert App metadata\n")
+            (root / "Contents/Resources/EcosystemCatalog.json").write_bytes(
+                payload[self.indexer.RESOURCE.as_posix()])
         self.source_index = self.indexer._source_payload(self.repo, self.indexer._tree_inventory(app))
+        self.app = app
 
     def snapshot(self):
         result = {}
@@ -401,6 +420,157 @@ class StageManifestDiffTests(unittest.TestCase):
             with self.assertRaisesRegex(PermissionError, "sample denied"):
                 self.pkg.diff_stage_manifest(self.stage, self.source_index)
         self.assertEqual(self.snapshot(), before)
+
+    def test_empty_or_nonmapping_source_indexes_are_input_errors(self):
+        stage = self.root / "empty-stage"
+        stage.mkdir()
+        before = self.snapshot()
+        for source_index in ({}, None, [], (), ""):
+            with self.subTest(index=source_index), self.assertRaisesRegex(ValueError, "non-empty source inventory"):
+                self.pkg.diff_stage_manifest(stage, source_index)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_malformed_source_records_cannot_be_matched_or_ignored(self):
+        before = self.snapshot()
+        records = (None, (), "directory", ["directory"], ("directory", False),
+                   ("file",), ("file", "a" * 64), ("file", "g" * 64, False),
+                   ("file", "a" * 63, False), ("file", "a" * 64, 0),
+                   ("link",), ("link", None), ("link", ""), ("link", "/outside"),
+                   ("link", "a\\b"), ("link", "a\x00b"), ("other",))
+        for record in records:
+            with self.subTest(record=record), self.assertRaisesRegex(ValueError, "source inventory record"):
+                self.pkg.diff_stage_manifest(self.stage, {"unseen": record})
+        self.assertEqual(self.snapshot(), before)
+
+    def test_incomplete_or_cyclic_source_inventories_are_input_errors(self):
+        before = self.snapshot()
+        inventories = (
+            {"parent/child": ("directory",)},
+            {"parent": ("file", "a" * 64, False), "parent/child": ("directory",)},
+            {"link": ("link", "missing")},
+            {"link": ("link", "../outside")},
+            {"link": ("link", "directory"), "directory": ("directory",)},
+            {"link": ("link", "link")},
+            {"first": ("link", "second"), "second": ("link", "first")},
+        )
+        for source_index in inventories:
+            with self.subTest(index=source_index), self.assertRaisesRegex(ValueError, "source inventory"):
+                self.pkg.diff_stage_manifest(self.stage, source_index)
+        self.assertEqual(self.snapshot(), before)
+
+    def run_cli(self, *args):
+        environment = os.environ.copy()
+        for key in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONPATH"):
+            environment.pop(key, None)
+        return subprocess.run([sys.executable, str(PACKAGER_PATH), *map(str, args)],
+                              cwd=self.root, env=environment, capture_output=True, text=True, timeout=5)
+
+    def run_stage_check(self, *args):
+        return self.run_cli("--check-stage", self.stage, "--repo-root", self.repo,
+                            "--include-app", self.app, *args)
+
+    def test_check_stage_cli_uses_trusted_checker_without_output_files(self):
+        caches = [Path(importlib.util.cache_from_source(str(path)))
+                  for path in (PACKAGER_PATH, PACKAGER_PATH.with_name("check_release_catalog.py"))]
+
+        def cache_snapshot():
+            return {path: (path.read_bytes(), path.stat().st_mtime_ns) if path.exists() else None for path in caches}
+
+        before, caches_before = self.snapshot(), cache_snapshot()
+        result = self.run_stage_check("--json")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(json.loads(result.stdout), {
+            "matches": True, "missing": [], "extra": [], "changed": [],
+        })
+        readable = self.run_stage_check()
+        self.assertEqual(readable.returncode, 0, readable.stderr + readable.stdout)
+        self.assertIn("Stage manifest matches trusted source (read-only)", readable.stdout)
+        self.assertNotIn("Packaged", readable.stdout + readable.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(cache_snapshot(), caches_before)
+
+    def test_check_stage_cli_reports_full_differences_and_nonzero_exit(self):
+        shutil.rmtree(self.stage / "build/ecosystem-modules")
+        missing = sorted(name for name in self.source_index if name.startswith("build/ecosystem-modules"))
+        (self.stage / "extra").mkdir()
+        extra = ["extra"]
+        for number in range(12):
+            relative = f"extra/{number:02}.txt"
+            (self.stage / relative).write_text("inert extra CLI data\n")
+            extra.append(relative)
+        (self.stage / "README.md").write_text("inert CLI digest drift\n")
+        before = self.snapshot()
+        result = self.run_stage_check("--json")
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        self.assertEqual(json.loads(result.stdout), {
+            "matches": False, "missing": missing, "extra": sorted(extra), "changed": ["README.md"],
+        })
+        readable = self.run_stage_check()
+        self.assertEqual(readable.returncode, 1, readable.stderr + readable.stdout)
+        self.assertIn("Stage manifest differs from trusted source (read-only)", readable.stdout)
+        for category, paths in (("missing", missing), ("extra", extra), ("changed", ["README.md"])):
+            self.assertIn(f"{category} ({len(paths)}):", readable.stdout)
+            for relative in paths:
+                self.assertIn(f"  {relative}\n", readable.stdout)
+        self.assertNotIn("Packaged", readable.stdout + readable.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_check_stage_cli_absent_directory_reports_all_missing_without_creation(self):
+        shutil.rmtree(self.stage)
+        before = self.snapshot()
+        result = self.run_stage_check("--json")
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        self.assertEqual(json.loads(result.stdout), {
+            "matches": False, "missing": sorted(self.source_index), "extra": [], "changed": [],
+        })
+        self.assertFalse(self.stage.exists())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_check_stage_cli_rejects_packaging_options_and_missing_reference(self):
+        before = self.snapshot()
+        for options in (("--version", "v0.2.0"), ("--output-dir", self.root / "never-created"),
+                        ("--homebrew-out", self.root / "never-written.rb"), ("--unsigned-validation",),
+                        ("--skip-dmg",), ("--repo-slug", "unrelated/repository")):
+            with self.subTest(options=options):
+                result = self.run_stage_check(*options)
+                self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+                self.assertIn("cannot be combined with packaging options", result.stderr)
+                self.assertEqual(result.stdout, "")
+        result = self.run_cli("--check-stage", self.stage, "--repo-root", self.repo)
+        self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+        self.assertIn("requires --include-app", result.stderr)
+        for options in ((), ("--version", "v0.2.0"), ("--output-dir", self.root / "never-created")):
+            result = self.run_cli(*options)
+            self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+            self.assertIn("requires --version and --output-dir", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_check_stage_cli_reports_invalid_roots_without_output_files(self):
+        file_root, link_root = self.root / "file-root", self.root / "link-root"
+        file_root.write_text("inert invalid stage root\n")
+        link_root.symlink_to(self.stage, target_is_directory=True)
+        before = self.snapshot()
+        for stage, repo, app in ((file_root, self.repo, self.app), (link_root, self.repo, self.app),
+                                 (self.stage, self.root / "absent-source", self.app),
+                                 (self.stage, self.repo, self.root / "absent-app")):
+            with self.subTest(stage=stage, repo=repo, app=app):
+                result = self.run_cli("--check-stage", stage, "--repo-root", repo, "--include-app", app, "--json")
+                self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+                self.assertIn("Stage manifest check failed:", result.stderr)
+                self.assertEqual(result.stdout, "")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_check_stage_cli_rejects_invalid_existing_source_index(self):
+        index = self.repo / self.indexer.INDEX
+        for document in ({}, {"modules": []}, {"modules": [None]}):
+            with self.subTest(document=document):
+                index.write_text(json.dumps(document))
+                before = self.snapshot()
+                result = self.run_stage_check("--json")
+                self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+                self.assertIn("Stage manifest check failed:", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.snapshot(), before)
 
 
 if __name__ == "__main__":

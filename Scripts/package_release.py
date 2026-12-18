@@ -13,12 +13,15 @@ names, no optional native binaries and no Homebrew formula.
 Strictly ordinary-user, zero hardcoded personal paths or machine names.
 """
 import argparse
+from collections.abc import Mapping
 import gzip
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import plistlib
+import posixpath
 import re
 import shutil
 import stat
@@ -164,6 +167,46 @@ def stage_release_tree(repo_root, stage_dir, include_app=None, *, binaries=OPTIO
     return {"includedBinaries": included_binaries, "includedApp": included_app}
 
 
+def _validate_source_index(source_index):
+    if not isinstance(source_index, Mapping) or not source_index:
+        raise ValueError("Expected a non-empty source inventory mapping")
+    for relative, record in source_index.items():
+        if (not isinstance(relative, str) or "\\" in relative or "\x00" in relative or
+                any(part in ("", ".", "..") for part in relative.split("/"))):
+            raise ValueError(f"Expected a relative POSIX source inventory path: {relative!r}")
+        if not isinstance(record, tuple) or not record:
+            raise ValueError(f"Invalid source inventory record: {relative!r}")
+        if record[0] == "directory":
+            valid = record == ("directory",)
+        elif record[0] == "file":
+            valid = (len(record) == 3 and isinstance(record[1], str) and
+                     re.fullmatch(r"[0-9a-f]{64}", record[1]) is not None and type(record[2]) is bool)
+        elif record[0] == "link":
+            valid = (len(record) == 2 and isinstance(record[1], str) and bool(record[1]) and
+                     not posixpath.isabs(record[1]) and "\\" not in record[1] and "\x00" not in record[1])
+        else:
+            valid = False
+        if not valid:
+            raise ValueError(f"Invalid source inventory record: {relative!r}")
+
+    for relative, record in source_index.items():
+        parent = posixpath.dirname(relative)
+        if parent and source_index.get(parent) != ("directory",):
+            raise ValueError(f"Missing or invalid source inventory parent: {relative!r}")
+        if record[0] != "link":
+            continue
+        visited = {relative}
+        target = relative
+        while record[0] == "link":
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(target), record[1]))
+            if target in visited or target not in source_index:
+                raise ValueError(f"Invalid source inventory link target: {relative!r}")
+            visited.add(target)
+            record = source_index[target]
+        if record[0] != "file":
+            raise ValueError(f"Invalid source inventory link target: {relative!r}")
+
+
 def diff_stage_manifest(stage_dir, source_index):
     """Return complete sorted differences against an existing source inventory.
 
@@ -172,10 +215,7 @@ def diff_stage_manifest(stage_dir, source_index):
     No source files, links' targets, or unindexed file contents are opened. This
     only checks the stage; a matching inventory is not a packaging success.
     """
-    for relative in source_index:
-        if (not isinstance(relative, str) or "\\" in relative or "\x00" in relative or
-                any(part in ("", ".", "..") for part in relative.split("/"))):
-            raise ValueError(f"Expected a relative POSIX source inventory path: {relative!r}")
+    _validate_source_index(source_index)
 
     stage = Path(stage_dir)
     try:
@@ -219,6 +259,26 @@ def diff_stage_manifest(stage_dir, source_index):
         "extra": sorted(extra),
         "changed": sorted(changed),
     }
+
+
+def check_stage_manifest(stage_dir, *, repo_root=None, include_app):
+    """Check an existing stage against trusted local inputs, without packaging or repair."""
+    repo = Path(repo_root).resolve() if repo_root is not None else Path(__file__).resolve().parents[1]
+    app = Path(include_app).resolve()
+    # Both loaders use this checkout, not repo_root/stage code; neither may write bytecode.
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_trusted_stage_catalog", Path(__file__).with_name("check_release_catalog.py"))
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        checker._directory(repo)
+        checker.check_catalog(repo, app=app)
+        source_index = checker._source_payload(repo, checker._tree_inventory(app))
+        return diff_stage_manifest(stage_dir, source_index)
+    finally:
+        sys.dont_write_bytecode = previous
 
 
 def _normalized_mode(path):
@@ -511,24 +571,48 @@ def package_release(
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Build reproducible MacFoundry release artifacts.")
-    ap.add_argument("--version", required=True, help="Release SemVer tag (e.g. v0.2.0)")
-    ap.add_argument("--output-dir", required=True, type=Path, help="Destination directory for release artifacts")
+    ap = argparse.ArgumentParser(description="Build release artifacts, or check an existing stage without writing.")
+    ap.add_argument("--version", help="Release SemVer tag (required for packaging, e.g. v0.2.0)")
+    ap.add_argument("--output-dir", type=Path, help="Release artifact destination (required for packaging)")
     ap.add_argument("--repo-root", type=Path, default=None, help="Repository root directory")
-    ap.add_argument("--include-app", type=Path, default=None, help="Optional path to MacFoundry.app")
+    ap.add_argument("--include-app", type=Path, help="Reference App required for --check-stage; optional App to package otherwise")
+    ap.add_argument("--check-stage", type=Path, help="Read-only check of an existing stage against local source and App inventories")
     ap.add_argument("--homebrew-out", type=Path, default=None, help="Optional additional path to write Homebrew formula")
     ap.add_argument('--unsigned-validation', action='store_true', help='Package the isolated unsigned Manager for validation only, without Homebrew assets')
-    ap.add_argument("--repo-slug", default=DEFAULT_REPO_SLUG, help="GitHub owner/repo slug")
+    ap.add_argument("--repo-slug", default=None, help="GitHub owner/repo slug")
     ap.add_argument("--skip-dmg", action="store_true", help="Skip macOS DMG generation even on darwin")
     ap.add_argument("--json", action="store_true", help="Print JSON summary")
     args = ap.parse_args(argv)
+    if args.check_stage is not None:
+        if (any(value is not None for value in (args.version, args.output_dir, args.homebrew_out, args.repo_slug)) or
+                args.unsigned_validation or args.skip_dmg):
+            ap.error("--check-stage cannot be combined with packaging options")
+        if args.include_app is None:
+            ap.error("--check-stage requires --include-app as the trusted reference App")
+        try:
+            result = check_stage_manifest(args.check_stage, repo_root=args.repo_root, include_app=args.include_app)
+        except (OSError, ValueError) as exc:
+            print(f"Stage manifest check failed: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            status = "matches" if result["matches"] else "differs from"
+            print(f"Stage manifest {status} trusted source (read-only): {args.check_stage}")
+            for category in ("missing", "extra", "changed"):
+                print(f"{category} ({len(result[category])}):")
+                for relative in result[category]:
+                    print(f"  {relative}")
+        return 0 if result["matches"] else 1
+    if args.version is None or args.output_dir is None:
+        ap.error("Packaging requires --version and --output-dir")
 
     result = package_release(
         version=args.version,
         output_dir=args.output_dir,
         repo_root=args.repo_root,
         include_app=args.include_app,
-        repo_slug=args.repo_slug,
+        repo_slug=DEFAULT_REPO_SLUG if args.repo_slug is None else args.repo_slug,
         homebrew_out=args.homebrew_out,
         skip_dmg=args.skip_dmg,
         unsigned_validation=args.unsigned_validation,
