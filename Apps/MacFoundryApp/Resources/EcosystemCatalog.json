@@ -3312,7 +3312,12 @@
         "上游授权待核实",
         "未核实历史版本",
         "原始 bundle ID 未知"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.traffic-lights-disabler",
+        "directory": "TrafficLightsDisabler",
+        "group": "batch7-modules"
+      }
     },
     {
       "id": "history-a5fd818d009a0aa9",
@@ -3558,7 +3563,12 @@
         "上游授权待核实",
         "未核实历史版本",
         "原始 bundle ID 未知"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.menufela",
+        "directory": "Menufela",
+        "group": "batch7-modules"
+      }
     },
     {
       "id": "history-934e9fb95a4ba55a",
@@ -4935,7 +4945,12 @@
         "上游授权待核实",
         "未核实历史版本",
         "原始 bundle ID 未知"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.window-inverter",
+        "directory": "WindowInverter",
+        "group": "batch7-modules"
+      }
     },
     {
       "id": "history-33036a85af73896b",

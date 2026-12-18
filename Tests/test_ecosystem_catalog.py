@@ -94,6 +94,22 @@ class EcosystemCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'native association'):
             validate_catalog(self.document)
 
+    def test_batch7_associations_distinguish_the_menufela_fork(self):
+        entries = {row['id']: row for row in self.entries}
+        for key, directory, priority in [('history-98c7e854805c08c2', 'Menufela', 'P0'),
+                                         ('history-82f6f6e4fa7a9a14', 'TrafficLightsDisabler', 'P0'),
+                                         ('history-484f03cb016def38', 'WindowInverter', 'P1')]:
+            with self.subTest(directory=directory):
+                row = entries[key]
+                native = row['native']
+                manifest = json.loads((ROOT / 'Modules' / directory / 'module.json').read_bytes())
+                self.assertEqual(row['priority'], priority)
+                self.assertEqual(native['directory'], directory)
+                self.assertEqual(native['id'], manifest['id'])
+                self.assertEqual(native['group'], 'batch7-modules')
+        self.assertNotIn('native', entries['history-934e9fb95a4ba55a'])
+        self.assertEqual(sum(row['priority'] == 'P0' and 'native' in row for row in self.entries), 12)
+
     @unittest.skipUnless(sys.platform == 'darwin', 'requires native SwiftUI and codesign')
     def test_native_search_evidence_and_isolated_manager_import(self):
         app = ROOT / RESOURCE.parent.parent
