@@ -81,7 +81,7 @@ static int writeClaim(Options mask, Options flags) {
     } @catch (NSException *exception) {
         mfReleasing = NO;
         state = objc_getAssociatedObject(NSApp, mfScalarKey(getter));
-        state[MF_FIELD("depth")] = depth ?: @0;
+        state[MF_FIELD("depth")] = depth ?: [NSNumber numberWithUnsignedInteger:0];
         if (removed) state[MF_FIELD("owners")][MF_OWNER] = removed;
         return EW_ERR_RUNTIME;
     }
@@ -119,6 +119,12 @@ static int reconcile(NSDictionary *next) {
     } @finally { applying = NO; }
 }
 
+// A peer's -allValues can retain this temporary rule in the host's autorelease
+// pool beyond dlclose. Don't put image-backed number literals in shared state.
+static NSArray *visibilityRule(Options mask, Options value) {
+    return @[[NSNumber numberWithUnsignedInteger:mask], [NSNumber numberWithUnsignedInteger:value & mask]];
+}
+
 static void presentationSetter(NSApplication *app, SEL cmd, Options requested) {
     PresentationSetter forward = (PresentationSetter)previousSetter;
     if (!pthread_main_np() || app != NSApp) {
@@ -144,11 +150,11 @@ static void presentationSetter(NSApplication *app, SEL cmd, Options requested) {
             // recorded host request or a peer's rule.
             owners = state[MF_FIELD("owners")];
             savedRule = owners[MF_OWNER];
-            owners[MF_OWNER] = passthrough ? @[@0, @0] : @[@(menuMask | dockMask), @(legal & (menuMask | dockMask))];
+            owners[MF_OWNER] = visibilityRule(passthrough ? 0 : menuMask | dockMask, legal);
             if (!passthrough && owners.count > 1 && mfEffective(state) != legal) {
                 // A peer insists on a contrary bit. Yield rather than forwarding
                 // two mutually exclusive flags to AppKit.
-                owners[MF_OWNER] = @[@0, @0];
+                owners[MF_OWNER] = visibilityRule(0, 0);
                 legal = mfEffective(state);
             }
         }

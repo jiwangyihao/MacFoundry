@@ -200,6 +200,19 @@ int main(int argc, const char **argv) {
         Method base = class_getInstanceMethod(NSApplication.class, setter);
         IMP original = method_getImplementation(method), baseOriginal = method_getImplementation(base);
         Options baseline = NSApp.presentationOptions;
+        // Without a full-screen window AppKit may leave the preceding options
+        // in place. Replay the same starting state and write order without hooks.
+        Options toolbar = NSApplicationPresentationFullScreen | NSApplicationPresentationAutoHideToolbar;
+        Options hostToolbar = toolbar | autoMenu | autoDock, forcedToolbar = toolbar | autoMenu | hideDock;
+        NSApp.presentationOptions = hideMenu | hideDock;
+        EXPECT(hideMenu | hideDock);
+        NSApp.presentationOptions = forcedToolbar;
+        Options nativeForced = NSApp.presentationOptions;
+        NSApp.presentationOptions = hostToolbar;
+        Options nativeHost = NSApp.presentationOptions;
+        printf("%s: unhooked toolbar request/readback: %#lx/%#lx, %#lx/%#lx\n", argv[2],
+               (unsigned long)forcedToolbar, (unsigned long)nativeForced,
+               (unsigned long)hostToolbar, (unsigned long)nativeHost);
         NSApp.presentationOptions = marker | hideDock;
         void *image = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
         if (!image) fprintf(stderr, "%s\n", dlerror());
@@ -304,13 +317,14 @@ int main(int argc, const char **argv) {
 
         // FullScreen and AutoHideToolbar are host-owned. The latter mandates
         // AutoHideMenuBar, even when the user selected a hidden menu bar.
-        Options toolbar = NSApplicationPresentationFullScreen | NSApplicationPresentationAutoHideToolbar;
-        NSApp.presentationOptions = toolbar | autoMenu | autoDock;
-        EXPECT(toolbar | autoMenu | hideDock);
+        NSApp.presentationOptions = hostToolbar;
+        CHECK(received == forcedToolbar);
+        EXPECT(nativeForced);
         rejectHostWrite(NSApplicationPresentationAutoHideToolbar | autoMenu | autoDock);
-        EXPECT(toolbar | autoMenu | hideDock);
+        EXPECT(nativeForced);
         CHECK(configure("{\"menuBarMode\":\"default\",\"dockMode\":\"default\"}") == EW_OK);
-        EXPECT(toolbar | autoMenu | autoDock);
+        CHECK(received == hostToolbar);
+        EXPECT(nativeHost);
         NSApp.presentationOptions = marker | hideDock;
         CHECK(configure("{\"menuBarMode\":\"autoHide\"}") == EW_OK);
         EXPECT(marker | autoMenu | hideDock);
