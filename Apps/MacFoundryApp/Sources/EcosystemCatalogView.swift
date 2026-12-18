@@ -10,6 +10,7 @@ struct EcosystemCatalogView: View {
     @State private var entries: [CatalogEntry] = []
     @State private var packages: [NativeCatalogPackage] = []
     @State private var licenses: [String] = []
+    @State private var indexEvidence = CatalogIndexEvidence.unavailable
     @State private var filter = CatalogFilter()
     @State private var errorMessage: String?
     @State private var pending: NativeCatalogPackage?
@@ -20,6 +21,7 @@ struct EcosystemCatalogView: View {
         let native = packages.filter { filter.matches($0.entry) }
         VStack(spacing: 10) {
             filters
+            localIndexEvidence
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
@@ -162,6 +164,30 @@ struct EcosystemCatalogView: View {
         }
     }
 
+    private var localIndexEvidence: some View {
+        DisclosureGroup {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(CatalogIndexEvidence.relativePath).font(.caption.monospaced())
+                    Text(indexEvidence.detail)
+                    Text("Read-only claims, not a trust root. No binary, signature or running host is checked. This review never changes verification, installation eligibility, approval or enablement.")
+                    ForEach(indexEvidence.modules) { module in
+                        Divider()
+                        Text("\(module.id) · \(module.status.rawValue)").fontWeight(.medium)
+                        Text("Reviewed catalog directory: \(module.directory)")
+                        Text(module.detail)
+                        Text("Index manifest SHA-256 claim: \(module.manifestSHA256)")
+                        Text("Index binary SHA-256 claim: \(module.binarySHA256)")
+                    }
+                }.font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 180)
+        } label: {
+            Label(indexEvidence.status.rawValue, systemImage: "doc.text.magnifyingglass")
+                .font(.callout)
+        }
+        .accessibilityIdentifier("catalog.local-index-evidence")
+    }
+
     private func refresh() {
         do {
             let catalog = try EcosystemCatalog.load()
@@ -170,10 +196,12 @@ struct EcosystemCatalogView: View {
             packages = repoRoot.map { root in
                 entries.compactMap { NativeCatalogPackage.resolve($0, repoRoot: root) }
             } ?? []
+            indexEvidence = CatalogIndexEvidence.load(repoRoot: repoRoot, catalog: catalog)
             errorMessage = nil
         } catch {
             entries = []
             packages = []
+            indexEvidence = .unavailable
             errorMessage = "Cannot load the historical index: \(error.localizedDescription)"
         }
     }

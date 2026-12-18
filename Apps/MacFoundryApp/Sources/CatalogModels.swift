@@ -144,6 +144,186 @@ struct EcosystemCatalog: Decodable, Sendable {
     }
 }
 
+// Index claims are display evidence only. They never participate in package resolution or admission.
+struct CatalogIndexEvidence: Sendable {
+    enum Status: String, Sendable {
+        case notProvided = "Local index not provided"
+        case mismatched = "Index metadata inconsistent or incomplete"
+        case metadataOnly = "Index metadata consistent only · Not verified"
+    }
+
+    struct Module: Identifiable, Sendable {
+        let id: String
+        let directory: String
+        let status: Status
+        let detail: String
+        let manifestSHA256: String
+        let binarySHA256: String
+    }
+
+    private struct Document: Decodable {
+        struct Record: Decodable {
+            let id: String
+            let directory: String
+            let entryDylib: String
+            let manifestSHA256: String
+            let binarySHA256: String
+            let targets: [String]
+        }
+        let schemaVersion: Int
+        let modules: [Record]
+    }
+
+    private struct JSONFrame {
+        var keys = Set<String>()
+        var expectsKey: Bool
+        let object: Bool
+    }
+
+    private struct InvalidMetadata: Error {}
+    static let relativePath = "build/ecosystem-modules/index.json"
+    static let unavailable = Self(status: .notProvided, detail: "Repository unavailable.", modules: [])
+    let status: Status
+    let detail: String
+    let modules: [Module]
+
+    private static func segment(_ value: String) -> Bool {
+        !value.isEmpty && !value.hasPrefix(".") &&
+            !value.contains { $0 == "/" || $0 == "\\" || $0.isNewline || $0.asciiValue == 0 }
+    }
+
+    private static func hashClaim(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private static func metadata(_ url: URL, limit: Int) throws -> Data {
+        guard url.resolvingSymlinksInPath().path == url.path else { throw InvalidMetadata() }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber, size.intValue <= limit else { throw InvalidMetadata() }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw InvalidMetadata() }
+        return data
+    }
+
+    private static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let value = try JSONDecoder().decode(type, from: data)
+        // JSONDecoder accepts duplicate object keys. Reject even escaped aliases before displaying agreement.
+        var stack: [JSONFrame] = []
+        var offset = 0
+        while offset < data.count {
+            switch data[offset] {
+            case 123, 91: // object, array
+                guard stack.count < 64 else { throw InvalidMetadata() }
+                let object = data[offset] == 123
+                stack.append(JSONFrame(expectsKey: object, object: object))
+            case 125, 93:
+                stack.removeLast()
+            case 44:
+                if let last = stack.indices.last, stack[last].object { stack[last].expectsKey = true }
+            case 34:
+                let start = offset
+                offset += 1
+                while offset < data.count, data[offset] != 34 {
+                    if data[offset] == 92 { offset += 1 }
+                    offset += 1
+                }
+                if let last = stack.indices.last, stack[last].expectsKey {
+                    let key = try JSONDecoder().decode(String.self, from: data.subdata(in: start..<(offset + 1)))
+                    guard stack[last].keys.insert(key).inserted else { throw InvalidMetadata() }
+                    stack[last].expectsKey = false
+                }
+            default: break
+            }
+            offset += 1
+        }
+        return value
+    }
+
+    static func load(repoRoot: URL?, catalog: EcosystemCatalog) -> Self {
+        guard let repoRoot else { return .unavailable }
+        func mismatch(_ detail: String) -> Self { Self(status: .mismatched, detail: detail, modules: []) }
+        guard repoRoot.isFileURL else { return mismatch("Repository is not a local file URL.") }
+        let root = repoRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let index = root.appendingPathComponent(relativePath)
+        let data: Data
+        do {
+            data = try metadata(index, limit: 1_048_576)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return Self(status: .notProvided, detail: "No existing local index.json; nothing was generated.", modules: [])
+        } catch {
+            return mismatch("Local index is unreadable, linked, non-regular or exceeds 1 MiB.")
+        }
+        guard let document = try? decode(Document.self, from: data), document.schemaVersion == 1,
+              !document.modules.isEmpty,
+              document.modules.allSatisfy({ row in
+                  !row.id.isEmpty && segment(row.directory) && hashClaim(row.manifestSHA256) &&
+                      hashClaim(row.binarySHA256) && !row.targets.isEmpty &&
+                      row.targets.allSatisfy({ !$0.isEmpty }) && Set(row.targets).count == row.targets.count
+              }),
+              Set(document.modules.map(\.id)).count == document.modules.count,
+              Set(document.modules.map(\.directory)).count == document.modules.count else {
+            return mismatch("Index schema, records, hashes or unique identities are invalid.")
+        }
+        let natives = catalog.entries.filter { $0.kind == .candidate }.compactMap(\.native)
+        guard catalog.schemaVersion == 1, !natives.isEmpty,
+              natives.allSatisfy({ segment($0.directory) }),
+              Set(natives.map(\.id)).count == natives.count,
+              Set(natives.map(\.directory)).count == natives.count,
+              Set(document.modules.map(\.id)) == Set(natives.map(\.id)),
+              Set(document.modules.map(\.directory)) == Set(natives.map(\.directory)) else {
+            return mismatch("Index does not contain exactly the reviewed catalog's native identities and directories.")
+        }
+        let records = Dictionary(uniqueKeysWithValues: document.modules.map { ($0.directory, $0) })
+        let modules = natives.map { native -> Module in
+            let row = records[native.directory]!
+            var issues: [String] = []
+            if row.id != native.id || row.entryDylib != "lib\(native.directory).dylib" {
+                issues.append("Identity or entryDylib differs from the catalog association.")
+            }
+            if native.verification?.binaryVerification != relativePath {
+                issues.append("Catalog does not reference this index.")
+            }
+            if native.verification?.sourceVerified != true ||
+                row.manifestSHA256 != native.verification?.manifestSHA256 {
+                issues.append("Manifest hash lacks matching reviewed source evidence.")
+            }
+            if let pin = native.verification?.binarySHA256 {
+                if row.binarySHA256 != pin { issues.append("Binary hash claim differs from the catalog.") }
+            } else {
+                issues.append("No current catalog binary hash to compare; historical evidence is not a substitute.")
+            }
+            // Both paths are constructed exclusively from the reviewed catalog, never any index field.
+            for (label, path) in [("Source", "Modules/\(native.directory)/module.json"),
+                                  ("Indexed package", "build/ecosystem-modules/\(native.directory)/module.json")] {
+                do {
+                    let bytes = try metadata(root.appendingPathComponent(path), limit: 262_144)
+                    let manifest = try decode(NativeCatalogPackage.Manifest.self, from: bytes)
+                    let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+                    guard digest == row.manifestSHA256, manifest.schemaVersion == 1, manifest.abiVersion == 1,
+                          manifest.id == native.id, manifest.entryDylib == "lib\(native.directory).dylib",
+                          manifest.license == "MPL-2.0", !manifest.version.isEmpty,
+                          manifest.targets.map(\.bundleId) == row.targets else { throw InvalidMetadata() }
+                } catch {
+                    issues.append("\(label) module.json is missing, linked, invalid or differs from the index/catalog.")
+                }
+            }
+            return Module(id: native.id, directory: native.directory,
+                          status: issues.isEmpty ? .metadataOnly : .mismatched,
+                          detail: issues.isEmpty ? "Catalog hash claims and both local manifests agree; no binary was checked." :
+                              issues.joined(separator: " "),
+                          manifestSHA256: row.manifestSHA256, binarySHA256: row.binarySHA256)
+        }
+        let mismatches = modules.filter { $0.status == .mismatched }.count
+        return Self(status: mismatches == 0 ? .metadataOnly : .mismatched,
+                    detail: mismatches == 0 ? "\(modules.count) reviewed module records agree at metadata level only." :
+                        "\(mismatches) of \(modules.count) reviewed module records are inconsistent or lack comparison evidence.",
+                    modules: modules)
+    }
+}
+
 struct NativeCatalogPackage: Identifiable, Sendable {
     struct Manifest: Decodable, Sendable {
         struct Target: Decodable, Sendable { let bundleId: String }
