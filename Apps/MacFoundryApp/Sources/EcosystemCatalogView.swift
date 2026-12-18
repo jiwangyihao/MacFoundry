@@ -7,36 +7,41 @@ struct EcosystemCatalogView: View {
     var canInstall = true
     let onInstall: (URL) async -> Void
 
-    @State private var entries: [CatalogEntry] = []
-    @State private var packages: [NativeCatalogPackage] = []
-    @State private var licenses: [String] = []
-    @State private var indexEvidence = CatalogIndexEvidence.unavailable
+    @State private var catalog: EcosystemCatalog.Display?
     @State private var filter = CatalogFilter()
     @State private var errorMessage: String?
     @State private var pending: NativeCatalogPackage?
     @State private var importing = false
 
     var body: some View {
-        let visible = entries.filter(filter.matches)
-        let native = packages.filter { filter.matches($0.entry) }
         VStack(spacing: 10) {
             filters
-            localIndexEvidence
+            if let warning = catalog?.warning {
+                Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            } else if let evidence = catalog?.indexEvidence {
+                localIndexEvidence(evidence)
+            }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
-            HStack(alignment: .top, spacing: 16) {
-                column("Historical index", symbol: "books.vertical", count: visible.count,
-                       note: "Research records only · No legacy downloads") {
-                    ForEach(visible) { entry in
-                        HistoricalEntryCard(entry: entry)
+            if let catalog {
+                let visible = catalog.entries.filter(filter.matches)
+                HStack(alignment: .top, spacing: 16) {
+                    column("Historical index", symbol: "books.vertical", count: visible.count,
+                           note: "Research records only · No legacy downloads") {
+                        ForEach(visible) { entry in HistoricalEntryCard(entry: entry) }
+                    }
+                    if catalog.isComplete {
+                        let native = catalog.packages.filter { filter.matches($0.entry) }
+                        Divider()
+                        column("Native remakes", symbol: "shippingbox", count: native.count,
+                               note: repoRoot == nil ? "Repository unavailable" : "Local MPL-2.0 · Installed does not mean running") {
+                            ForEach(native) { package in nativeCard(package) }
+                        }
                     }
                 }
-                Divider()
-                column("Native remakes", symbol: "shippingbox", count: native.count,
-                       note: repoRoot == nil ? "Repository unavailable" : "Local MPL-2.0 · Installed does not mean running") {
-                    ForEach(native) { package in nativeCard(package) }
-                }
+            } else {
+                Spacer()
             }
         }
         .padding(14)
@@ -70,7 +75,7 @@ struct EcosystemCatalogView: View {
                 }.labelsHidden().frame(width: 124).accessibilityIdentifier("catalog.priority")
                 Picker("Upstream license", selection: $filter.license) {
                     Text("All licenses").tag("")
-                    ForEach(licenses, id: \.self) { Text($0).tag($0) }
+                    ForEach(catalog?.licenses ?? [], id: \.self) { Text($0).tag($0) }
                 }.labelsHidden().frame(width: 156).accessibilityIdentifier("catalog.license")
             }
         }
@@ -164,7 +169,7 @@ struct EcosystemCatalogView: View {
         }
     }
 
-    private var localIndexEvidence: some View {
+    private func localIndexEvidence(_ indexEvidence: CatalogIndexEvidence) -> some View {
         DisclosureGroup {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
@@ -189,30 +194,26 @@ struct EcosystemCatalogView: View {
     }
 
     private func refresh() {
+        pending = nil
         do {
-            let catalog = try EcosystemCatalog.load()
-            entries = catalog.entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            licenses = Set(entries.map(\.upstreamLicense)).sorted()
-            packages = repoRoot.map { root in
-                entries.compactMap { NativeCatalogPackage.resolve($0, repoRoot: root) }
-            } ?? []
-            indexEvidence = CatalogIndexEvidence.load(repoRoot: repoRoot, catalog: catalog)
+            let loaded = try EcosystemCatalog.load(mode: .display)
+            catalog = EcosystemCatalog.Display(catalog: loaded, repoRoot: repoRoot)
             errorMessage = nil
         } catch {
-            entries = []
-            packages = []
-            indexEvidence = .unavailable
+            catalog = nil
             errorMessage = "Cannot load the historical index: \(error.localizedDescription)"
         }
     }
 
     @MainActor private func install(_ package: NativeCatalogPackage) async {
-        guard canInstall, !importing, let repoRoot else { return }
+        guard catalog?.isComplete == true, canInstall, !importing, let repoRoot else { return }
         importing = true
         defer { importing = false }
         if !(await package.install(repoRoot: repoRoot, onInstall: onInstall)) {
             refresh()
-            errorMessage = "The local package changed. Review the refreshed catalog before installing."
+            if errorMessage == nil {
+                errorMessage = "The local package changed. Review the refreshed catalog before installing."
+            }
         }
     }
 }
@@ -229,7 +230,7 @@ private struct HistoricalEntryCard: View {
                     Text(entry.kind == .excluded ? "Excluded" : entry.priority ?? "Unranked")
                         .font(.caption.bold()).foregroundStyle(.secondary)
                 }
-                Text(entry.feature)
+                if !entry.feature.isEmpty { Text(entry.feature) }
                 Label(entry.host, systemImage: "macwindow").foregroundStyle(.secondary)
                 Text("Upstream: \(entry.upstreamLicense)").font(.caption)
                 if let url = entry.sourceURLs.first {
@@ -243,7 +244,7 @@ private struct HistoricalEntryCard: View {
                             Text(record.bundleId + (record.historicalOnly ? " · Historical only" : ""))
                             Text("Versions: " + (record.versions.isEmpty ? "Unknown" : record.versions.joined(separator: ", ")))
                         }
-                        Text(entry.reason)
+                        if !entry.reason.isEmpty { Text(entry.reason) }
                         ForEach(entry.evidenceGaps, id: \.self) { Text($0).foregroundStyle(.secondary) }
                         ForEach(Array(entry.sourceURLs.dropFirst()), id: \.self) { url in
                             Link(url.absoluteString, destination: url).lineLimit(1).truncationMode(.middle)

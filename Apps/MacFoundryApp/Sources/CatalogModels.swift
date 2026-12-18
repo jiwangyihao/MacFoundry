@@ -93,7 +93,55 @@ struct CatalogEntry: Decodable, Identifiable, Sendable {
     let priority: String?
     let reason: String
     let evidenceGaps: [String]
-    let native: Association?
+    fileprivate(set) var native: Association?
+    fileprivate let missingMetadata: Bool
+
+    private enum Key: String, CodingKey {
+        case id, kind, name, aliases, bundleIds, packages, host, feature, sourceURLs
+        case upstreamLicense, priority, reason, evidenceGaps, native
+    }
+
+    init(from decoder: Decoder) throws {
+        try self.init(displaying: decoder)
+        guard !missingMetadata else { throw CocoaError(.fileReadCorruptFile) }
+    }
+
+    fileprivate init(displaying decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Key.self)
+        var missing = false
+        func metadata<T: Decodable>(_ key: Key, or fallback: T) throws -> T {
+            if let value = try fields.decodeIfPresent(T.self, forKey: key) { return value }
+            missing = true
+            return fallback
+        }
+        id = try fields.decode(String.self, forKey: .id)
+        kind = try fields.decode(Kind.self, forKey: .kind)
+        name = try fields.decode(String.self, forKey: .name)
+        native = try fields.decodeIfPresent(Association.self, forKey: .native)
+        priority = try fields.decodeIfPresent(String.self, forKey: .priority)
+        sourceURLs = try fields.decode([String].self, forKey: .sourceURLs).map { reference in
+            guard reference.hasPrefix("https://github.com/"),
+                  let url = URL(string: reference, encodingInvalidCharacters: false),
+                  url.host == "github.com", url.path.split(separator: "/", maxSplits: 2).count >= 2 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return url
+        }
+        guard !id.isEmpty, id == id.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !sourceURLs.isEmpty, kind == .candidate || native == nil else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        aliases = try metadata(.aliases, or: [])
+        bundleIds = try metadata(.bundleIds, or: [])
+        packages = try metadata(.packages, or: [])
+        host = try metadata(.host, or: "Unknown host")
+        feature = try metadata(.feature, or: "")
+        upstreamLicense = try metadata(.upstreamLicense, or: "Unknown")
+        reason = try metadata(.reason, or: "")
+        evidenceGaps = try metadata(.evidenceGaps, or: [])
+        missingMetadata = missing
+    }
 
     var repositories: [String] {
         sourceURLs.map { $0.pathComponents.dropFirst().prefix(2).joined(separator: "/") }
@@ -128,19 +176,169 @@ struct EcosystemCatalog: Decodable, Sendable {
     let schemaVersion: Int
     let entries: [CatalogEntry]
 
-    static func load(bundle: Bundle = .main) throws -> Self {
+    private(set) var skippedCount = 0
+    private(set) var incompleteCount = 0
+    private enum CodingKeys: CodingKey { case schemaVersion, entries }
+    var isComplete: Bool { skippedCount == 0 && incompleteCount == 0 }
+
+    private enum Identity: Hashable {
+        case entry(String), native(String), directory(String), package(String)
+    }
+
+    private struct Row: Decodable {
+        private enum Key: CodingKey { case id, native, directory, packages, bundleId }
+        let entry: CatalogEntry?
+        var identities: [Identity] = []
+
+        init(from decoder: Decoder) throws {
+            entry = try? CatalogEntry(displaying: decoder)
+            // A malformed sibling still claims its identities. Never pick the first decodable owner.
+            guard let fields = try? decoder.container(keyedBy: Key.self) else { return }
+            func key(_ fields: KeyedDecodingContainer<Key>, _ name: Key) -> String? {
+                (try? fields.decode(String.self, forKey: name))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let id = key(fields, .id) { identities.append(.entry(id.lowercased())) }
+            if let native = try? fields.nestedContainer(keyedBy: Key.self, forKey: .native) {
+                if let id = key(native, .id) { identities.append(.native(id.lowercased())) }
+                if let directory = key(native, .directory) { identities.append(.directory(directory.lowercased())) }
+            }
+            if var packages = try? fields.nestedUnkeyedContainer(forKey: .packages) {
+                while !packages.isAtEnd {
+                    let package = try packages.superDecoder()
+                    if let fields = try? package.container(keyedBy: Key.self), let id = key(fields, .bundleId) {
+                        identities.append(.package(id)) // Historical bundle IDs are case-sensitive.
+                    }
+                }
+            }
+        }
+    }
+
+    private struct Document: Decodable {
+        let schemaVersion: Int
+        let entries: [Row]
+    }
+
+    enum Mode { case strict, display }
+
+    static func load(bundle: Bundle = .main, mode: Mode = .strict) throws -> Self {
         guard let url = bundle.url(forResource: "EcosystemCatalog", withExtension: "json") else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let catalog = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
-        guard catalog.schemaVersion == 1, !catalog.entries.isEmpty,
-              Set(catalog.entries.map(\.id)).count == catalog.entries.count,
-              catalog.entries.allSatisfy({ entry in
-                  !entry.sourceURLs.isEmpty && entry.sourceURLs.allSatisfy {
-                      $0.scheme == "https" && $0.host == "github.com"
-                  } && (entry.kind == .candidate || entry.native == nil)
-              }) else { throw CocoaError(.fileReadCorruptFile) }
-        return catalog
+        let document = try CatalogJSON.decode(Document.self, from: Data(contentsOf: url))
+        guard document.schemaVersion == 1, !document.entries.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        var seen = Set<Identity>(), ambiguous = Set<Identity>()
+        for row in document.entries {
+            for identity in row.identities where !seen.insert(identity).inserted { ambiguous.insert(identity) }
+        }
+        var entries = document.entries.compactMap { row -> CatalogEntry? in
+            guard let entry = row.entry, ambiguous.isDisjoint(with: row.identities),
+                  entry.packages.allSatisfy({ !$0.bundleId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            else { return nil }
+            if let native = entry.native {
+                guard !native.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      CatalogJSON.segment(native.directory), CatalogJSON.segment(native.group) else { return nil }
+            }
+            return entry
+        }
+        let skipped = document.entries.count - entries.count
+        let incomplete = entries.lazy.filter(\.missingMetadata).count
+        guard !entries.isEmpty else { throw NoUsableRecords(count: skipped) }
+        if skipped > 0 || incomplete > 0 {
+            guard mode == .display else { throw CocoaError(.fileReadCorruptFile) }
+            // A recovered historical record cannot supply a package location, even outside the view.
+            for index in entries.indices { entries[index].native = nil }
+        }
+        return Self(schemaVersion: document.schemaVersion, entries: entries,
+                    skippedCount: skipped, incompleteCount: incomplete)
+    }
+
+    private struct NoUsableRecords: LocalizedError {
+        let count: Int
+        var errorDescription: String? { "No usable records (\(count) rejected)." }
+    }
+
+    struct Display: Sendable {
+        let entries: [CatalogEntry]
+        let licenses: [String]
+        let packages: [NativeCatalogPackage]
+        let indexEvidence: CatalogIndexEvidence?
+        let isComplete: Bool
+        let warning: String?
+
+        init(catalog: EcosystemCatalog, repoRoot: URL?) {
+            entries = catalog.entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            licenses = Set(entries.map(\.upstreamLicense)).sorted()
+            isComplete = catalog.isComplete
+            guard isComplete else {
+                warning = "Partial catalog · Read-only · \(catalog.skippedCount) skipped, " +
+                    "\(catalog.incompleteCount) with missing details. Installation and index comparison unavailable."
+                packages = []
+                indexEvidence = nil
+                return
+            }
+            warning = nil
+            if let repoRoot {
+                packages = entries.compactMap { NativeCatalogPackage.resolve($0, repoRoot: repoRoot) }
+            } else {
+                packages = []
+            }
+            indexEvidence = CatalogIndexEvidence.load(repoRoot: repoRoot, catalog: catalog)
+        }
+    }
+}
+
+private enum CatalogJSON {
+    private struct JSONFrame {
+        var keys = Set<String>()
+        var expectsKey: Bool
+        let object: Bool
+    }
+
+    static func segment(_ value: String) -> Bool {
+        !value.isEmpty && !value.hasPrefix(".") &&
+            !value.contains { $0 == "/" || $0 == "\\" || $0.isNewline || $0.asciiValue == 0 }
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let decoder = JSONDecoder()
+        let value = try decoder.decode(type, from: data)
+        // Foundation accepts duplicate keys (including escaped aliases) and trailing commas.
+        // Never recover individual rows from an ambiguous or malformed document.
+        guard !data.contains(0) else { throw CocoaError(.fileReadCorruptFile) }
+        var stack: [JSONFrame] = []
+        var offset = 0
+        while offset < data.count {
+            switch data[offset] {
+            case 123, 91: // object, array
+                guard stack.count < 64 else { throw CocoaError(.fileReadCorruptFile) }
+                let object = data[offset] == 123
+                stack.append(JSONFrame(expectsKey: object, object: object))
+            case 125, 93:
+                stack.removeLast()
+            case 44:
+                var next = offset + 1
+                while next < data.count, data[next] <= 32 { next += 1 }
+                guard next < data.count, data[next] != 125, data[next] != 93 else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                if let last = stack.indices.last, stack[last].object { stack[last].expectsKey = true }
+            case 34:
+                let start = offset
+                offset += 1
+                while offset < data.count, data[offset] != 34 {
+                    if data[offset] == 92 { offset += 1 }
+                    offset += 1
+                }
+                if let last = stack.indices.last, stack[last].expectsKey {
+                    let key = try decoder.decode(String.self, from: data[start...offset])
+                    guard stack[last].keys.insert(key).inserted else { throw CocoaError(.fileReadCorruptFile) }
+                    stack[last].expectsKey = false
+                }
+            default: break
+            }
+            offset += 1
+        }
+        return value
     }
 }
 
@@ -174,23 +372,12 @@ struct CatalogIndexEvidence: Sendable {
         let modules: [Record]
     }
 
-    private struct JSONFrame {
-        var keys = Set<String>()
-        var expectsKey: Bool
-        let object: Bool
-    }
-
     private struct InvalidMetadata: Error {}
     static let relativePath = "build/ecosystem-modules/index.json"
     static let unavailable = Self(status: .notProvided, detail: "Repository unavailable.", modules: [])
     let status: Status
     let detail: String
     let modules: [Module]
-
-    private static func segment(_ value: String) -> Bool {
-        !value.isEmpty && !value.hasPrefix(".") &&
-            !value.contains { $0 == "/" || $0 == "\\" || $0.isNewline || $0.asciiValue == 0 }
-    }
 
     private static func hashClaim(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -245,43 +432,10 @@ struct CatalogIndexEvidence: Sendable {
         }
     }
 
-    private static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        let value = try JSONDecoder().decode(type, from: data)
-        // JSONDecoder accepts duplicate object keys. Reject even escaped aliases before displaying agreement.
-        var stack: [JSONFrame] = []
-        var offset = 0
-        while offset < data.count {
-            switch data[offset] {
-            case 123, 91: // object, array
-                guard stack.count < 64 else { throw InvalidMetadata() }
-                let object = data[offset] == 123
-                stack.append(JSONFrame(expectsKey: object, object: object))
-            case 125, 93:
-                stack.removeLast()
-            case 44:
-                if let last = stack.indices.last, stack[last].object { stack[last].expectsKey = true }
-            case 34:
-                let start = offset
-                offset += 1
-                while offset < data.count, data[offset] != 34 {
-                    if data[offset] == 92 { offset += 1 }
-                    offset += 1
-                }
-                if let last = stack.indices.last, stack[last].expectsKey {
-                    let key = try JSONDecoder().decode(String.self, from: data.subdata(in: start..<(offset + 1)))
-                    guard stack[last].keys.insert(key).inserted else { throw InvalidMetadata() }
-                    stack[last].expectsKey = false
-                }
-            default: break
-            }
-            offset += 1
-        }
-        return value
-    }
-
     static func load(repoRoot: URL?, catalog: EcosystemCatalog) -> Self {
         guard let repoRoot else { return .unavailable }
         func mismatch(_ detail: String) -> Self { Self(status: .mismatched, detail: detail, modules: []) }
+        guard catalog.isComplete else { return mismatch("Partial catalog; index comparison unavailable.") }
         guard repoRoot.isFileURL else { return mismatch("Repository is not a local file URL.") }
         let root = repoRoot.standardizedFileURL.resolvingSymlinksInPath()
         let index = root.appendingPathComponent(relativePath)
@@ -293,10 +447,10 @@ struct CatalogIndexEvidence: Sendable {
         } catch {
             return mismatch("Local index is unreadable, linked, non-regular or exceeds 1 MiB.")
         }
-        guard let document = try? decode(Document.self, from: data), document.schemaVersion == 1,
+        guard let document = try? CatalogJSON.decode(Document.self, from: data), document.schemaVersion == 1,
               !document.modules.isEmpty,
               document.modules.allSatisfy({ row in
-                  !row.id.isEmpty && segment(row.directory) && hashClaim(row.manifestSHA256) &&
+                  !row.id.isEmpty && CatalogJSON.segment(row.directory) && hashClaim(row.manifestSHA256) &&
                       hashClaim(row.binarySHA256) && !row.targets.isEmpty &&
                       row.targets.allSatisfy({ !$0.isEmpty }) && Set(row.targets).count == row.targets.count
               }),
@@ -306,7 +460,7 @@ struct CatalogIndexEvidence: Sendable {
         }
         let natives = catalog.entries.filter { $0.kind == .candidate }.compactMap(\.native)
         guard catalog.schemaVersion == 1, !natives.isEmpty,
-              natives.allSatisfy({ segment($0.directory) }),
+              natives.allSatisfy({ CatalogJSON.segment($0.directory) }),
               Set(natives.map(\.id)).count == natives.count,
               Set(natives.map(\.directory)).count == natives.count,
               Set(document.modules.map(\.id)) == Set(natives.map(\.id)),
@@ -340,7 +494,7 @@ struct CatalogIndexEvidence: Sendable {
             for (label, url) in [("Source", source), ("Indexed package", package.appendingPathComponent("module.json"))] {
                 do {
                     let bytes = try metadata(url, limit: 262_144)
-                    let manifest = try decode(NativeCatalogPackage.Manifest.self, from: bytes)
+                    let manifest = try CatalogJSON.decode(NativeCatalogPackage.Manifest.self, from: bytes)
                     let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
                     guard digest == row.manifestSHA256, manifest.schemaVersion == 1, manifest.abiVersion == 1,
                           manifest.id == native.id, manifest.entryDylib == entryDylib,

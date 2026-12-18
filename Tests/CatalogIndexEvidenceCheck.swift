@@ -11,10 +11,41 @@ struct CatalogIndexEvidenceCheck {
         }
     }
 
+    static func display(root: URL) throws -> [String: Any] {
+        guard let bundle = Bundle(url: root.appendingPathComponent("Catalog.bundle")) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let strict = (try? EcosystemCatalog.load(bundle: bundle)) != nil
+        let catalog: EcosystemCatalog
+        do {
+            catalog = try EcosystemCatalog.load(bundle: bundle, mode: .display)
+        } catch {
+            return ["strict": strict, "error": error.localizedDescription]
+        }
+        let display = EcosystemCatalog.Display(catalog: catalog, repoRoot: root)
+        var result: [String: Any] = [
+            "strict": strict, "complete": display.isComplete, "warning": display.warning ?? "",
+            "skipped": catalog.skippedCount, "incomplete": catalog.incompleteCount,
+            "entries": display.entries.map(\.id), "visible": display.entries.filter(CatalogFilter().matches).map(\.id),
+            "packages": display.packages.map(\.id),
+            "verified": display.packages.filter { $0.status == .verified }.map(\.id),
+            "index": display.indexEvidence.map { code($0.status) } ?? "disabled"
+        ]
+        if !display.isComplete {
+            result["resolved"] = catalog.entries.compactMap { NativeCatalogPackage.resolve($0, repoRoot: root)?.id }
+            result["comparison"] = code(CatalogIndexEvidence.load(repoRoot: root, catalog: catalog).status)
+        }
+        return result
+    }
+
     static func main() throws {
         let argument = CommandLine.arguments[1]
         let root: URL?
         switch argument {
+        case "--display":
+            let result = try display(root: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
+            FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result))
+            return
         case "--no-repository": root = nil
         case "--non-file-repository": root = URL(string: "https://example.invalid/repository")
         default: root = URL(fileURLWithPath: argument, isDirectory: true)

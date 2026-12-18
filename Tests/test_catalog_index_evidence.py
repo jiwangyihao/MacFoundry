@@ -148,16 +148,127 @@ struct SHA256 {
             result[str(path.relative_to(root))] = (info.st_mode, info.st_mtime_ns, value)
         return result
 
-    def review(self, argument=None, catalog=None, snapshot=True):
+    def invoke(self, argument, path, snapshot=True):
         before = self.snapshot(self.root) if snapshot else None
-        result = subprocess.run([str(self.executable), str(argument or self.root), str(catalog or self.catalog_path)],
+        result = subprocess.run([str(self.executable), str(argument), str(path)],
                                 check=True, capture_output=True, text=True, timeout=3)
         if snapshot:
             self.assertEqual(self.snapshot(self.root), before, 'read-only review changed its inputs')
-        document = json.loads(result.stdout)
+        return json.loads(result.stdout)
+
+    def review(self, argument=None, catalog=None, snapshot=True):
+        document = self.invoke(argument or self.root, catalog or self.catalog_path, snapshot)
         self.assertFalse(any(package['verified'] for package in document['packages']))
         self.assertTrue(all(package['directSDKHosts'] == 0 for package in document['packages']))
         return document
+
+    def display(self, document):
+        bundle = self.root / 'Catalog.bundle'
+        bundle.mkdir(exist_ok=True)
+        raw = document if isinstance(document, bytes) else json.dumps(document).encode()
+        (bundle / RESOURCE.name).write_bytes(raw)
+        return self.invoke('--display', self.root)
+
+    def partial(self, rows, survivors, skipped, incomplete=0):
+        result = self.display({'schemaVersion': 1, 'entries': rows})
+        self.assertNotIn('error', result)
+        self.assertFalse(result['strict'])
+        self.assertFalse(result['complete'])
+        self.assertCountEqual(result['entries'], [row['id'] for row in survivors])
+        self.assertEqual(result['visible'], result['entries'])
+        self.assertEqual((result['skipped'], result['incomplete']), (skipped, incomplete))
+        self.assertIn(f'{skipped} skipped', result['warning'])
+        self.assertIn(f'{incomplete} with missing details', result['warning'])
+        self.assertIn('Read-only', result['warning'])
+        self.assertEqual(result['packages'], [])
+        self.assertEqual(result['resolved'], [])
+        self.assertEqual(result['index'], 'disabled')
+        self.assertEqual(result['comparison'], 'mismatch')
+
+    def test_first_record_failure_cannot_grant_packages_or_index_agreement(self):
+        # A matching package and a matching index would both be visible if the bad row were silently dropped.
+        native = self.entries[0]['native']
+        directory = native['directory']
+        built = self.root / 'build' / native['group'] / directory
+        shutil.copytree(self.index_path.parent / directory, built)
+        complete = self.display(self.catalog)
+        self.assertTrue(complete['strict'] and complete['complete'])
+        self.assertEqual(complete['index'], 'match')
+        self.assertEqual(complete['verified'], [native['id']])
+        self.partial([None, *self.entries], self.entries, 1)
+
+    def test_bad_middle_record_preserves_both_neighbors(self):
+        first, last = self.entries
+        bad = dict(first, id='broken', name=42, packages=[])
+        del bad['native']
+        self.partial([first, bad, last], self.entries, 1)
+        del bad['name']
+        self.partial([bad, first, last], self.entries, 1)
+        self.partial([first, bad, last], self.entries, 1)
+
+    def test_missing_display_metadata_keeps_the_record_read_only(self):
+        first, last = self.entries
+        minimal = {key: first[key] for key in ('id', 'kind', 'name', 'sourceURLs', 'native')}
+        self.partial([minimal, last], self.entries, 0, 1)
+        self.partial([minimal, False, last], self.entries, 1, 1)
+        middle = dict(first, id='middle', packages=[], bundleIds=[])
+        del middle['native'], middle['aliases']
+        rows = [first, middle, last]
+        self.partial(rows, rows, 0, 1)
+
+    def test_duplicate_claims_exclude_every_owner_even_if_one_is_malformed(self):
+        first, last = self.entries
+        duplicate = dict(first, packages=[], name='Another owner')
+        del duplicate['native']
+        for claim in (duplicate, {'id': first['id']}, {'id': ' ' + first['id']},
+                      {'native': {'id': first['native']['id']}},
+                      {'native': {'directory': first['native']['directory'].lower()}},
+                      {'packages': [{'bundleId': first['packages'][0]['bundleId']}]}):
+            for rows in ([claim, last, first], [first, last, claim]):
+                with self.subTest(claim=claim, bad_first=rows[0] is claim):
+                    self.partial(rows, [last], 2)
+
+    def test_no_usable_rows_is_an_explicit_failure(self):
+        for rows in ([None, 2, {'id': 'broken'}], [*self.entries, *self.entries]):
+            result = self.display({'schemaVersion': 1, 'entries': rows})
+            self.assertFalse(result['strict'])
+            self.assertIn(f'{len(rows)} rejected', result['error'])
+            self.assertNotIn('entries', result)
+
+    def test_malformed_or_ambiguous_structure_is_not_recovered(self):
+        raw = json.dumps(self.catalog).encode()
+        for document in ([], {}, {'schemaVersion': 2, 'entries': self.entries},
+                         {'schemaVersion': True, 'entries': self.entries}, {'schemaVersion': 1, 'entries': {}},
+                         {'schemaVersion': 1, 'entries': []}, raw[:-1], raw[:-2] + b',]}',
+                         raw.replace(b'"entries":', b'"entries": [], "entries":', 1),
+                         raw.replace(b'"id":', b'"\\u0069d": "other", "id":', 1)):
+            with self.subTest(document=str(document)[:64]):
+                result = self.display(document)
+                self.assertFalse(result['strict'])
+                self.assertTrue(result['error'])
+                self.assertNotIn('entries', result)
+
+    def test_invalid_sources_and_identities_are_never_displayed(self):
+        first, last = self.entries
+        for urls in ([], None, ['http://github.com/org/project'], ['https://github.com.invalid/a/b'],
+                     ['https://user@github.com/a/b'], ['https://github.com:443/a/b'], ['https://github.com/'],
+                     [first['sourceURLs'][0], 'file:///tmp/local']):
+            with self.subTest(urls=urls):
+                self.partial([dict(first, sourceURLs=urls), last], [last], 1)
+        for fields in ({'id': ' '}, {'name': ''}, {'kind': 'excluded'}, {'kind': 'unknown'},
+                       {'native': dict(first['native'], directory='../outside')}, {'aliases': 1}):
+            with self.subTest(fields=list(fields)):
+                self.partial([dict(first, **fields), last], [last], 1)
+
+    def test_complete_bundled_catalog_preserves_candidates_and_exclusions(self):
+        raw = RESOURCE.read_bytes()
+        entries = json.loads(raw)['entries']
+        result = self.display(raw)
+        self.assertTrue(result['strict'] and result['complete'])
+        self.assertEqual((result['skipped'], result['incomplete'], result['warning']), (0, 0, ''))
+        self.assertCountEqual(result['entries'], [row['id'] for row in entries])
+        self.assertCountEqual(result['visible'], [row['id'] for row in entries if row['kind'] == 'candidate'])
+        self.assertCountEqual(result['packages'], [row['native']['id'] for row in self.entries])
 
     def mismatch(self):
         result = self.review()
