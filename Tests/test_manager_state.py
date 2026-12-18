@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import plistlib
+import shutil
 import sys
 import tempfile
 import unittest
@@ -79,6 +81,159 @@ finish(0,payload)
                 for name in ('calls','results'):
                     if (root/name).exists():(output/f'fixture-{name}.log').write_bytes((root/name).read_bytes())
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+
+@unittest.skipUnless(shutil.which('swiftc'), 'requires a local Swift Foundation compiler')
+class RuntimeRefusalRefreshTests(unittest.TestCase):
+    """Exercise the real refresh consumer without a GUI or repository CLI."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build = tempfile.TemporaryDirectory(prefix='mf-refusal-build-')
+        cls.addClassCleanup(cls.build.cleanup)
+        build = Path(cls.build.name).resolve()
+        sources = ROOT / 'Apps/MacFoundryApp/Sources'
+        # Only ModuleInstanceStatus is needed by Models; catalog hashing is unrelated.
+        catalog = (sources / 'CatalogModels.swift').read_text().split('struct CatalogEntry:', 1)[0]
+        (build / 'Instances.swift').write_text(catalog.replace('import CryptoKit\n', ''))
+        store = (sources / 'WorkbenchStore.swift').read_text()
+        if sys.platform != 'darwin':
+            # Linux lacks SwiftUI. Keep storage semantics; no publisher/UI assertions here.
+            store = store.replace('import SwiftUI', '''
+protocol ObservableObject: AnyObject {}
+@propertyWrapper struct Published<Value> {
+    var wrappedValue: Value
+    init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+}
+''')
+        (build / 'WorkbenchStore.swift').write_text(store)
+        (build / 'RefreshProbe.swift').write_text(r'''
+import Foundation
+@main struct RefreshProbe {
+    @MainActor static func main() async throws {
+        let root = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
+        let bridge = EwctlBridge(environment: ["HOME": root.appendingPathComponent("home").path,
+                                              "PATH": "/usr/bin:/bin", "MF_NO_ACTIVATE": "1"],
+                                 bundleURL: root.appendingPathComponent("MacFoundry.app"))
+        let store = WorkbenchStore(bridge: bridge)
+        store.banner = BannerNotice(severity: .info, title: "Existing notice", detail: "Preserve normal success")
+        var changes = 0
+        store.onStateChanged = { changes += 1 }
+        var rows: [[String: Any]] = []
+        func record() {
+            rows.append(["title": store.banner?.title ?? "", "detail": store.banner?.detail ?? "",
+                         "warning": store.banner?.severity == .warning, "stale": store.isStale,
+                         "refreshing": store.isRefreshing, "updated": store.lastUpdated != nil,
+                         "doctor": store.doctor != nil, "status": store.status != nil,
+                         "policy": store.policy != nil, "modules": store.modules.map(\.id)])
+        }
+        await store.refreshAll(); record()
+        await store.refreshStatus(); record()
+        await store.refreshEnvironment(); record()
+        let output: [String: Any] = ["reason": bridge.resolution.error ?? "", "rows": rows, "changes": changes]
+        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: output))
+    }
+}
+''')
+        cls.exe = build / 'refresh-probe'
+        compiler = ['xcrun', '--sdk', 'macosx', 'swiftc'] if sys.platform == 'darwin' else ['swiftc']
+        compiled = subprocess.run([*compiler, '-swift-version', '5', '-parse-as-library',
+                                   sources / 'Models.swift', build / 'Instances.swift', sources / 'LogTailReader.swift',
+                                   sources / 'EwctlBridge.swift', build / 'WorkbenchStore.swift', build / 'RefreshProbe.swift',
+                                   '-o', cls.exe], capture_output=True, text=True, timeout=30)
+        if compiled.returncode:
+            raise AssertionError(compiled.stdout + compiled.stderr)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='mf-refusal-state-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        contents = self.root / 'MacFoundry.app/Contents'
+        contents.mkdir(parents=True)
+        (contents / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleShortVersionString': '2.0.0'}))
+        self.runtime = self.root / 'home/.local/share/MacFoundry/runtime'
+        (self.runtime / 'Scripts').mkdir(parents=True)
+        self.cli = self.runtime / 'Scripts/macfoundry'
+
+    def probe(self):
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.root / 'home'), 'MF_NO_ACTIVATE': '1'}
+        result = subprocess.run([self.exe, self.root], cwd=self.root, env=env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_refusal_stays_singular_through_all_refresh_modes(self):
+        self.cli.write_text('#!/bin/sh\nexit 86\n')
+        self.cli.chmod(0o700)
+        for version in (None, b'1.0.0', b'not-a-version'):
+            with self.subTest(version=version):
+                (self.runtime / 'VERSION').unlink(missing_ok=True)
+                if version is not None:
+                    (self.runtime / 'VERSION').write_bytes(version)
+                output = self.probe()
+                reason = output['reason']
+                self.assertIn('拒用外置运行时', reason)
+                self.assertIn('2.0.0', reason)
+                self.assertIn('请手动核对', reason)
+                self.assertIn('不会安装、升级或运行 CLI', reason)
+                self.assertEqual(output['changes'], 3)
+                for row in output['rows']:
+                    self.assertEqual(row['title'], 'Runtime unavailable / 运行时不可用')
+                    self.assertEqual(row['detail'], reason)
+                    self.assertTrue(row['warning'])
+                    self.assertTrue(row['stale'])
+                    self.assertFalse(row['refreshing'])
+                    self.assertFalse(row['updated'])
+                    self.assertFalse(row['doctor'])
+                    self.assertFalse(row['status'])
+                    self.assertFalse(row['policy'])
+                    self.assertEqual(row['modules'], [])
+
+    def matching_cli(self, fail_doctor=False):
+        (self.runtime / 'VERSION').write_text('2.0.0\n')
+        payloads = {
+            'doctor': {'checks': [], 'ready': True, 'environmentReady': True},
+            'status': {'launchctl': {'loaded': False}, 'daemon': {'loaded': False},
+                       'admission': {'corrupt': False, 'env_opt_in': False, 'approvalCount': 0},
+                       'policy': {'corrupt': False, 'mode': 'all_running', 'protect_defaults': True, 'hide_debounce_ms': 250}},
+            'policy': {'corrupt': False, 'mode': 'all_running', 'protect_defaults': True, 'hide_debounce_ms': 250,
+                       'exclude_bundles': []},
+            'list-modules': {'modules': [{'id': 'fixture-only', 'name': 'Inert fixture'}]},
+        }
+        self.cli.write_text(f'#!{sys.executable}\nimport json,sys\n' +
+                            f'if {fail_doctor!r} and sys.argv[1] == "doctor":\n' +
+                            ' sys.stderr.write("isolated doctor failure");sys.exit(9)\n' +
+                            f'print(json.dumps({payloads!r}[sys.argv[1]]))\n')
+        self.cli.chmod(0o700)
+
+    def test_matching_refresh_keeps_existing_success_behavior(self):
+        self.matching_cli()
+        output = self.probe()
+        self.assertEqual(output['reason'], '')
+        self.assertEqual(output['changes'], 3)
+        for row in output['rows']:
+            self.assertEqual(row['title'], 'Existing notice')
+            self.assertEqual(row['detail'], 'Preserve normal success')
+            self.assertFalse(row['stale'])
+            self.assertFalse(row['refreshing'])
+            self.assertTrue(row['updated'])
+            self.assertTrue(row['doctor'])
+            self.assertTrue(row['status'])
+            self.assertTrue(row['policy'])
+            self.assertEqual(row['modules'], ['fixture-only'])
+
+    def test_matching_partial_failure_keeps_existing_warning_behavior(self):
+        self.matching_cli(fail_doctor=True)
+        output = self.probe()
+        self.assertEqual(output['reason'], '')
+        for row in output['rows']:
+            self.assertEqual(row['title'], 'Partial Refresh Warning')
+            self.assertEqual(row['detail'], 'doctor: isolated doctor failure')
+            self.assertTrue(row['stale'])
+            self.assertTrue(row['warning'])
+            self.assertTrue(row['status'])
+            self.assertTrue(row['policy'])
+            self.assertEqual(row['modules'], ['fixture-only'])
 
 
 if __name__=='__main__':unittest.main()
