@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 
+private let moduleCommandsUnavailable = "This CLI cannot approve or revoke targets or toggle individual modules. / 当前 CLI 不支持目标批准、撤销或单项开关。"
+
 struct ModulesView: View {
     @ObservedObject var store: WorkbenchStore
     @State private var copiedShaId: String? = nil
@@ -27,6 +29,11 @@ struct ModulesView: View {
                 if rows.isEmpty {
                     emptyStateCard
                 } else {
+                    if !store.supportsModuleSubcommands {
+                        Text(moduleCommandsUnavailable)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(rows) { row in
                         moduleCard(row)
                     }
@@ -57,7 +64,7 @@ struct ModulesView: View {
             Button("Import Module…", systemImage: "square.and.arrow.down") {
                 chooseModuleDirectory()
             }
-            .disabled(store.isPerformingAction || !store.supportsModuleSubcommands)
+            .disabled(store.moduleCommandsDisabled)
             .accessibilityIdentifier("ew.modules.importButton")
             if let first = store.modules.first(where: { $0.isDockModule }) {
                 Button {
@@ -117,9 +124,8 @@ struct ModulesView: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .accessibilityLabel("Enable \(mod.name)")
-                .help("The switch shows the requested state. See the instance report for live execution.")
-                .disabled(store.isPerformingAction || (!store.supportsModuleSubcommands && !mod.isDockModule) ||
-                          (!mod.enabled && !mod.approved && store.supportsModuleSubcommands))
+                .help(store.supportsModuleSubcommands ? "The switch shows the requested state. See the instance report for live execution." : moduleCommandsUnavailable)
+                .disabled(store.moduleCommandsDisabled || (!mod.enabled && !mod.approved))
                 .accessibilityIdentifier("ew.module.toggle.\(mod.id)")
             }
 
@@ -148,7 +154,7 @@ struct ModulesView: View {
                     store.pendingApprovalTarget = target
                     store.pendingApprovalModule = mod
                 })
-                .disabled(store.isPerformingAction || !store.supportsModuleSubcommands)
+                .disabled(store.moduleCommandsDisabled)
             }
 
             if !mod.capabilities.isEmpty {
@@ -209,7 +215,7 @@ struct ModulesView: View {
                     Label("Target Approvals…", systemImage: "checkmark.shield")
                 }
                 .buttonStyle(.bordered)
-                .disabled(store.isPerformingAction || (!store.supportsModuleSubcommands && !mod.isDockModule))
+                .disabled(store.moduleCommandsDisabled)
                 .accessibilityIdentifier("ew.module.approvalButton.\(mod.id)")
 
                 Button {
@@ -298,7 +304,7 @@ struct ModuleApprovalSheet: View {
                     }
                 }
                 .accessibilityIdentifier("ew.module.approvalTarget")
-                .disabled(store.isPerformingAction || approval.targets.isEmpty)
+                .disabled(store.moduleCommandsDisabled || approval.targets.isEmpty)
                 .onChange(of: selectedTarget) { _, _ in preparationError = nil }
                 if targetIsDeclared {
                     Text(targetApproved ? "This target is approved for the installed SHA-256." : "This target is not approved.")
@@ -319,7 +325,9 @@ struct ModuleApprovalSheet: View {
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
 
-            Text("Approval pins the reviewed digest to this target only. Binary changes require review again. Revocation disables the module; only live host status confirms teardown.")
+            Text(store.supportsModuleSubcommands
+                 ? "Approval pins the reviewed digest to this target only. Binary changes require review again. Revocation disables the module; only live host status confirms teardown."
+                 : moduleCommandsUnavailable)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -352,14 +360,13 @@ struct ModuleApprovalSheet: View {
                 Button("Revoke Target") {
                     Task { if await store.revokeModule(module, target: selectedTarget) { dismiss() } }
                 }
-                .disabled(store.isPerformingAction || !targetIsDeclared || !targetApproved)
+                .disabled(store.moduleCommandsDisabled || !targetIsDeclared || !targetApproved)
                 Button("Approve Target") {
                     Task { if await store.approveModule(module, target: selectedTarget) { dismiss() } }
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("ew.module.approveTarget")
-                .disabled(store.isPerformingAction || !targetIsDeclared ||
-                          (store.supportsModuleSubcommands && module.fullSHA256 == nil))
+                .disabled(store.moduleCommandsDisabled || !targetIsDeclared || module.fullSHA256 == nil)
             }
         }
         .padding(18)
