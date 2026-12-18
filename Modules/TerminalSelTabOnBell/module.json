@@ -33,10 +33,12 @@
         "default": true
       },
       "onlyWhenBackgroundTab": {
+        "description": "Ignore bells in the selected tab and in standalone windows.",
         "type": "boolean",
         "default": true
       },
       "bringWindowToFront": {
+        "description": "Raise the selected window without activating Terminal. Standalone windows also require onlyWhenBackgroundTab=false and selectTabOnBell=true.",
         "type": "boolean",
         "default": false
       },

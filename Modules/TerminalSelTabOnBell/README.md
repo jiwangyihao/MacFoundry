@@ -3,15 +3,19 @@
 When a background tab rings, select it in its own native Terminal tab group.
 By default the bell still sounds and the module does not raise the window or
 activate Terminal. “Background” means a tab other than the selected one, not
-an inactive app. Standalone windows, panels, sheets and floating windows are
-left alone.
+an inactive app. Panels, sheets, windows with an attached sheet, document-modal
+windows, floating windows and minimized windows are left alone.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `selectTabOnBell` | `true` | Select the ringing tab. Turning this off also prevents raising the window. |
-| `onlyWhenBackgroundTab` | `true` | Ignore bells in the selected tab. Turn off to allow raising that tab's window too. |
+| `onlyWhenBackgroundTab` | `true` | Ignore bells in the selected tab and in standalone windows. Turn off to allow raising those windows too. |
 | `bringWindowToFront` | `false` | Raise the selected window within Terminal, without asking macOS to activate the app. |
 | `suppressBeepOnBackgroundTab` | `false` | Skip Terminal's bell callback for a background tab, independently of selection. This can also suppress its visual bell. |
+
+To raise a standalone window on a bell, keep `selectTabOnBell` enabled and
+apply `{"onlyWhenBackgroundTab":false,"bringWindowToFront":true}`. A standalone
+window is never a background tab, so its bell is not suppressed.
 
 For example, apply `{"suppressBeepOnBackgroundTab":true}` to silence background
 bells while keeping the other settings. Updates accept only the listed JSON

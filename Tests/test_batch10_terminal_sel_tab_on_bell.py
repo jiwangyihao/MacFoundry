@@ -94,6 +94,7 @@ class TerminalSelTabOnBellTests(unittest.TestCase):
                     run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
                     run("codesign", "--verify", "--strict", app)
                     self.assertEqual(run("lipo", "-archs", binary).split(), [arch])
+                    run(binary, image, "--wrong-signature")
                     receipt = json.loads(run(binary, image))
                     self.assertEqual(receipt["architecture"], arch)
                     self.assertEqual(receipt["activations"], 0)
@@ -138,17 +139,24 @@ static void (^duringBell)(void);
     if (action) action();
 }
 @end
-@interface TTView : BellSurface
-@end
-@implementation TTView
-@end
+static Class terminalViewClass;
 
 @interface OffscreenWindow : NSWindow
 @property NSUInteger frontOrders;
+// Exercise the individual AppKit states without creating a Dock tile or
+// presenting a modal session on the user's desktop.
+@property (weak) NSWindow *attachingTo;
+@property BOOL documentModal;
+@property BOOL reportMiniaturized;
 @end
 @implementation OffscreenWindow
 - (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen { (void)screen; return rect; }
 - (void)orderFront:(id)sender { ++_frontOrders; [super orderFront:sender]; }
+- (NSWindow *)sheetParent { return _attachingTo ?: [super sheetParent]; }
+- (NSWindowStyleMask)styleMask {
+    return [super styleMask] | (_documentModal ? NSWindowStyleMaskDocModalWindow : 0);
+}
+- (BOOL)isMiniaturized { return _reportMiniaturized || [super isMiniaturized]; }
 @end
 
 static void checkOffscreen(NSWindow *window) {
@@ -169,7 +177,7 @@ static NSWindow *makeWindow(Class cls) {
     window.animationBehavior = NSWindowAnimationBehaviorNone;
     window.alphaValue = 0;
     window.ignoresMouseEvents = YES;
-    window.contentView = [[TTView alloc] initWithFrame:window.contentView.bounds];
+    window.contentView = [[terminalViewClass alloc] initWithFrame:window.contentView.bounds];
     [window setFrameOrigin:rect.origin];
     checkOffscreen(window);
     return window;
@@ -190,10 +198,16 @@ static void ring(BellSurface *surface, BOOL delivered) {
 }
 
 static void bell(NSWindow *window, BOOL delivered) {
-    TTView *view = (TTView *)window.contentView;
+    BellSurface *view = (BellSurface *)window.contentView;
     CHECK(view.window == window);
     ring(view, delivered);
     checkOffscreen(window);
+}
+
+static void expectNoRaise(OffscreenWindow *window) {
+    NSUInteger orders = window.frontOrders;
+    bell(window, YES);
+    CHECK(window.frontOrders == orders);
 }
 
 static IMP predecessor;
@@ -224,26 +238,15 @@ static NSDictionary *snapshot(__typeof__(&ew_module_status_v1) status, NSString 
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        CHECK(argc == 2);
+        CHECK(argc == 2 || (argc == 3 && !strcmp(argv[2], "--wrong-signature")));
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSWindow setAllowsAutomaticWindowTabbing:NO];
         CHECK([NSBundle.mainBundle.infoDictionary[@"LSUIElement"] boolValue] && !NSApp.isActive);
         id observer = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification
             object:NSApp queue:nil usingBlock:^(NSNotification *note) { (void)note; ++activations; }];
-        OffscreenWindow *a = document(), *b = document(), *c = document();
-        [a addTabbedWindow:b ordered:NSWindowBelow];
-        [a addTabbedWindow:c ordered:NSWindowBelow];
-        NSWindowTabGroup *group = a.tabGroup;
-        CHECK(group.windows.count == 3 && b.tabGroup == group && c.tabGroup == group);
-        group.selectedWindow = a;
-        CHECK(group.selectedWindow == a);
-        BellSurface *sibling = [[BellSurface alloc] initWithFrame:NSMakeRect(0, 0, 20, 20)];
-        [b.contentView addSubview:sibling];
-        SEL selector = @selector(emulatorDidBeep:);
-        Method method = class_getInstanceMethod(BellSurface.class, selector);
-        CHECK(method && class_getInstanceMethod(TTView.class, selector) == method);
-        IMP original = method_getImplementation(method);
+        OffscreenWindow *a, *b;
+        NSWindowTabGroup *group;
         void *image = dlopen(argv[1], RTLD_LOCAL | RTLD_NOW);
         if (!image) fprintf(stderr, "%s\n", dlerror());
         CHECK(image);
@@ -268,6 +271,40 @@ int main(int argc, const char **argv) {
             CHECK(init(&ctx) == EW_ERR_CAPABILITY_DENIED);
             ctx.granted_capabilities = desc->capabilities;
             CHECK(init(&ctx) == EW_OK);
+            // Probe before TTView is registered, then retry with the actual host ABI.
+            CHECK(enable(NULL) == EW_ERR_NOT_SUPPORTED);
+            snapshot(status, @"disabled");
+            SEL selector = @selector(emulatorDidBeep:);
+            terminalViewClass = objc_allocateClassPair(BellSurface.class, "TTView", 0);
+            CHECK(terminalViewClass);
+            if (argc == 3) {
+                // Same selector and arity, but the third argument is an integer.
+                Method setter = class_getInstanceMethod(BellSurface.class, @selector(setDeliveries:));
+                CHECK(class_addMethod(terminalViewClass, selector, method_getImplementation(setter),
+                                      method_getTypeEncoding(setter)));
+                objc_registerClassPair(terminalViewClass);
+                CHECK(enable(NULL) == EW_ERR_NOT_SUPPORTED);
+                snapshot(status, @"disabled");
+                CHECK(class_getMethodImplementation(terminalViewClass, selector) == method_getImplementation(setter));
+                CHECK(unload() == EW_OK);
+                CHECK(dlclose(image) == 0 && !dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD));
+                return 0;
+            }
+            objc_registerClassPair(terminalViewClass);
+            Method method = class_getInstanceMethod(BellSurface.class, selector);
+            CHECK(method && class_getInstanceMethod(terminalViewClass, selector) == method);
+            IMP original = method_getImplementation(method);
+            a = document();
+            b = document();
+            OffscreenWindow *c = document();
+            [a addTabbedWindow:b ordered:NSWindowBelow];
+            [a addTabbedWindow:c ordered:NSWindowBelow];
+            group = a.tabGroup;
+            CHECK(group.windows.count == 3 && b.tabGroup == group && c.tabGroup == group);
+            group.selectedWindow = a;
+            CHECK(group.selectedWindow == a);
+            BellSurface *sibling = [[BellSurface alloc] initWithFrame:NSMakeRect(0, 0, 20, 20)];
+            [b.contentView addSubview:sibling];
             CHECK(enable("{\"selectTabOnBell\":1}") == EW_ERR_INVALID_ARG);
             CHECK(method_getImplementation(method) == original);
             CHECK(enable(NULL) == EW_OK);
@@ -307,33 +344,60 @@ int main(int argc, const char **argv) {
             bell(a, NO);
             CHECK(group.selectedWindow == a);
             CHECK(configure("{\"bringWindowToFront\":true}") == EW_OK);
+            OffscreenWindow *single = document();
+            CHECK(single.tabGroup.windows.count < 2);
+            expectNoRaise(single);
+            expectNoRaise(a);
+            CHECK(configure("{\"onlyWhenBackgroundTab\":false}") == EW_OK);
             NSUInteger orders = a.frontOrders;
             bell(a, YES);
-            CHECK(a.frontOrders == orders);
-            CHECK(configure("{\"onlyWhenBackgroundTab\":false}") == EW_OK);
-            bell(a, YES);
             CHECK(a.frontOrders == orders + 1);
-            CHECK(configure("{\"bringWindowToFront\":false}") == EW_OK);
-            bell(a, YES);
-            CHECK(a.frontOrders == orders + 1);
+            orders = single.frontOrders;
+            bell(single, YES);
+            CHECK(single.frontOrders == orders + 1 && group.selectedWindow == a);
+            CHECK(configure("{\"selectTabOnBell\":false}") == EW_OK);
+            expectNoRaise(single);
+            CHECK(configure("{\"selectTabOnBell\":true}") == EW_OK);
+
+            single.attachingTo = a;
+            CHECK(single.sheetParent == a);
+            expectNoRaise(single);
+            single.attachingTo = nil;
+            single.documentModal = YES;
+            CHECK(single.styleMask & NSWindowStyleMaskDocModalWindow);
+            expectNoRaise(single);
+            single.documentModal = NO;
+            duringBell = ^{ single.reportMiniaturized = YES; };
+            expectNoRaise(single); // Minimized by the original callback.
+            CHECK(single.miniaturized);
+            expectNoRaise(single);
+            single.reportMiniaturized = NO;
+            b.reportMiniaturized = YES;
+            expectNoRaise(b); // No muting or selection of a minimized background tab.
+            CHECK(group.selectedWindow == a);
+            b.reportMiniaturized = NO;
 
             NSWindow *panel = makeWindow(NSPanel.class);
             panel.level = NSNormalWindowLevel;
             bell(panel, YES);
+            CHECK(!panel.visible);
             [panel close];
-            NSWindow *single = document();
-            bell(single, YES);
             single.level = NSFloatingWindowLevel;
-            bell(single, YES);
-            [single close];
-            NSWindow *sheet = makeWindow(OffscreenWindow.class);
+            expectNoRaise(single);
+            single.level = NSNormalWindowLevel;
+            OffscreenWindow *sheet = (OffscreenWindow *)makeWindow(OffscreenWindow.class);
             [a beginSheet:sheet completionHandler:nil];
-            CHECK(sheet.isSheet && a.attachedSheet == sheet);
-            bell(sheet, YES);
+            CHECK(sheet.isSheet && sheet.sheetParent == a && a.attachedSheet == sheet);
+            expectNoRaise(sheet);
+            expectNoRaise(a);
             bell(b, YES); // Do not leave a tab with an attached sheet, or silence its neighbor.
             CHECK(group.selectedWindow == a);
             [a endSheet:sheet];
             [sheet close];
+            CHECK(configure("{\"bringWindowToFront\":false}") == EW_OK);
+            expectNoRaise(a);
+            expectNoRaise(single);
+            [single close];
             CHECK(configure("{\"suppressBeepOnBackgroundTab\":false}") == EW_OK);
             duringBell = ^{ [c close]; };
             bell(c, YES);

@@ -36,8 +36,10 @@ static int onMain(int (^operation)(void)) {
 
 static BOOL eligible(NSWindow *window) {
     // A background tab need not be visible or key.
-    return window && ![window isKindOfClass:NSPanel.class] && !window.isSheet && !window.attachedSheet &&
-        window.level == NSNormalWindowLevel && (window.styleMask & NSWindowStyleMaskTitled);
+    if (!window || [window isKindOfClass:NSPanel.class] || window.isSheet || window.sheetParent ||
+        window.attachedSheet || window.miniaturized || window.level != NSNormalWindowLevel) return NO;
+    NSWindowStyleMask style = window.styleMask;
+    return (style & NSWindowStyleMaskTitled) && !(style & NSWindowStyleMaskDocModalWindow);
 }
 
 static void didBeep(NSView *view, SEL selector, id event) {
@@ -49,10 +51,12 @@ static void didBeep(NSView *view, SEL selector, id event) {
     handlingBell = YES;
     @try {
         NSWindow *window = view.window;
-        NSWindowTabGroup *group = eligible(window) ? window.tabGroup : nil;
+        NSWindowTabGroup *group = window.tabGroup;
         NSWindow *selected = group.selectedWindow;
-        BOOL background = window != selected;
-        if (!eligible(selected) || group.windows.count < 2 ||
+        // A standalone window may have no group or a one-window group. It
+        // can be raised by explicit request, but never counts as background.
+        BOOL background = group.windows.count > 1 && window != selected;
+        if (!eligible(window) || (background && !eligible(selected)) ||
             (!background && configuration[@"onlyWhenBackgroundTab"].boolValue)) {
             original(view, selector, event);
             return;
@@ -64,11 +68,12 @@ static void didBeep(NSView *view, SEL selector, id event) {
         if (background && configuration[@"suppressBeepOnBackgroundTab"].boolValue) ++suppressedBeeps;
         else original(view, selector, event);
         if (!pendingWindow || !configuration[@"selectTabOnBell"].boolValue || view.window != window ||
-            window.tabGroup != group || group.selectedWindow != selected || !eligible(window) || !eligible(selected))
+            window.tabGroup != group || group.selectedWindow != selected || !eligible(window) ||
+            (background && !eligible(selected)))
             return;
         if (background) {
             group.selectedWindow = window;
-            if (!pendingWindow || group.selectedWindow != window) return;
+            if (!pendingWindow || group.selectedWindow != window || !eligible(window)) return;
             ++selections;
         }
         if (configuration[@"bringWindowToFront"].boolValue) [window orderFront:nil];
@@ -86,26 +91,45 @@ static Class implementationClass(Class cls, SEL selector) {
     return cls;
 }
 
-static int install(void) {
-    Class cls = objc_lookUpClass("TTView");
-    SEL selector = sel_registerName("emulatorDidBeep:");
-    Class owner = implementationClass(cls, selector);
-    if (![owner isSubclassOfClass:NSView.class]) return EW_ERR_NOT_SUPPORTED;
-    Method method = class_getInstanceMethod(owner, selector);
-    if (method_getNumberOfArguments(method) != 3) return EW_ERR_NOT_SUPPORTED;
-    char result[2], argument[3];
-    method_getReturnType(method, result, sizeof(result));
-    method_getArgumentType(method, 2, argument, sizeof(argument));
-    if (result[0] != 'v' || argument[0] != '@' || argument[1] == '?') return EW_ERR_NOT_SUPPORTED;
+typedef struct {
+    const char *className;
+    const char *selectorName;
+} BellCandidate;
 
-    int rc = hookClass(owner, selector, (IMP)didBeep, &previousBell);
-    if (rc != EW_OK) return rc;
-    terminalViewClass = cls;
-    closeObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
-        object:nil queue:nil usingBlock:^(NSNotification *note) {
-            if (pthread_main_np() && note.object == pendingWindow) pendingWindow = nil;
-        }];
-    return EW_OK;
+// Ordered by preference. Only list known callbacks with the didBeep ABI.
+static const BellCandidate bellCandidates[] = {
+    {"TTView", "emulatorDidBeep:"},
+};
+
+static BOOL matchesBellSignature(Method method) {
+    const char *types = method_getTypeEncoding(method);
+    if (!types) return NO;
+    NSMethodSignature *signature = [NSMethodSignature signatureWithObjCTypes:types];
+    return signature.numberOfArguments == 3 && !strcmp(signature.methodReturnType, @encode(void)) &&
+        !strcmp([signature getArgumentTypeAtIndex:0], @encode(id)) &&
+        !strcmp([signature getArgumentTypeAtIndex:1], @encode(SEL)) &&
+        !strcmp([signature getArgumentTypeAtIndex:2], @encode(id));
+}
+
+static int install(void) {
+    for (size_t i = 0; i < sizeof(bellCandidates) / sizeof(bellCandidates[0]); ++i) {
+        Class cls = objc_lookUpClass(bellCandidates[i].className);
+        if (!cls) continue;
+        SEL selector = sel_registerName(bellCandidates[i].selectorName);
+        Class owner = implementationClass(cls, selector);
+        if (![owner isSubclassOfClass:NSView.class] ||
+            !matchesBellSignature(class_getInstanceMethod(owner, selector))) continue;
+
+        int rc = hookClass(owner, selector, (IMP)didBeep, &previousBell);
+        if (rc != EW_OK) return rc;
+        terminalViewClass = cls;
+        closeObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
+            object:nil queue:nil usingBlock:^(NSNotification *note) {
+                if (pthread_main_np() && note.object == pendingWindow) pendingWindow = nil;
+            }];
+        return EW_OK;
+    }
+    return EW_ERR_NOT_SUPPORTED;
 }
 
 static int stop(void) {
