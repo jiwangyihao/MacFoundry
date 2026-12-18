@@ -89,7 +89,8 @@ class ReleasePackagingTests(unittest.TestCase):
             shutil.unpack_archive(archive, td)
             root = Path(td) / prefix
             modules = ("test_sdk_contract", "test_sdk_v1_hooks")
-            self.assertEqual({p.name for p in (root / "Tests").iterdir()}, {f"{m}.py" for m in modules})
+            expected = {f"{m}.py" for m in modules} | {"sdk_observer_host.c"}
+            self.assertEqual({p.name for p in (root / "Tests").iterdir()}, expected)
             proc = subprocess.run(
                 ["make", "check-sdk", "check-sdk-v1-hooks"], cwd=root,
                 env={"PATH": os.environ["PATH"], "HOME": td, "TMPDIR": td},

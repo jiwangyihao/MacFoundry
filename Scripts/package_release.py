@@ -140,11 +140,11 @@ def stage_release_tree(repo_root, stage_dir, include_app=None, *, binaries=OPTIO
         if src_dir.is_dir():
             _copy_tree_filtered(src_dir, stage / dname)
 
-    # The SDK documents both make checks; never ship it with empty test discovery.
+    # The two documented SDK checks need their test modules and the standalone C host.
     if (stage / "SDK").is_dir():
         tests = stage / "Tests"
         tests.mkdir(exist_ok=True)
-        for name in ("test_sdk_contract.py", "test_sdk_v1_hooks.py"):
+        for name in ("test_sdk_contract.py", "test_sdk_v1_hooks.py", "sdk_observer_host.c"):
             shutil.copy2(repo / "Tests" / name, tests / name)
 
     included_binaries = []
