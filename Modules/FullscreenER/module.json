@@ -37,7 +37,7 @@
       "relaxSizeLimits": {
         "type": "boolean",
         "default": true,
-        "description": "Release fixed width or height when its minimum equals its maximum. Keep other limits."
+        "description": "Remove finite width and height limits. Keep each minimum unless that dimension was fixed."
       }
     },
     "additionalProperties": false

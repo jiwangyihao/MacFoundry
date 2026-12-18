@@ -43,14 +43,12 @@ static int onMain(int (^operation)(void)) {
 
 static MFSizeRange effectiveRange(MFSizeRange range) {
     if ([configuration[@"relaxSizeLimits"] boolValue]) {
-        if (range.minimum.width == range.maximum.width && range.minimum.width > 0) {
-            range.minimum.width = 0;
-            range.maximum.width = FLT_MAX;
-        }
-        if (range.minimum.height == range.maximum.height && range.minimum.height > 0) {
-            range.minimum.height = 0;
-            range.maximum.height = FLT_MAX;
-        }
+        // Test each original pair before lifting its ceiling. A finite range
+        // still has a meaningful minimum; only a fixed axis loses both ends.
+        if (range.minimum.width == range.maximum.width) range.minimum.width = 0;
+        if (range.minimum.height == range.maximum.height) range.minimum.height = 0;
+        if (range.maximum.width < FLT_MAX) range.maximum.width = FLT_MAX;
+        if (range.maximum.height < FLT_MAX) range.maximum.height = FLT_MAX;
     }
     return range;
 }
@@ -251,8 +249,6 @@ static int startModule(void) {
 }
 
 static int stopModule(void) {
-    int rc = canRevertHooks();
-    if (rc) return rc;
     enabled = NO;
     for (id token in observers) [NSNotificationCenter.defaultCenter removeObserver:token];
     observers = nil;
@@ -260,10 +256,13 @@ static int stopModule(void) {
     states = nil;
     greenButtons = nil;
     mfReleaseClaims();
+    // A foreign replacement can still call our predecessor chain. Leave its
+    // trampolines alive but inert until a later disable/unload can unlink it.
+    lastError = canRevertHooks();
+    if (lastError != EW_OK) return lastError;
     revertHooks();
     while (setterCount) imp_removeBlock(setters[--setterCount].replacement);
     mfDisposeBooleanSetters();
-    lastError = EW_OK;
     return EW_OK;
 }
 
@@ -297,6 +296,7 @@ static int applyWindows(void) {
 static int configure(const char *json, BOOL activate) {
     if (!configuration) return EW_ERR_NOT_INITIALIZED;
     if (activate && enabled) return EW_ERR_ALREADY_ENABLED;
+    if (!enabled && lastError != EW_OK) return lastError; // Finish unlinking before reinstalling.
     NSDictionary *previous = configuration;
     if (json && *json) {
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];

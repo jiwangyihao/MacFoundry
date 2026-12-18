@@ -116,6 +116,7 @@ APPKIT_HOST = r'''
 #import <objc/runtime.h>
 #include <dlfcn.h>
 #include <ew_module_sdk.h>
+#include <float.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,6 +153,12 @@ APPKIT_HOST = r'''
 @implementation FixturePanel
 - (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen { (void)screen; return rect; }
 @end
+
+// A non-cooperating wrapper keeps calling the live predecessor until removed.
+static IMP previousStyle;
+static void externalStyle(NSWindow *window, SEL cmd, NSWindowStyleMask value) {
+    ((void (*)(NSWindow *, SEL, NSWindowStyleMask))previousStyle)(window, cmd, value);
+}
 
 static NSButton *green(NSWindow *window) { return [window standardWindowButton:NSWindowZoomButton]; }
 
@@ -316,6 +323,8 @@ int main(int argc, const char **argv) {
         green(reference).enabled = YES;
         FixtureState nativeRequest = capture(reference);
         [reference close];
+        Method styleSetter = class_getInstanceMethod(FixtureWindow.class, @selector(setStyleMask:));
+        IMP nativeStyle = method_getImplementation(styleSetter);
         ew_host_context_v1_t ctx = {1, sizeof(ctx), getpid(), getuid(), NSBundle.mainBundle.bundleIdentifier.UTF8String,
             argv[0], EW_CAP_OBSERVE | EW_CAP_HOOK_WINDOW | EW_CAP_CONFIG_IPC};
         Method dispatch = class_getInstanceMethod(NSApplication.class, @selector(sendAction:to:from:));
@@ -381,6 +390,33 @@ int main(int argc, const char **argv) {
         expectState(panel, palette); expectState(sheet, attached);
         show(late);
         expectUnlocked(late, pending);
+        NSSize unlimited = NSMakeSize(FLT_MAX, FLT_MAX);
+        pending.minimum = NSMakeSize(300, 200);
+        pending.maximum = NSMakeSize(500, 400);
+        late.minSize = pending.minimum;
+        late.maxSize = pending.maximum;
+        CHECK(NSEqualSizes(late.minSize, pending.minimum) && NSEqualSizes(late.maxSize, unlimited));
+        CHECK(er.configure("{\"includePanels\":true}") == EW_OK);
+        expectUnlocked(panel, palette);
+
+        previousStyle = method_setImplementation(styleSetter, (IMP)externalStyle);
+        CHECK(previousStyle != nativeStyle && er.disable() == EW_ERR_RUNTIME);
+        expectState(doc, initial); expectState(other, sibling); expectState(panel, palette);
+        expectState(sheet, attached); expectState(late, pending);
+        NSDictionary *blocked = statusOf(er);
+        CHECK([blocked[@"lastError"] intValue] == EW_ERR_RUNTIME && [blocked[@"activeHooks"] integerValue] > 0);
+        CHECK([blocked[@"metrics"][@"trackedWindows"] integerValue] == 0);
+        CHECK(er.enable(NULL) == EW_ERR_RUNTIME && er.unload() == EW_ERR_RUNTIME);
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidUpdateNotification object:doc];
+        expectState(doc, initial);
+        CHECK(method_setImplementation(styleSetter, previousStyle) == (IMP)externalStyle);
+        previousStyle = NULL;
+        if (ffsFirst) CHECK(er.disable() == EW_OK);
+        else CHECK(er.unload() == EW_OK && er.init(&ctx) == EW_OK);
+        CHECK(method_getImplementation(styleSetter) == nativeStyle && [statusOf(er)[@"activeHooks"] integerValue] == 0);
+        CHECK(er.enable("{\"includePanels\":false}") == EW_OK);
+        expectUnlocked(doc, initial);
+        CHECK(NSEqualSizes(late.minSize, pending.minimum) && NSEqualSizes(late.maxSize, unlimited));
         [late orderOut:nil];
         expectState(late, pending);
 
@@ -393,11 +429,10 @@ int main(int argc, const char **argv) {
         expectUnlocked(doc, latest);
         latest.minimum = nativeRequest.minimum;
         doc.minSize = latest.minimum;
-        CHECK(NSEqualSizes(doc.minSize, latest.minimum) && NSEqualSizes(doc.maxSize, latest.maximum));
+        CHECK(NSEqualSizes(doc.minSize, latest.minimum) && NSEqualSizes(doc.maxSize, unlimited));
         latest.maximum = nativeRequest.maximum;
         doc.maxSize = latest.maximum;
-        CHECK(doc.minSize.width < 320 && doc.maxSize.width > 320);
-        CHECK(doc.minSize.height == 170 && doc.maxSize.height == 740);
+        CHECK(doc.minSize.width < 320 && doc.minSize.height == 170 && NSEqualSizes(doc.maxSize, unlimited));
         CHECK(er.configure("{\"relaxSizeLimits\":false}") == EW_OK);
         CHECK(NSEqualSizes(doc.minSize, latest.minimum) && NSEqualSizes(doc.maxSize, latest.maximum));
         CHECK(er.configure("{\"relaxSizeLimits\":true}") == EW_OK);
@@ -422,7 +457,7 @@ int main(int argc, const char **argv) {
         CHECK(method_getImplementation(dispatch) == zoomAction);
         click(doc, 0, @selector(zoom:));
         CHECK(er.enable(NULL) == EW_OK);
-        CHECK(doc.maxSize.width > 320 && doc.maxSize.height == 740);
+        CHECK(doc.minSize.width < 320 && doc.minSize.height == 170 && NSEqualSizes(doc.maxSize, unlimited));
         click(doc, NSEventModifierFlagOption, @selector(toggleFullScreen:));
         CHECK(er.configure("{\"includePanels\":true}") == EW_OK);
         expectUnlocked(panel, palette);
