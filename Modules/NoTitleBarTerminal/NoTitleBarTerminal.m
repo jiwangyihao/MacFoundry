@@ -46,6 +46,17 @@ static void hideTitle(NSWindow *window) {
     mfClaimBits(window, @selector(titleVisibility), @selector(setTitleVisibility:), NSUIntegerMax, NSWindowTitleHidden);
 }
 
+static void finishHiddenTitlebar(NSWindow *window) {
+    [window layoutIfNeeded];
+    if (!window.representedURL || ![window standardWindowButton:NSWindowDocumentIconButton]) return;
+
+    // On Sequoia a restored proxy can survive layout until the zoom button checks
+    // full-screen eligibility. Validate now so AppKit detaches it before the
+    // vibrancy pass enumerates the titlebar's subviews, without changing Spaces.
+    NSMenuItem *toggle = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(toggleFullScreen:) keyEquivalent:@""];
+    [window validateUserInterfaceItem:toggle];
+}
+
 static NSButton *restoreDocumentProxy(NSWindow *window) {
     NSURL *url = window.representedURL;
     if (!url || window.titleVisibility != NSWindowTitleVisible || !(window.styleMask & NSWindowStyleMaskTitled))
@@ -95,7 +106,7 @@ static int ensureWordSetter(NSWindow *window, SEL getter, SEL setter) {
                 // Hiding the rebuilt title invalidates the visible-title layout above.
                 // Keep synchronous layout notifications under the same applying guard.
                 hideTitle(receiver);
-                [receiver layoutIfNeeded];
+                finishHiddenTitlebar(receiver);
             }
         } @finally {
             mfEndRequest(receiver, getter);
@@ -194,9 +205,7 @@ static int applyWindow(NSWindow *window, BOOL reconfigure) {
             hideTitle(window);
             rc = claimFlag(window, @selector(titlebarAppearsTransparent), @selector(setTitlebarAppearsTransparent:), YES);
             if (rc != EW_OK) return rc;
-            // Finish the frame rebuild before claiming replacement buttons. Otherwise
-            // Sequoia can still be changing titlebar subviews during the next vibrancy pass.
-            [window layoutIfNeeded];
+            finishHiddenTitlebar(window);
         }
         if ([configuration[@"movableByBackground"] boolValue]) {
             int rc = claimFlag(window, @selector(isMovableByWindowBackground), @selector(setMovableByWindowBackground:), YES);

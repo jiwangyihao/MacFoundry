@@ -232,14 +232,10 @@ static NSWindow *document(Class cls, NSURL *url) {
     return w;
 }
 
-#define checkChrome(...) checkChromeAt(__LINE__, __VA_ARGS__)
-static void checkChromeAt(int caller, NSWindow *w, BOOL hidden, BOOL drag, BOOL shadow) {
+static void checkChrome(NSWindow *w, BOOL hidden, BOOL drag, BOOL shadow) {
     BOOL documentWindow = [w isKindOfClass:FastPathWindow.class];
-    NSButton *proxy = nil;
     if (documentWindow || w.representedURL) {
-        proxy = hidden ? [w standardWindowButton:NSWindowDocumentIconButton] : awaitProxy(w, YES);
-        fprintf(stderr, "checkChrome caller=%d hidden=%d titleVisibility=%ld representedURL=%d proxy=%p proxy.hidden=%d\n",
-            caller, hidden, (long)w.titleVisibility, w.representedURL != nil, proxy, proxy ? proxy.hidden : -1);
+        NSButton *proxy = hidden ? [w standardWindowButton:NSWindowDocumentIconButton] : awaitProxy(w, YES);
         CHECK(w.representedURL);
         // AppKit may remove the proxy entirely when hiding a title, then rebuild it.
         CHECK(hidden ? (!proxy || proxy.hidden) : (proxy && !proxy.hidden));
@@ -313,7 +309,13 @@ int main(int argc, const char **argv) {
             CHECK([w.representedURL isEqual:urlBeforeRollback]);
             CHECK([snapshot(status, @"disabled", EW_OK)[@"activeHooks"] unsignedIntegerValue] == 0);
             checkChrome(w, NO, NO, YES);
+            // Draw the restored document, then hide it again and force a vibrancy
+            // pass before any simulated full-screen notifications or sheet teardown.
+            [w display];
             CHECK(enable("{}") == EW_OK);
+            [w display];
+            checkChrome(w, YES, YES, YES);
+            CHECK([w.representedURL isEqual:urlBeforeRollback]);
             NSDictionary *active = snapshot(status, @"enabled", EW_OK);
             const char *change = "{\"hideTitleBar\":false,\"hideShadow\":true}";
             CHECK(configure(change) == EW_ERR_RUNTIME);
