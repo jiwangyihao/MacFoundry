@@ -150,14 +150,6 @@ static NSRect desktop;
 - (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen { (void)screen; return rect; }
 - (BOOL)isMiniaturized { return self.minimizedForTest || [super isMiniaturized]; }
 @end
-@interface DocModalWindow : NoteWindow
-@end
-@implementation DocModalWindow
-@end
-@interface ModalChild : DocModalWindow
-@end
-@implementation ModalChild
-@end
 @interface ModalStyleNote : NoteWindow
 @property BOOL modalStyle;
 @end
@@ -173,13 +165,26 @@ static NSRect desktop;
 @end
 
 @interface NoteSurface : NSView
-@property(strong) NSColor *backgroundColor;
+@property(nonatomic, strong) NSColor *backgroundColor;
+@property NSUInteger subviewReads, backgroundWrites, redrawRequests;
 @property BOOL drawsBackground;
 @property(strong) NSScrollView *scroller;
 @property(strong) NSTextView *editor;
 @property(copy) NSArray *original;
 @end
 @implementation NoteSurface
+- (NSArray<__kindof NSView *> *)subviews {
+    ++_subviewReads;
+    return [super subviews];
+}
+- (void)setBackgroundColor:(NSColor *)color {
+    ++_backgroundWrites;
+    _backgroundColor = color;
+}
+- (void)setNeedsDisplay:(BOOL)flag {
+    if (flag) ++_redrawRequests;
+    [super setNeedsDisplay:flag];
+}
 @end
 
 static NSColor *color(unsigned rgb) {
@@ -363,7 +368,6 @@ int main(int argc, const char **argv) {
         NSWindow *first = note(NoteWindow.class, NSWindowStyleMaskBorderless, 1);
         NSWindow *second = note(NoteWindow.class, titled, 2);
         NSWindow *panel = note(NotePanel.class, titled, 3);
-        NSWindow *modal = note(ModalChild.class, titled, 4);
         ModalStyleNote *mask = (ModalStyleNote *)note(ModalStyleNote.class, titled, 5);
         NSWindow *floating = note(NoteWindow.class, titled, 6);
         floating.level = NSFloatingWindowLevel;
@@ -373,14 +377,15 @@ int main(int argc, const char **argv) {
         locked.original = surfaces(readOnly);
         NSWindow *parent = note(NoteWindow.class, titled, 8);
         NSWindow *sheet = note(NoteWindow.class, titled, 9);
-        for (NSWindow *window in @[first, second, panel, modal, mask, floating, readOnly, parent]) show(window);
+        for (NSWindow *window in @[first, second, panel, mask, floating, readOnly, parent]) show(window);
         mask.modalStyle = YES;
         [parent beginSheet:sheet completionHandler:nil];
         placeOffscreen(sheet);
         CHECK(sheet.isSheet && sheet.sheetParent == parent && parent.attachedSheet == sheet);
-        CHECK(panel.level == NSNormalWindowLevel && modal.level == NSNormalWindowLevel);
+        CHECK(panel.level == NSNormalWindowLevel && mask.level == NSNormalWindowLevel);
+        CHECK(mask.styleMask & NSWindowStyleMaskDocModalWindow);
         CHECK(!(first.styleMask & NSWindowStyleMaskTitled));
-        NSArray *excluded = @[panel, modal, mask, floating, readOnly, parent, sheet];
+        NSArray *excluded = @[panel, mask, floating, readOnly, parent, sheet];
         for (NSWindow *window in excluded) restored(window);
 
         void *image = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -431,6 +436,16 @@ int main(int argc, const char **argv) {
         styled(first, 0, 0xFFFFFF);
         styled(second, 0, 0xFFFFFF);
         for (NSWindow *window in excluded) restored(window);
+
+        // Repeated display updates (including caret blinks) must be passive.
+        NoteSurface *steady = (NoteSurface *)first.contentView;
+        NSUInteger reads = steady.subviewReads, writes = steady.backgroundWrites, redraws = steady.redrawRequests;
+        CHECK(reads && writes);
+        for (NSUInteger i = 0; i < 32; ++i)
+            [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidUpdateNotification object:first];
+        CHECK(steady.subviewReads == reads && steady.backgroundWrites == writes && steady.redrawRequests == redraws);
+        styled(first, 0, 0xFFFFFF);
+
         CHECK(configure("{\"preset\":\"orange\"}") == EW_OK);
         styled(first, 0xFF9500, 0);
         styled(second, 0xFF9500, 0);
@@ -515,10 +530,19 @@ int main(int argc, const char **argv) {
         styled(first, 0x05ABF0, 0xBCD012);
         styled(second, 0x05ABF0, 0xBCD012);
 
-        // The first disable must release every UI effect, even with both a
-        // cooperative successor and an unknown replacement above the chain.
+        // Changing the palette never needs to unlink hooks. Exercise both a
+        // cooperative successor and a forwarding replacement outside the chain.
         CHECK(hookClass(NSWindow.class, front, (IMP)peerOrder, &previousPeer) == EW_OK);
+        CHECK(configure("{\"preset\":\"orange\"}") == EW_OK);
+        styled(first, 0xFF9500, 0);
+        styled(second, 0xFF9500, 0);
         displaced = method_setImplementation(order, (IMP)externalOrder);
+        CHECK(displaced == (IMP)peerOrder);
+        CHECK(configure("{\"preset\":\"custom\"}") == EW_OK);
+        styled(first, 0x05ABF0, 0xBCD012);
+        styled(second, 0x05ABF0, 0xBCD012);
+        CHECK(method_getImplementation(order) == (IMP)externalOrder);
+        // Disable still has to release the entire UI before reporting blockage.
         retained = picker(colors);
         items = retained.submenu.itemArray;
         CHECK(disable() == EW_ERR_RUNTIME);

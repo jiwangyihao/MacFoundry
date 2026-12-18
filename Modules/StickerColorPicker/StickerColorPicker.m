@@ -96,8 +96,6 @@ static BOOL noteWindow(NSWindow *window, NSMutableArray *views) {
         [window isKindOfClass:NSPanel.class] || window.isSheet || window.sheetParent || window.attachedSheet ||
         (window.styleMask & NSWindowStyleMaskDocModalWindow) || window.level != NSNormalWindowLevel ||
         window.miniaturized) return NO;
-    Class modal = objc_lookUpClass("DocModalWindow");
-    if (modal && [window isKindOfClass:modal]) return NO;
     NSView *content = window.contentView;
     return collectViews(content, content, views);
 }
@@ -375,7 +373,7 @@ static int installModule(void) {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
             NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowWillCloseNotification,
-            NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification, NSWindowDidUpdateNotification,
+            NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification,
             NSWindowWillBeginSheetNotification, NSWindowDidEndSheetNotification]) {
         [observers addObject:[center addObserverForName:name object:nil queue:nil
             usingBlock:^(NSNotification *note) { windowChanged(note); }]];
@@ -451,7 +449,7 @@ static int updateConfiguration(const char *json, BOOL activating) {
             int rollback = stopModule();
             return rollback == EW_OK ? rc : rollback;
         }
-    } else if (canRevertHooks() != EW_OK) return EW_ERR_RUNTIME;
+    }
     if (patch.count) {
         NSMutableDictionary *next = [configuration mutableCopy];
         [next addEntriesFromDictionary:patch];
@@ -500,7 +498,10 @@ int ew_module_status_v1(char *out, size_t cap) {
         NSString *state = !configuration ? @"uninitialized" : blocked ? @"error" : enabled ? @"enabled" : @"disabled";
         NSWindow *window = focusedNote();
         NSString *preset = window ? [choices objectForKey:window] : configuration[@"preset"];
-        NSDictionary *metrics = @{@"styledWindowCount":@(originals.count), @"activePreset":enabled && preset ? preset : @"none",
+        NSUInteger styledCount = 0;
+        NSEnumerator *keys = originals.keyEnumerator;
+        while ([keys nextObject]) ++styledCount;
+        NSDictionary *metrics = @{@"styledWindowCount":@(styledCount), @"activePreset":enabled && preset ? preset : @"none",
                                   @"menuInstalled":@(menuRoot.menu != nil)};
         return writeJSON(@{@"state":state, @"configuration":configuration ?: @{}, @"activeHooks":@(hookCount),
                            @"lastError":@(blocked ? EW_ERR_RUNTIME : EW_OK), @"faultCount":@0, @"metrics":metrics}, out, cap);
