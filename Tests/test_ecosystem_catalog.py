@@ -79,6 +79,21 @@ class EcosystemCatalogTests(unittest.TestCase):
         unrelated = next(row for row in self.entries if 'Wowfunhappy.Goodbye' in row['bundleIds'])
         self.assertNotIn('native', unrelated)
 
+    def test_batch6_associations_keep_lightwin_separate(self):
+        entries = {row['id']: row for row in self.entries}
+        for key, directory in [('history-D10', 'BlurFocus'), ('history-D67', 'ScrollbarsOnTheLeft'),
+                               ('history-D58', 'NoTitleBarTerminal')]:
+            with self.subTest(directory=directory):
+                native = entries[key]['native']
+                manifest = json.loads((ROOT / 'Modules' / directory / 'module.json').read_bytes())
+                self.assertEqual(native['directory'], directory)
+                self.assertEqual(native['id'], manifest['id'])
+                self.assertEqual(native['group'], 'batch6-modules')
+        self.assertNotIn('native', entries['history-D43'])
+        entries['history-D43']['native'] = entries['history-D58']['native']
+        with self.assertRaisesRegex(ValueError, 'native association'):
+            validate_catalog(self.document)
+
     @unittest.skipUnless(sys.platform == 'darwin', 'requires native SwiftUI and codesign')
     def test_native_search_evidence_and_isolated_manager_import(self):
         app = ROOT / RESOURCE.parent.parent

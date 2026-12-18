@@ -339,7 +339,12 @@
       "reason": "背景材质不能等同整窗内容模糊",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.blur-focus",
+        "directory": "BlurFocus",
+        "group": "batch6-modules"
+      }
     },
     {
       "id": "history-D11",
@@ -1714,7 +1719,12 @@
       "evidenceGaps": [
         "me.choco.noTitleBarTerminal: 部分记录缺少版本",
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.no-titlebar-terminal",
+        "directory": "NoTitleBarTerminal",
+        "group": "batch6-modules"
+      }
     },
     {
       "id": "history-D59",
@@ -2003,7 +2013,12 @@
       "evidenceGaps": [
         "com.BenTrask.ScrollbarsOnTheLeft: 部分记录缺少版本",
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.scrollbars-on-the-left",
+        "directory": "ScrollbarsOnTheLeft",
+        "group": "batch6-modules"
+      }
     },
     {
       "id": "history-D71",

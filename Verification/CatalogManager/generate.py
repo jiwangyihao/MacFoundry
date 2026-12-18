@@ -34,6 +34,10 @@ MAPPINGS = {
     'history-03fc3c4d5abbf171': ('FFS', 'ffs-zoom', 'batch5-modules'),
     'history-D37-D38': ('GrayFocus', 'gray-focus', 'batch5-modules'),
     'history-D80': ('ZestyWin', 'zesty-win', 'batch5-modules'),
+    'history-D10': ('BlurFocus', 'blur-focus', 'batch6-modules'),
+    'history-D67': ('ScrollbarsOnTheLeft', 'scrollbars-on-the-left', 'batch6-modules'),
+    # lightWin (D43) inspired the shadow option, not a second native association.
+    'history-D58': ('NoTitleBarTerminal', 'no-titlebar-terminal', 'batch6-modules'),
 }
 
 # Fixture and direct SDK evidence are separate; neither is a Manager session result.
