@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.gray-focus",
+  "name": "MacFoundry GrayFocus",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libGrayFocus.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "description": "Desaturate unfocused AppKit windows with Core Image and restore color on focus.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "desaturateUnfocused": {
+        "type": "boolean",
+        "default": true
+      },
+      "saturation": {
+        "type": "number",
+        "default": 0.0,
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "includeTitlebar": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  },
+  "defaultConfig": {
+    "desaturateUnfocused": true,
+    "saturation": 0.0,
+    "includeTitlebar": true
+  }
+}
