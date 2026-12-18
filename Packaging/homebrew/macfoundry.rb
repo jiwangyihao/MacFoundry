@@ -5,9 +5,9 @@
 class Macfoundry < Formula
   desc "Modern Apple Silicon macOS plugin framework (MacForge successor), SDK v1, and Dock Zero-Slot"
   homepage "https://github.com/jiwangyihao/MacFoundry"
-  url "https://github.com/jiwangyihao/MacFoundry/releases/download/v0.3.0/MacFoundry-v0.3.0-macos-arm64.tar.gz"
-  version "0.3.0"
-  sha256 "b42967e91e2cc5db0338173d87e9fb5f63845ae3cc61733027bf72c47d93b3e5"
+  url "https://github.com/jiwangyihao/MacFoundry/releases/download/v0.4.0/MacFoundry-v0.4.0-macos-arm64.tar.gz"
+  version "0.4.0"
+  sha256 "cc5b27b7e4ed959c9d5a6dbf21106ae94ff3b4b3a1f0ee2d02884791cbe91aa3"
   license "MPL-2.0"
 
   depends_on :macos
@@ -15,7 +15,7 @@ class Macfoundry < Formula
   depends_on "python@3.12"
 
   def install
-    libexec.install %w[Scripts Runtime SDK Modules Sources Verification Native Apps WebExtensions docs LICENSE README.md README.zh-CN.md Makefile VERSION]
+    libexec.install %w[Scripts Runtime SDK Tests Modules Sources Verification Native Apps WebExtensions docs LICENSE README.md README.zh-CN.md Makefile VERSION]
     libexec.install "build" if Dir.exist?("build")
     (bin/"macfoundry").write_env_script libexec/"Scripts/macfoundry",
       MF_VENV_PYTHON: Formula["python@3.12"].opt_bin/"python3.12"
