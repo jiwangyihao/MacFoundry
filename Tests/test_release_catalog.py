@@ -1,14 +1,19 @@
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
-"""Offline catalog integrity tests using real source manifests and non-executable hash fixtures."""
+"""Offline integrity tests; every packaged image is non-executable text, never loaded."""
+import contextlib
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
+import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('release_catalog', ROOT / 'Scripts/check_release_catalog.py')
@@ -16,12 +21,13 @@ catalog_check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(catalog_check)
 
 
-class ReleaseCatalogTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
+class CatalogFixture:
+    """Shared metadata-only fixture, independent of builders, signatures and native tools."""
+
+    def __init__(self, root):
+        self.root = Path(root).resolve()
         self.path = self.root / catalog_check.RESOURCE
+        self.index = self.root / catalog_check.INDEX
         self.path.parent.mkdir(parents=True)
         self.document = {'schemaVersion': 1, 'entries': []}
         for directory in ('Afloat', 'FFS'):
@@ -40,12 +46,15 @@ class ReleaseCatalogTests(unittest.TestCase):
     def write_catalog(self, document=None):
         self.path.write_text(json.dumps(self.document if document is None else document, indent=2) + '\n')
 
-    def check(self, **kwargs):
-        return catalog_check.check_catalog(self.root, **kwargs)
-
     def snapshot(self):
-        return {str(path.relative_to(self.root)): (path.read_bytes(), path.stat().st_mtime_ns)
-                for path in self.root.rglob('*') if path.is_file()}
+        result = {}
+        for path in self.root.rglob('*'):
+            key = str(path.relative_to(self.root))
+            if path.is_symlink():
+                result[key] = (os.readlink(path), path.lstat().st_mtime_ns)
+            elif path.is_file():
+                result[key] = (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode)
+        return result
 
     def add_index(self):
         rows = []
@@ -54,10 +63,9 @@ class ReleaseCatalogTests(unittest.TestCase):
             directory = native['directory']
             source = self.root / 'Modules' / directory / 'module.json'
             manifest = json.loads(source.read_bytes())
-            package = self.root / catalog_check.INDEX.parent / directory
-            package.mkdir(parents=True)
+            package = self.index.parent / directory
+            package.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, package / 'module.json')
-            # Plain text, never executable code, signatures or verification receipts.
             image = package / manifest['entryDylib']
             image.write_bytes(b'non-executable digest fixture: ' + directory.encode() + b'\n')
             binary = hashlib.sha256(image.read_bytes()).hexdigest()
@@ -68,15 +76,123 @@ class ReleaseCatalogTests(unittest.TestCase):
                          'binarySHA256': binary,
                          'targets': [target['bundleId'] for target in manifest['targets']]})
         self.write_catalog()
-        self.index = self.root / catalog_check.INDEX
-        self.index.write_text(json.dumps({'schemaVersion': 1, 'modules': rows}))
-        return {'schemaVersion': 1, 'modules': rows}
+        index = {'schemaVersion': 1, 'modules': rows}
+        self.index.write_text(json.dumps(index))
+        return index
 
-    def test_source_only_uses_declared_identity_without_inventing_binary_evidence(self):
+    def release(self):
+        self.add_index()
+        self.version = 'v1.2.3'
+        self.prefix = f'MacFoundry-{self.version}-macos-arm64'
+        (self.root / 'VERSION').write_text('1.2.3\n')
+        self.app = self.root / 'build/manager-app/MacFoundry.app'
+        contents = self.app / 'Contents'
+        (contents / 'Resources').mkdir(parents=True)
+        (contents / 'MacOS').mkdir()
+        (contents / 'Resources/EcosystemCatalog.json').write_bytes(self.path.read_bytes())
+        (contents / 'Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': 'com.macfoundry.Manager', 'CFBundleExecutable': 'MacFoundry',
+            'CFBundleShortVersionString': '1.2.3', 'CFBundleVersion': '123'}))
+        (contents / 'MacOS/MacFoundry').write_bytes(b'non-executable App digest fixture\n')
+        self.stage = self.root / 'archive-input'
+        self.stage.mkdir()
+        for relative in (Path('Modules'), catalog_check.RESOURCE.parent, catalog_check.INDEX.parent):
+            shutil.copytree(self.root / relative, self.stage / relative)
+        shutil.copytree(self.app, self.stage / 'MacFoundry.app')
+        shutil.copyfile(self.root / 'VERSION', self.stage / 'VERSION')
+        for name in ('README.md', 'README.zh-CN.md', 'LICENSE', 'SDK/include/metadata.txt', 'Scripts/macfoundry'):
+            path = self.stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('non-executable release metadata: ' + name + '\n')
+        (self.stage / 'Scripts/ewctl').symlink_to('macfoundry')
+        # Source and packaged inputs share only inert metadata and trusted Python source.
+        for name in ('README.md', 'README.zh-CN.md', 'LICENSE'):
+            shutil.copyfile(self.stage / name, self.root / name)
+        for directory in ('Scripts', 'SDK'):
+            shutil.copytree(self.stage / directory, self.root / directory, symlinks=True)
+        for name in ('Scripts/check_release_catalog.py', 'Scripts/package_release.py'):
+            for root in (self.root, self.stage):
+                shutil.copyfile(ROOT / name, root / name)
+        for name in ('Runtime/ew_framework/__init__.py', 'Tests/test_sdk_contract.py',
+                     'Tests/test_sdk_v1_hooks.py', 'Tests/sdk_observer_host.c'):
+            for root in (self.root, self.stage):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('non-executable release dependency fixture\n')
+        self.volume = self.root / 'mounted-volume'
+        self.volume.mkdir()
+        shutil.copytree(self.stage, self.volume / 'CLI-SDK', symlinks=True,
+                        ignore=shutil.ignore_patterns('MacFoundry.app'))
+        shutil.copytree(self.app, self.volume / 'MacFoundry.app')
+        for name in ('README.md', 'README.zh-CN.md', 'LICENSE'):
+            shutil.copyfile(self.stage / name, self.volume / name)
+        self.artifacts = self.root / 'dist'
+        self.artifacts.mkdir()
+        self.archive = self.artifacts / (self.prefix + '.tar.gz')
+        self.dmg = self.artifacts / (self.prefix + '.dmg')
+        self.dmg.write_bytes(b'inert DMG identity fixture; no filesystem image\n')
+        self.pack()
+        return self
+
+    def pack(self):
+        with tarfile.open(self.archive, 'w:gz') as bundle:
+            bundle.add(self.stage, arcname=self.prefix)
+        self.sums()
+
+    def sums(self):
+        (self.artifacts / 'SHA256SUMS.txt').write_text(''.join(
+            f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n'
+            for path in sorted((self.archive, self.dmg))))
+
+    def check_release(self):
+        return catalog_check.check_release_artifacts(self.root, artifacts_dir=self.artifacts,
+                                                     version=self.version, app=self.app, dmg_root=self.volume)
+
+
+class ReleaseCatalogTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.fixture = CatalogFixture(temporary.name)
+        self.root, self.path = self.fixture.root, self.fixture.path
+        self.document, self.index = self.fixture.document, self.fixture.index
+
+    def write_catalog(self, document=None):
+        self.fixture.write_catalog(document)
+
+    def check(self, **kwargs):
+        return catalog_check.check_catalog(self.root, **kwargs)
+
+    def snapshot(self):
+        return self.fixture.snapshot()
+
+    def add_index(self):
+        return self.fixture.add_index()
+
+    def test_source_only_requires_explicit_opt_in_and_never_invents_binary_evidence(self):
         before = self.snapshot()
-        self.assertEqual(self.check(), (len(self.document['entries']), False))
+        with self.assertRaisesRegex(ValueError, 'index.json'):
+            self.check()
+        self.assertEqual(self.check(source_only=True), (len(self.document['entries']), False))
         self.assertEqual(self.document['entries'][1]['native']['id'], 'com.macfoundry.ffs-zoom')
         self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.root / 'build').exists())
+
+    def test_cli_defaults_to_strict_and_rejects_ambiguous_or_release_source_only_modes(self):
+        base = ['--repo-root', str(self.root)]
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            for flags in ([], ['--require-index']):
+                with self.subTest(flags=flags), self.assertRaises(SystemExit) as error:
+                    catalog_check.main(base + flags)
+                self.assertEqual(error.exception.code, 1)
+            self.assertEqual(catalog_check.main(base + ['--source-only']), 0)
+            for flags in (['--source-only', '--require-index'],
+                          ['--artifacts-dir', str(self.root)],
+                          ['--source-only', '--app', str(self.root / 'MacFoundry.app')]):
+                with self.subTest(flags=flags), self.assertRaises(SystemExit) as error:
+                    catalog_check.main(base + flags)
+                self.assertNotEqual(error.exception.code, 0)
+        self.assertIn('explicit source metadata only', output.getvalue())
         self.assertFalse((self.root / 'build').exists())
 
     def test_missing_extra_duplicate_and_misidentified_associations_are_rejected(self):
@@ -199,12 +315,13 @@ class ReleaseCatalogTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.check()
 
-    def test_missing_index_cannot_downgrade_partial_output_to_source_only(self):
+    def test_missing_index_cannot_downgrade_partial_output_even_with_source_only(self):
         self.add_index()
         self.index.unlink()
         before = self.snapshot()
-        with self.assertRaisesRegex(ValueError, 'index.json'):
-            self.check()
+        for source_only in (False, True):
+            with self.subTest(source_only=source_only), self.assertRaisesRegex(ValueError, 'index.json'):
+                self.check(source_only=source_only)
         self.assertEqual(self.snapshot(), before)
         self.assertFalse(self.index.exists())
 
@@ -220,9 +337,10 @@ class ReleaseCatalogTests(unittest.TestCase):
         self.index.unlink()
         self.index.symlink_to(self.index.with_name('missing.json'))
         with self.assertRaisesRegex(ValueError, 'metadata input'):
-            self.check()
+            self.check(source_only=True)
 
     def test_linked_source_or_app_resource_is_rejected(self):
+        self.add_index()
         declaration = self.root / 'Modules/FFS/module.json'
         real = declaration.with_name('declaration.json')
         declaration.rename(real)
@@ -239,12 +357,13 @@ class ReleaseCatalogTests(unittest.TestCase):
             self.check(app=app)
 
     def test_app_resource_must_equal_expected_bytes_without_any_repair(self):
+        self.add_index()
         app = self.root / 'MacFoundry.app'
         resource = app / 'Contents/Resources/EcosystemCatalog.json'
         resource.parent.mkdir(parents=True)
         resource.write_bytes(self.path.read_bytes())
         before = self.snapshot()
-        self.assertEqual(self.check(app=app), (len(self.document['entries']), False))
+        self.assertEqual(self.check(app=app), (len(self.document['entries']), True))
         self.assertEqual(self.snapshot(), before)
         for contents in (self.path.read_bytes() + b'\n', b'{"schemaVersion":1,"entries":[]}'):
             with self.subTest(contents=contents):
@@ -259,6 +378,271 @@ class ReleaseCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'metadata input'):
             self.check(app=app)
 
+
+class ReleaseArtifactTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+
+    def fixture(self, name='fixture'):
+        return CatalogFixture(self.root / name).release()
+
+    def test_existing_tar_and_mounted_volume_match_read_only_including_safe_cli_link(self):
+        fixture = self.fixture()
+        before = fixture.snapshot()
+        self.assertEqual(fixture.check_release(), (2, True))
+        self.assertEqual(fixture.snapshot(), before)
+        self.assertFalse((fixture.app / 'Contents/MacOS/MacFoundry').stat().st_mode & 0o111)
+
+    def test_final_cli_requires_every_argument_and_never_allows_source_only(self):
+        fixture = self.fixture()
+        base = ['--repo-root', str(fixture.root), '--require-index', '--app', str(fixture.app),
+                '--artifacts-dir', str(fixture.artifacts), '--version', fixture.version,
+                '--dmg-root', str(fixture.volume)]
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(catalog_check.main(base), 0)
+            for flag in ('--app', '--artifacts-dir', '--version', '--dmg-root'):
+                changed = base.copy()
+                position = changed.index(flag)
+                del changed[position:position + 2]
+                with self.subTest(flag=flag), self.assertRaises(SystemExit) as error:
+                    catalog_check.main(changed)
+                self.assertEqual(error.exception.code, 2)
+            changed = [value for value in base if value != '--require-index'] + ['--source-only']
+            with self.assertRaises(SystemExit) as error:
+                catalog_check.main(changed)
+            self.assertEqual(error.exception.code, 2)
+
+    def test_source_tar_and_mounted_cli_each_require_complete_index_and_files(self):
+        for location in ('source', 'tar', 'volume'):
+            for missing in ('tree', 'index.json', 'FFS/module.json', 'FFS/libFFS.dylib'):
+                with self.subTest(location=location, missing=missing):
+                    fixture = self.fixture(location + '-' + missing.replace('/', '-'))
+                    root = {'source': fixture.root, 'tar': fixture.stage,
+                            'volume': fixture.volume / 'CLI-SDK'}[location]
+                    path = root / catalog_check.INDEX.parent
+                    if missing == 'tree':
+                        shutil.rmtree(path)
+                    else:
+                        (path / missing).unlink()
+                    if location == 'tar':
+                        fixture.pack()
+                    before = fixture.snapshot()
+                    with self.assertRaisesRegex(ValueError, 'metadata input'):
+                        fixture.check_release()
+                    self.assertEqual(fixture.snapshot(), before)
+
+    def test_actual_package_hashes_are_checked_in_tar_and_mounted_cli(self):
+        for location in ('tar', 'volume'):
+            for name in ('module.json', 'libFFS.dylib'):
+                with self.subTest(location=location, name=name):
+                    fixture = self.fixture(location + '-' + name)
+                    root = fixture.stage if location == 'tar' else fixture.volume / 'CLI-SDK'
+                    path = root / catalog_check.INDEX.parent / 'FFS' / name
+                    path.write_bytes(path.read_bytes() + b'tampered\n')
+                    if location == 'tar':
+                        fixture.pack()
+                    with self.assertRaisesRegex(ValueError, 'Stale packaged|does not match file'):
+                        fixture.check_release()
+
+    def test_mounted_sdk_payload_and_app_bytes_or_modes_cannot_differ_from_tar_or_signed_input(self):
+        for location, name, change in (
+                ('volume/CLI-SDK', 'SDK/include/metadata.txt', 'bytes'),
+                ('volume', 'MacFoundry.app/Contents/MacOS/MacFoundry', 'bytes'),
+                ('volume', 'MacFoundry.app/Contents/MacOS/MacFoundry', 'mode'),
+                ('tar', 'MacFoundry.app/Contents/MacOS/MacFoundry', 'bytes'),
+                ('volume/CLI-SDK', 'unexpected.txt', 'bytes')):
+            with self.subTest(location=location, name=name, change=change):
+                fixture = self.fixture(str(len(list(self.root.iterdir()))))
+                root = fixture.stage if location == 'tar' else fixture.volume
+                if location == 'volume/CLI-SDK':
+                    root /= 'CLI-SDK'
+                path = root / name
+                if change == 'mode':
+                    path.chmod(0o755)
+                else:
+                    path.write_bytes(b'different metadata payload\n')
+                if location == 'tar':
+                    fixture.pack()
+                with self.assertRaisesRegex(ValueError, 'differs'):
+                    fixture.check_release()
+
+    def test_versions_and_app_catalogs_must_match_without_repair(self):
+        for location in ('source', 'tar', 'volume'):
+            for field in ('version', 'catalog', 'release-version'):
+                with self.subTest(location=location, field=field):
+                    fixture = self.fixture(location + '-' + field)
+                    root = {'source': fixture.root, 'tar': fixture.stage,
+                            'volume': fixture.volume / 'CLI-SDK'}[location]
+                    app = {'source': fixture.app, 'tar': fixture.stage / 'MacFoundry.app',
+                           'volume': fixture.volume / 'MacFoundry.app'}[location]
+                    if field == 'version':
+                        path = app / 'Contents/Info.plist'
+                        info = plistlib.loads(path.read_bytes())
+                        info['CFBundleShortVersionString'] = '9.9.9'
+                        path.write_bytes(plistlib.dumps(info))
+                    elif field == 'catalog':
+                        path = app / 'Contents/Resources/EcosystemCatalog.json'
+                        path.write_bytes(path.read_bytes() + b'\n')
+                    else:
+                        (root / 'VERSION').write_text('9.9.9\n')
+                    if location == 'tar':
+                        fixture.pack()
+                    before = fixture.snapshot()
+                    with self.assertRaisesRegex(ValueError, 'version|VERSION|never repair'):
+                        fixture.check_release()
+                    self.assertEqual(fixture.snapshot(), before)
+
+    def test_checksum_manifest_requires_both_existing_nonempty_artifacts_and_exact_digests(self):
+        for change in ('missing-tar', 'missing-dmg', 'empty-tar', 'empty-dmg', 'changed-tar', 'changed-dmg',
+                       'missing-sums', 'missing-row', 'extra-row', 'duplicate', 'wrong-digest', 'unsafe-name'):
+            with self.subTest(change=change):
+                fixture = self.fixture(change)
+                sums = fixture.artifacts / 'SHA256SUMS.txt'
+                lines = sums.read_text().splitlines(keepends=True)
+                if change.startswith(('missing-', 'empty-', 'changed-')) and change.rsplit('-', 1)[-1] in ('tar', 'dmg'):
+                    path = fixture.archive if change.endswith('-tar') else fixture.dmg
+                    if change.startswith('missing-'):
+                        path.unlink()
+                    else:
+                        path.write_bytes(b'' if change.startswith('empty-') else b'changed bytes')
+                elif change == 'missing-sums':
+                    sums.unlink()
+                elif change == 'missing-row':
+                    sums.write_text(lines[0])
+                elif change == 'extra-row':
+                    sums.write_text(''.join(lines) + '0' * 64 + '  extra.tar.gz\n')
+                elif change == 'duplicate':
+                    sums.write_text(''.join(lines) + lines[0])
+                elif change == 'wrong-digest':
+                    sums.write_text('0' * 64 + lines[0][64:] + lines[1])
+                else:
+                    sums.write_text('0' * 64 + '  ../outside\n' + lines[1])
+                with self.assertRaises(ValueError):
+                    fixture.check_release()
+
+    def test_release_index_bytes_must_match_checked_source_even_if_semantically_equal(self):
+        fixture = self.fixture()
+        for root in (fixture.stage, fixture.volume / 'CLI-SDK'):
+            index = root / catalog_check.INDEX
+            index.write_bytes(index.read_bytes() + b'\n')
+        fixture.pack()
+        with self.assertRaisesRegex(ValueError, 'index differs'):
+            fixture.check_release()
+
+    def test_archive_paths_links_duplicates_and_special_files_never_escape_temporary_unpacking(self):
+        attacks = ('parent', 'absolute', 'backslash', 'dot', 'other-root', 'duplicate', 'symlink',
+                   'hardlink', 'directory-link', 'fifo', 'device', 'truncated')
+        for attack in attacks:
+            with self.subTest(attack=attack):
+                fixture = self.fixture(attack)
+                outside = self.root / 'outside'
+                if attack == 'truncated':
+                    fixture.archive.write_bytes(b'not a gzip archive')
+                else:
+                    with tarfile.open(fixture.archive, 'w:gz') as bundle:
+                        root = tarfile.TarInfo(fixture.prefix)
+                        root.type = tarfile.DIRTYPE
+                        bundle.addfile(root)
+                        member = tarfile.TarInfo(fixture.prefix + '/payload')
+                        if attack == 'parent':
+                            member.name = fixture.prefix + '/../../outside'
+                        elif attack == 'absolute':
+                            member.name = str(outside)
+                        elif attack == 'backslash':
+                            member.name = fixture.prefix + '/..\\outside'
+                        elif attack == 'dot':
+                            member.name = fixture.prefix + '/./payload'
+                        elif attack == 'other-root':
+                            member.name = 'unrelated/payload'
+                        elif attack == 'duplicate':
+                            bundle.addfile(member, io.BytesIO())
+                        elif attack in ('symlink', 'directory-link'):
+                            member.type = tarfile.SYMTYPE
+                            member.linkname = '../../outside' if attack == 'symlink' else '.'
+                        elif attack == 'hardlink':
+                            member.type = tarfile.LNKTYPE
+                            member.linkname = fixture.prefix + '/VERSION'
+                        elif attack == 'fifo':
+                            member.type = tarfile.FIFOTYPE
+                        elif attack == 'device':
+                            member.type = tarfile.CHRTYPE
+                        bundle.addfile(member, io.BytesIO() if member.isfile() else None)
+                        if attack == 'directory-link':
+                            bundle.addfile(tarfile.TarInfo(fixture.prefix + '/payload/child'), io.BytesIO())
+                fixture.sums()
+                before = fixture.snapshot()
+                with self.assertRaises((ValueError, tarfile.TarError)):
+                    fixture.check_release()
+                self.assertFalse(outside.exists())
+                self.assertEqual(fixture.snapshot(), before)
+
+    def test_mounted_payload_links_cannot_reach_outside_cli_sdk(self):
+        fixture = self.fixture()
+        path = fixture.volume / 'CLI-SDK/Scripts/ewctl'
+        path.unlink()
+        path.symlink_to(fixture.stage / 'Scripts/macfoundry')
+        with self.assertRaisesRegex(ValueError, 'Unsafe release link'):
+            fixture.check_release()
+
+
+    def test_explicit_root_aliases_and_aliased_temporary_directory_use_physical_roots(self):
+        fixture = self.fixture()
+        alias = self.root / 'tmp-alias'
+        alias.symlink_to(fixture.root, target_is_directory=True)
+        self.assertEqual(catalog_check.check_release_artifacts(
+            alias, artifacts_dir=alias / 'dist', version=fixture.version,
+            app=alias / 'build/manager-app/MacFoundry.app', dmg_root=alias / 'mounted-volume'), (2, True))
+        original = tempfile.TemporaryDirectory
+        with mock.patch.object(catalog_check.tempfile, 'TemporaryDirectory',
+                               side_effect=lambda **kwargs: original(dir=alias, **kwargs)):
+            self.assertEqual(fixture.check_release(), (2, True))
+        linked = fixture.volume / 'CLI-SDK' / catalog_check.INDEX.parent / 'FFS'
+        shutil.rmtree(linked)
+        linked.symlink_to(fixture.root / catalog_check.INDEX.parent / 'FFS', target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'linked|metadata input'):
+            fixture.check_release()
+
+    def test_unindexed_source_or_packaged_output_is_rejected_even_when_both_packages_match(self):
+        for change in ('extra-file', 'extra-module', 'source-and-package-extra'):
+            with self.subTest(change=change):
+                fixture = self.fixture(change)
+                roots = [fixture.stage, fixture.volume / 'CLI-SDK']
+                if change == 'source-and-package-extra':
+                    roots.append(fixture.root)
+                for root in roots:
+                    extra = root / catalog_check.INDEX.parent
+                    if change == 'extra-module':
+                        extra /= 'Unindexed/module.json'
+                        extra.parent.mkdir()
+                    else:
+                        extra /= 'FFS/unindexed.dylib'
+                    extra.write_bytes(b'inert unindexed payload\n')
+                fixture.pack()
+                with self.assertRaisesRegex(ValueError, 'Unindexed'):
+                    fixture.check_release()
+
+    def test_matching_packages_cannot_share_extra_modules_files_or_missing_runtime_dependencies(self):
+        for change in ('extra-module', 'extra-runtime-file', 'missing-runtime', 'missing-cli', 'missing-sdk'):
+            with self.subTest(change=change):
+                fixture = self.fixture(change)
+                for root in (fixture.stage, fixture.volume / 'CLI-SDK'):
+                    if change.startswith('extra-'):
+                        name = 'Modules/Unlisted/payload.dylib' if change == 'extra-module' else 'Runtime/extra.py'
+                        path = root / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(b'inert unlisted payload\n')
+                    else:
+                        name = {'missing-runtime': 'Runtime/ew_framework/__init__.py',
+                                'missing-cli': 'Scripts/macfoundry',
+                                'missing-sdk': 'SDK/include/metadata.txt'}[change]
+                        (root / name).unlink()
+                        if change == 'missing-cli':
+                            (root / 'Scripts/ewctl').unlink()
+                fixture.pack()
+                with self.assertRaisesRegex(ValueError, 'Release payload/source differs'):
+                    fixture.check_release()
 
 if __name__ == '__main__':
     unittest.main()
