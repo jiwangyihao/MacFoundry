@@ -57,6 +57,11 @@ jobs:
           python3 -m unittest discover -s Tests -p test_batch2_modules.py -v
           python3 -m unittest discover -s Tests -p test_batch3_modules.py -v
           python3 -m unittest discover -s Tests -p test_host_specific_modules.py -v
+          python3 -m unittest discover -s Tests -p test_screenshot_diff.py -v
+          python3 -m unittest discover -s Tests -p test_batch5_goodbye.py -v
+          python3 -m unittest discover -s Tests -p test_batch5_ffs.py -v
+          python3 -m unittest discover -s Tests -p test_batch5_grayfocus.py -v
+          python3 -m unittest discover -s Tests -p test_batch5_zestywin.py -v
           python3 -m unittest discover -s Tests -p test_real_host_menu.py -v
           python3 -m unittest discover -s Tests -p test_real_host_window_match.py -v
           python3 -m unittest discover -s Tests -p test_real_host_spaces.py -v
@@ -104,5 +109,11 @@ jobs:
           python3 -m unittest discover -s Tests -p test_menubar_app.py -v
           python3 -m unittest discover -s Tests -p test_finder_sync.py -v
           python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
+          python3 -m unittest discover -s Tests -p test_screenshot_diff.py -v
+          python3 -m unittest discover -s Tests -p test_batch5_goodbye.py -v
+          python3 -m unittest discover -s Tests -p test_batch5_ffs.py -v
+          python3 -m unittest discover -s Tests -p test_batch5_grayfocus.py -v
+          python3 -m unittest discover -s Tests -p test_batch5_zestywin.py -v
+          python3 -m unittest discover -s Tests -p test_ecosystem_catalog.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
           ruby -c Packaging/homebrew/macfoundry.rb

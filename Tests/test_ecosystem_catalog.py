@@ -67,6 +67,18 @@ class EcosystemCatalogTests(unittest.TestCase):
         self.assertEqual(self.named('PaintCan')['priority'], 'P1')
         self.assertEqual(self.named('MenuFinder')['bundleIds'], [])
 
+    def test_batch5_associations_distinguish_unrelated_goodbye_projects(self):
+        entries = {row['id']: row for row in self.entries}
+        for key, directory in [('history-D36', 'Goodbye'), ('history-03fc3c4d5abbf171', 'FFS'),
+                               ('history-D37-D38', 'GrayFocus'), ('history-D80', 'ZestyWin')]:
+            with self.subTest(directory=directory):
+                native = entries[key]['native']
+                manifest = json.loads((ROOT / 'Modules' / directory / 'module.json').read_bytes())
+                self.assertEqual(native['directory'], directory)
+                self.assertEqual(native['id'], manifest['id'])
+        unrelated = next(row for row in self.entries if 'Wowfunhappy.Goodbye' in row['bundleIds'])
+        self.assertNotIn('native', unrelated)
+
     @unittest.skipUnless(sys.platform == 'darwin', 'requires native SwiftUI and codesign')
     def test_native_search_evidence_and_isolated_manager_import(self):
         app = ROOT / RESOURCE.parent.parent

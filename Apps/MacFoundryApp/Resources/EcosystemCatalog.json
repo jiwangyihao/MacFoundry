@@ -1019,7 +1019,12 @@
       "reason": "可监听窗口生命周期并走正常退出协商；需显式选择，非后台保活",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.goodbye",
+        "directory": "Goodbye",
+        "group": "batch5-modules"
+      }
     },
     {
       "id": "history-D37-D38",
@@ -1065,7 +1070,12 @@
       "reason": "对实时整窗去色需要验证合成效果，非调透明度",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.gray-focus",
+        "directory": "GrayFocus",
+        "group": "batch5-modules"
+      }
     },
     {
       "id": "history-D40",
@@ -2343,7 +2353,12 @@
       "reason": "不透明或自绘层不保证还原；标准背景可先用 NSVisualEffectView",
       "evidenceGaps": [
         "上游授权待核实"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.zesty-win",
+        "directory": "ZestyWin",
+        "group": "batch5-modules"
+      }
     },
     {
       "id": "history-26fb67f69a059716",
@@ -2945,7 +2960,12 @@
       "evidenceGaps": [
         "未核实历史版本",
         "原始 bundle ID 未知"
-      ]
+      ],
+      "native": {
+        "id": "com.macfoundry.ffs-zoom",
+        "directory": "FFS",
+        "group": "batch5-modules"
+      }
     },
     {
       "id": "history-5a57a82e06ac5ec7",

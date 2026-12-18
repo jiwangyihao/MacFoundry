@@ -14,22 +14,26 @@ sys.path.insert(0, str(ROOT / 'Runtime'))
 from ew_framework.catalog import RESOURCE, validate_catalog
 
 
-# Explicitly reviewed associations, not a name-based match against installed software.
+# Bind reviewed history IDs, not display names: two unrelated projects are called Goodbye.
 MAPPINGS = {
-    'GlobalNoWindowTitle': ('WindowTitleHider', 'window-title-hider', 'classic-window-modules'),
-    'GlobalNoWindowIcon': ('WindowIconHider', 'window-icon-hider', 'classic-window-modules'),
-    'noShadows': ('NoShadows', 'no-shadows', 'classic-window-modules'),
-    'MEMiniMe': ('MEMiniMe', 'memini-me', 'batch2-modules'),
-    'StopStoplightLight': ('StopStoplightLight', 'stop-stoplight-light', 'batch2-modules'),
-    'LessWidgets': ('LessWidgets', 'less-widgets', 'batch2-modules'),
-    'winBuddy': ('WinBuddy', 'win-buddy', 'batch2-modules'),
-    'Afloat': ('Afloat', 'afloat', 'batch3-modules'),
-    'AfloatX': ('AfloatX', 'afloat-x', 'batch3-modules'),
-    'moreMenu': ('MoreMenu', 'more-menu', 'batch3-modules'),
-    'MenuFinder': ('MenuFinder', 'menu-finder', 'batch3-modules'),
-    'TerminalCopyOnSelect': ('TerminalCopyOnSelect', 'terminal-copy-on-select', 'host-specific-modules'),
-    'PreviewNoSidebar': ('PreviewNoSidebar', 'preview-no-sidebar', 'host-specific-modules'),
-    'colorfulSidebar': ('FinderSidebar', 'finder-sidebar', 'host-specific-modules'),
+    'history-D35': ('WindowTitleHider', 'window-title-hider', 'classic-window-modules'),
+    'history-D34': ('WindowIconHider', 'window-icon-hider', 'classic-window-modules'),
+    'history-D54': ('NoShadows', 'no-shadows', 'classic-window-modules'),
+    'history-D44': ('MEMiniMe', 'memini-me', 'batch2-modules'),
+    'history-04f99bf18f54087c': ('StopStoplightLight', 'stop-stoplight-light', 'batch2-modules'),
+    'history-477e1042a6b8b346': ('LessWidgets', 'less-widgets', 'batch2-modules'),
+    'history-D78': ('WinBuddy', 'win-buddy', 'batch2-modules'),
+    'history-D02': ('Afloat', 'afloat', 'batch3-modules'),
+    'history-D03': ('AfloatX', 'afloat-x', 'batch3-modules'),
+    'history-D47-D48': ('MoreMenu', 'more-menu', 'batch3-modules'),
+    'history-06860af5a1fc771f': ('MenuFinder', 'menu-finder', 'batch3-modules'),
+    'history-D73': ('TerminalCopyOnSelect', 'terminal-copy-on-select', 'host-specific-modules'),
+    'history-D63': ('PreviewNoSidebar', 'preview-no-sidebar', 'host-specific-modules'),
+    'history-D18-D19': ('FinderSidebar', 'finder-sidebar', 'host-specific-modules'),
+    'history-D36': ('Goodbye', 'goodbye', 'batch5-modules'),
+    'history-03fc3c4d5abbf171': ('FFS', 'ffs-zoom', 'batch5-modules'),
+    'history-D37-D38': ('GrayFocus', 'gray-focus', 'batch5-modules'),
+    'history-D80': ('ZestyWin', 'zesty-win', 'batch5-modules'),
 }
 
 # Fixture and direct SDK evidence are separate; neither is a Manager session result.
@@ -173,8 +177,8 @@ def generate(plan, sources, summary):
                         priority=priority[0] if priority else None,
                         reason=reason[3:] if priority else reason,
                         evidenceGaps=gaps)
-            if kind == 'candidate' and name in MAPPINGS:
-                directory, suffix, group = MAPPINGS[name]
+            if kind == 'candidate' and key in MAPPINGS:
+                directory, suffix, group = MAPPINGS[key]
                 native = dict(id='com.macfoundry.' + suffix, directory=directory, group=group)
                 if directory in FIXTURE_DIGESTS:
                     manifest, binary = FIXTURE_DIGESTS[directory]

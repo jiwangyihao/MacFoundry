@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.4.1" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.5.0" width="420" />
 </h1>
 
 <p>
@@ -25,16 +25,18 @@
 - **核心特性**：MacFoundry.app 在同一窗口中汇集了模块列表、环境诊断和活动日志。
 - **逐目标准入**：查看当前二进制已获哪些应用的批准。部分批准不等于全部批准，开关表示启用意图，不代表已经运行。
 - **插件 SDK**：用 C、Objective-C 或 Swift 构建 ABI v1 模块。[Afloat](Modules/Afloat) 和 [Win Buddy](Modules/WinBuddy) 同时声明「文本编辑」和「预览」两个目标；[Preview No Sidebar](Modules/PreviewNoSidebar) 专用于「预览」。
+- **第五批模块（Batch 5）**：[Goodbye](Modules/Goodbye) 在最后一个文档窗口关闭后请求应用退出；[FFS](Modules/FFS) 让绿色按钮执行缩放；[GrayFocus](Modules/GrayFocus) 降低非活动窗口的饱和度；[ZestyWin](Modules/ZestyWin) 为窗口添加半透明背景。
+- **截图校验**：[Verification/ScreenshotDiff/assert_diff.py](Verification/ScreenshotDiff/assert_diff.py) 可比较已有 PNG，也可用三张图检查效果是否生效、卸载后是否恢复。
 
 > **系统要求：** Apple Silicon Mac，macOS 14 或更高版本。离线 SDK 自检无需更改 SIP 或 Authenticated Root。部分系统宿主模块需要比 macOS 默认值更宽松的 SIP 配置。声明目标不等于已验证兼容。
 
 ## 安装与使用
 
-**DMG** — 下载 [MacFoundry-v0.4.1-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.4.1)，将 `MacFoundry.app` 拖入 `/Applications`。App 是管理器，CLI 和 SDK 位于镜像的 `CLI-SDK` 目录。首次安装且没有现有运行时或 Homebrew 安装时，先将该目录复制到标准位置，再打开管理器：
+**DMG** — 下载 [MacFoundry-v0.5.0-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.5.0)，将 `MacFoundry.app` 拖入 `/Applications`。App 是管理器，CLI 和 SDK 位于镜像的 `CLI-SDK` 目录。首次安装且没有现有运行时或 Homebrew 安装时，先将该目录复制到标准位置，再打开管理器：
 
 ```sh
 root="$HOME/.local/share/MacFoundry"
-mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.4.1/CLI-SDK" "$root/runtime"
+mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.5.0/CLI-SDK" "$root/runtime"
 ```
 
 **Homebrew**
