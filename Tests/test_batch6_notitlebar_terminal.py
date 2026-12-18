@@ -97,6 +97,7 @@ class NoTitleBarTerminalTests(unittest.TestCase):
                     }))
                     subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", arch, "-mmacosx-version-min=14.0",
                                     "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "SDK/include",
+                                    "-I", ROOT / "Modules/NoShadows",
                                     "-x", "objective-c", "-", "-framework", "AppKit", "-o", binary],
                                    input=APPKIT_HOST, text=True, check=True)
                     subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
@@ -112,6 +113,7 @@ APPKIT_HOST = r'''
 #include <ew_module_sdk.h>
 #include <string.h>
 #include <unistd.h>
+#include "CooperativeHooks.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); } } while (0)
 #define LOAD(fn) __typeof__(&ew_module_##fn##_v1) fn = dlsym(image, "ew_module_" #fn "_v1"); CHECK(fn)
@@ -122,6 +124,65 @@ APPKIT_HOST = r'''
 @implementation OffscreenWindow
 - (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen { (void)screen; return rect; }
 @end
+
+// Same-value writes never reach NSWindow. They must still survive unload.
+@interface FastPathWindow : OffscreenWindow
+@property NSUInteger shadowReads;
+@end
+@implementation FastPathWindow
+- (void)setStyleMask:(NSWindowStyleMask)mask {
+    if (mask != self.styleMask) [super setStyleMask:mask];
+}
+- (void)setTitleVisibility:(NSWindowTitleVisibility)value {
+    if (value != self.titleVisibility) [super setTitleVisibility:value];
+}
+- (BOOL)hasShadow { ++_shadowReads; return [super hasShadow]; }
+- (void)setHasShadow:(BOOL)value { if (self.hasShadow != value) [super setHasShadow:value]; }
+@end
+
+@interface AuxiliaryWindow : OffscreenWindow
+@end
+@implementation AuxiliaryWindow
+- (void)setMovableByWindowBackground:(BOOL)value {
+    if (self.movableByWindowBackground != value) [super setMovableByWindowBackground:value];
+}
+@end
+
+static IMP priorShadow, priorMovement;
+static void forwardFlag(NSWindow *window, SEL cmd, BOOL value) {
+    IMP prior = cmd == @selector(setHasShadow:) ? priorShadow : priorMovement;
+    ((void (*)(NSWindow *, SEL, BOOL))prior)(window, cmd, value);
+}
+
+// A third party replacing a cooperating setter breaks the chain. The SDK must
+// refuse a new claim on that selector without destroying other active claims.
+static Method interruptChain(Class cls, SEL setter, IMP *previous) {
+    CHECK(hookClass(cls, setter, (IMP)forwardFlag, previous) == EW_OK);
+    Method method = class_getInstanceMethod(cls, setter);
+    CHECK(method_setImplementation(method, *previous) == (IMP)forwardFlag);
+    return method;
+}
+
+static NSDictionary *snapshot(__typeof__(&ew_module_status_v1) status, NSString *state, int error) {
+    char buffer[16384];
+    CHECK(status(buffer, sizeof(buffer)) == EW_OK);
+    NSDictionary *data = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:buffer length:strlen(buffer)]
+        options:0 error:NULL];
+    CHECK([data[@"state"] isEqual:state] && [data[@"lastError"] isEqual:@(error)]);
+    return data;
+}
+
+static NSDictionary *windowRow(NSDictionary *data, NSWindow *window) {
+    for (NSDictionary *row in data[@"metrics"][@"windows"])
+        if ([row[@"windowNumber"] isEqual:@(window.windowNumber)]) return row;
+    return nil;
+}
+
+static NSArray *appearance(NSWindow *w) {
+    return @[@(w.styleMask), @(w.titleVisibility), @(w.titlebarAppearsTransparent),
+        @(w.movableByWindowBackground), @(w.hasShadow), @([w standardWindowButton:NSWindowCloseButton].hidden),
+        @([w standardWindowButton:NSWindowMiniaturizeButton].hidden), @([w standardWindowButton:NSWindowZoomButton].hidden)];
+}
 
 static const NSWindowStyleMask documentStyle = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
     NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
@@ -169,10 +230,19 @@ int main(int argc, const char **argv) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSWindow setAllowsAutomaticWindowTabbing:NO];
-        NSWindow *w = document(OffscreenWindow.class);
+        FastPathWindow *w = (FastPathWindow *)document(FastPathWindow.class);
         NSURL *directory = [NSURL fileURLWithPath:NSHomeDirectory() isDirectory:YES];
         w.representedURL = directory;
         [w standardWindowButton:NSWindowDocumentIconButton].hidden = NO;
+        NSWindow *floating = document(AuxiliaryWindow.class);
+        floating.level = NSFloatingWindowLevel;
+        NSWindow *parent = document(OffscreenWindow.class);
+        NSWindow *sheet = document(OffscreenWindow.class);
+        [sheet orderOut:nil];
+        sheet.animationBehavior = NSWindowAnimationBehaviorNone;
+        [parent beginSheet:sheet completionHandler:nil];
+        CHECK(sheet.isSheet && ![sheet isKindOfClass:NSPanel.class]);
+        NSArray *sheetBefore = appearance(sheet), *floatingBefore = appearance(floating);
         NSWindow *panel = document(NSPanel.class);
         checkChrome(w, NO, NO, YES);
         NSView *content = w.contentView;
@@ -204,8 +274,49 @@ int main(int argc, const char **argv) {
             CHECK(init(&ctx) == EW_OK);
             CHECK(enable("{\"hideTitleBar\":1}") == EW_ERR_INVALID_ARG);
             checkChrome(w, NO, NO, YES);
+            Method order = class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:));
+            IMP beforeOrder = method_getImplementation(order);
+            Method shadow = interruptChain(FastPathWindow.class, @selector(setHasShadow:), &priorShadow);
+            CHECK(enable("{\"hideShadow\":true}") == EW_ERR_RUNTIME);
+            CHECK([snapshot(status, @"disabled", EW_OK)[@"activeHooks"] unsignedIntegerValue] == 0);
+            checkChrome(w, NO, NO, YES);
+            CHECK(enable("{}") == EW_OK);
+            NSDictionary *active = snapshot(status, @"enabled", EW_OK);
+            const char *change = "{\"hideTitleBar\":false,\"hideShadow\":true}";
+            CHECK(configure(change) == EW_ERR_RUNTIME);
+            NSDictionary *restored = snapshot(status, @"enabled", EW_OK);
+            CHECK([restored[@"configuration"] isEqual:active[@"configuration"]]);
+            checkChrome(w, YES, YES, YES);
+            // A newly eligible window can independently reject the rollback.
+            Method motion = interruptChain(AuxiliaryWindow.class, @selector(setMovableByWindowBackground:), &priorMovement);
+            floating.level = NSNormalWindowLevel;
+            CHECK(configure(change) == EW_ERR_RUNTIME);
+            NSDictionary *degraded = snapshot(status, @"error", EW_ERR_RUNTIME);
+            CHECK([degraded[@"configuration"] isEqual:active[@"configuration"]]);
+            checkChrome(w, YES, YES, YES);
+            checkChrome(floating, NO, NO, YES);
+            method_setImplementation(motion, (IMP)forwardFlag);
+            method_setImplementation(shadow, (IMP)forwardFlag);
+            CHECK(canRevertHooks() == EW_OK);
+            revertHooks();
+            CHECK(configure("{}") == EW_OK);
+            snapshot(status, @"enabled", EW_OK);
+            checkChrome(floating, YES, YES, YES);
+            floating.level = NSFloatingWindowLevel;
+            [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidUpdateNotification object:floating];
+            CHECK([appearance(floating) isEqual:floatingBefore]);
+            IMP installedOrder = method_setImplementation(order, beforeOrder);
+            CHECK(disable() == EW_ERR_RUNTIME);
+            snapshot(status, @"error", EW_ERR_RUNTIME);
+            checkChrome(w, NO, NO, YES);
+            CHECK(enable(NULL) == EW_ERR_RUNTIME);
+            method_setImplementation(order, installedOrder);
+            CHECK(disable() == EW_OK);
+            snapshot(status, @"disabled", EW_OK);
             CHECK(enable("{}") == EW_OK);
             checkChrome(w, YES, YES, YES);
+            NSDictionary *row = windowRow(snapshot(status, @"enabled", EW_OK), w);
+            CHECK([row[@"hiddenButtons"] isEqual:@3] && [row[@"documentIconHidden"] isEqual:@YES]);
             CHECK(w.contentView == content);
             [w setContentSize:NSMakeSize(550, 310)];
             CHECK(w.contentView == content && NSWidth(content.bounds) == 550);
@@ -218,8 +329,20 @@ int main(int argc, const char **argv) {
             checkChrome(w, YES, NO, NO);
             CHECK(panel.styleMask == documentStyle && panel.hasShadow && panel.titleVisibility == NSWindowTitleVisible);
             CHECK(!panel.titlebarAppearsTransparent && !panel.movableByWindowBackground);
+            CHECK(sheet.isSheet && [appearance(sheet) isEqual:sheetBefore]);
+            CHECK([appearance(floating) isEqual:floatingBefore]);
+            NSDictionary *current = snapshot(status, @"enabled", EW_OK);
+            CHECK(!windowRow(current, sheet) && !windowRow(current, floating) && !windowRow(current, panel));
             CHECK(configure("{\"hideTitleBar\":false}") == EW_OK);
             checkChrome(w, NO, NO, NO);
+            row = windowRow(snapshot(status, @"enabled", EW_OK), w);
+            CHECK([row[@"hiddenButtons"] isEqual:@0] && [row[@"documentIconHidden"] isEqual:@NO]);
+            NSUInteger reads = w.shadowReads;
+            for (int i = 0; i < 32; ++i)
+                [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidUpdateNotification object:w];
+            CHECK(w.shadowReads == reads && !w.hasShadow);
+            w.hasShadow = YES;
+            CHECK(!w.hasShadow);
             CHECK(configure("{\"hideShadow\":false,\"hideTitleBar\":true,\"movableByBackground\":true}") == EW_OK);
             checkChrome(w, YES, YES, YES);
             // Exercise the transition without switching the user's active Space.
@@ -232,6 +355,10 @@ int main(int argc, const char **argv) {
             CHECK(disable() == EW_OK);
             checkChrome(w, NO, NO, YES);
             CHECK([w.representedURL isEqual:directory]);
+            [parent endSheet:sheet];
+            [sheet close];
+            [parent close];
+            [floating close];
             NSButton *originalProxy = [w standardWindowButton:NSWindowDocumentIconButton];
             CHECK(enable(NULL) == EW_OK);
             NSWindow *other = document(OffscreenWindow.class);
@@ -285,7 +412,7 @@ int main(int argc, const char **argv) {
         checkChrome(w, NO, NO, YES);
         [w close];
         [panel close];
-        printf("NoTitleBarTerminal %s: tabs, resize, drag, shadow and host changes restored; stillResident=false\n", argv[2]);
+        printf("NoTitleBarTerminal %s: sheets, levels, rollback, overrides, proxy, shadow, tabs and resize passed; stillResident=false\n", argv[2]);
     }
     return 0;
 }

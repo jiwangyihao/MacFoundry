@@ -27,7 +27,9 @@ static NSDictionary *configuration;
 static NSMutableArray *observers;
 static NSHashTable<NSWindow *> *enteringFullScreen;
 static NSMapTable<NSWindow *, NSHashTable<NSButton *> *> *lights;
-static IMP originalStyle, originalVisibility, originalOrder;
+static IMP originalOrder;
+static struct { IMP previous, replacement; } wordSetters[MF_HOOK_CAPACITY];
+static size_t wordSetterCount;
 
 static int onMain(int (^operation)(void)) {
     if (pthread_main_np()) { @autoreleasepool { return operation(); } }
@@ -36,17 +38,26 @@ static int onMain(int (^operation)(void)) {
     return rc;
 }
 
-// NSWindowStyleMask and NSWindowTitleVisibility are word-sized, not BOOLs.
-static void setStyle(NSWindow *window, SEL cmd, NSWindowStyleMask requested) {
-    NSWindowStyleMask effective = mfBeginRequest(window, @selector(styleMask), requested);
-    @try { ((void (*)(NSWindow *, SEL, NSWindowStyleMask))originalStyle)(window, cmd, effective); }
-    @finally { mfEndRequest(window, @selector(styleMask)); }
-}
-
-static void setVisibility(NSWindow *window, SEL cmd, NSWindowTitleVisibility requested) {
-    NSWindowTitleVisibility effective = mfBeginRequest(window, @selector(titleVisibility), requested);
-    @try { ((void (*)(NSWindow *, SEL, NSWindowTitleVisibility))originalVisibility)(window, cmd, effective); }
-    @finally { mfEndRequest(window, @selector(titleVisibility)); }
+// Capture word-sized requests at the concrete implementation, before a subclass
+// can discard a same-value host write. Never replace an inherited method twice.
+static int ensureWordSetter(NSWindow *window, SEL getter, SEL setter) {
+    Class owner = object_getClass(window);
+    Method method = class_getInstanceMethod(owner, setter);
+    while (owner != NSWindow.class && method == class_getInstanceMethod(class_getSuperclass(owner), setter))
+        owner = class_getSuperclass(owner);
+    for (size_t i = 0; i < hookCount; ++i)
+        if (hooks[i].cls == owner && hooks[i].selector == setter) return EW_OK;
+    if (hookCount == MF_HOOK_CAPACITY) return EW_ERR_NOT_SUPPORTED;
+    IMP *previous = &wordSetters[wordSetterCount].previous;
+    IMP replacement = imp_implementationWithBlock(^(NSWindow *receiver, NSUInteger requested) {
+        NSUInteger effective = mfBeginRequest(receiver, getter, requested);
+        @try { ((void (*)(NSWindow *, SEL, NSUInteger))*previous)(receiver, setter, effective); }
+        @finally { mfEndRequest(receiver, getter); }
+    });
+    int rc = hookClass(owner, setter, replacement, previous);
+    if (rc == EW_OK) wordSetters[wordSetterCount++].replacement = replacement;
+    else imp_removeBlock(replacement);
+    return rc;
 }
 
 static int claimFlag(id object, SEL getter, SEL setter, BOOL value) {
@@ -62,7 +73,7 @@ static void releaseTitlebar(NSWindow *window) {
     mfReleaseProperty(window, @selector(titlebarAppearsTransparent));
     mfReleaseProperty(window, @selector(styleMask));
     mfReleaseProperty(window, @selector(isMovableByWindowBackground));
-    for (NSButton *button in buttons) mfReleaseProperty(button, @selector(isHidden));
+    for (NSButton *button in buttons.allObjects) mfReleaseProperty(button, @selector(isHidden));
     [lights removeObjectForKey:window];
 }
 
@@ -87,7 +98,8 @@ static int hideButtons(NSWindow *window, NSHashTable *buttons) {
 
 static BOOL eligible(NSWindow *window) {
     NSWindowStyleMask mask = window.styleMask;
-    return ![window isKindOfClass:NSPanel.class] && (mask & NSWindowStyleMaskTitled) &&
+    return ![window isKindOfClass:NSPanel.class] && !window.isSheet && window.level == NSNormalWindowLevel &&
+        (mask & NSWindowStyleMaskTitled) &&
         !(mask & NSWindowStyleMaskFullScreen) && ![enteringFullScreen containsObject:window];
 }
 
@@ -97,14 +109,21 @@ static int applyWindow(NSWindow *window, BOOL reconfigure) {
         return EW_OK;
     }
     NSHashTable *buttons = [lights objectForKey:window];
-    if (buttons && !reconfigure) return hideButtons(window, buttons);
+    if (!reconfigure) {
+        if (buttons) return hideButtons(window, buttons);
+        // The shared weak map already records our shadow-only windows. Don't
+        // re-read the shadow or re-enter its setter chain on every cursor blink.
+        if ([[mfProperties objectForKey:window] containsObject:@"hasShadow"]) return EW_OK;
+    }
     if ([configuration[@"hideTitleBar"] boolValue]) {
         if (!buttons) {
             buttons = [NSHashTable weakObjectsHashTable];
             [lights setObject:buttons forKey:window];
             // Claim the original buttons before AppKit can rebuild the titlebar. Later
             // updates also cover buttons created when joining or leaving a tab group.
-            int rc = hideButtons(window, buttons);
+            int rc = ensureWordSetter(window, @selector(styleMask), @selector(setStyleMask:));
+            if (rc == EW_OK) rc = ensureWordSetter(window, @selector(titleVisibility), @selector(setTitleVisibility:));
+            if (rc == EW_OK) rc = hideButtons(window, buttons);
             if (rc != EW_OK) return rc;
             // Keep Titled, Resizable and the native tab group intact.
             mfClaimBits(window, @selector(styleMask), @selector(setStyleMask:), 0, NSWindowStyleMaskFullSizeContentView);
@@ -147,9 +166,7 @@ static void orderWindow(NSWindow *window, SEL cmd, NSWindowOrderingMode mode, NS
 }
 
 static int install(void) {
-    int rc = hookClass(NSWindow.class, @selector(setStyleMask:), (IMP)setStyle, &originalStyle);
-    if (rc == EW_OK) rc = hookClass(NSWindow.class, @selector(setTitleVisibility:), (IMP)setVisibility, &originalVisibility);
-    if (rc == EW_OK) rc = hookClass(NSWindow.class, @selector(orderWindow:relativeTo:), (IMP)orderWindow, &originalOrder);
+    int rc = hookClass(NSWindow.class, @selector(orderWindow:relativeTo:), (IMP)orderWindow, &originalOrder);
     if (rc != EW_OK) return rc;
     observers = [NSMutableArray array];
     enteringFullScreen = [NSHashTable weakObjectsHashTable];
@@ -166,8 +183,6 @@ static int install(void) {
 }
 
 static int stop(void) {
-    int rc = canRevertHooks();
-    if (rc != EW_OK) return rc;
     enabled = NO;
     for (id token in observers) [NSNotificationCenter.defaultCenter removeObserver:token];
     observers = nil;
@@ -175,9 +190,13 @@ static int stop(void) {
     for (NSWindow *window in lights.keyEnumerator.allObjects) releaseTitlebar(window);
     lights = nil;
     mfReleaseClaims();
+    // A foreign hook may prevent unlinking. Leave its predecessors alive, but
+    // no half-applied appearance or observers, until teardown can be retried.
+    lastError = canRevertHooks();
+    if (lastError != EW_OK) return lastError;
     revertHooks();
+    while (wordSetterCount) imp_removeBlock(wordSetters[--wordSetterCount].replacement);
     mfDisposeBooleanSetters();
-    lastError = EW_OK;
     return EW_OK;
 }
 
@@ -199,9 +218,23 @@ int ew_module_init_v1(const ew_host_context_v1_t *ctx) {
     });
 }
 
+static int applyWindows(BOOL rollingBack) {
+    int error = EW_OK;
+    for (NSWindow *window in NSApp.windows) {
+        int rc = applyWindow(window, YES);
+        if (rc == EW_OK) continue;
+        releaseWindow(window);
+        if (!rollingBack) return rc;
+        // Restore the other windows even if this one can no longer participate.
+        error = rc;
+    }
+    return error;
+}
+
 static int configure(const char *json, BOOL activate) {
     if (!initialized) return EW_ERR_NOT_INITIALIZED;
     if (activate && enabled) return EW_ERR_ALREADY_ENABLED;
+    if (!enabled && lastError != EW_OK) return lastError; // Unlink must finish before reinstalling.
     NSDictionary *previous = configuration;
     if (json && *json) {
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
@@ -218,19 +251,13 @@ static int configure(const char *json, BOOL activate) {
     if (!activate && !enabled) return EW_OK;
     applying = YES;
     int rc = activate ? install() : EW_OK;
-    if (rc == EW_OK) {
-        for (NSWindow *window in NSApp.windows) {
-            rc = applyWindow(window, YES);
-            if (rc != EW_OK) break;
-        }
-    }
-    applying = NO;
+    if (rc == EW_OK) rc = applyWindows(NO);
     if (rc != EW_OK) {
         configuration = previous;
-        int undo = stop();
-        if (undo != EW_OK) return undo;
-    }
-    lastError = rc;
+        lastError = activate ? stop() : applyWindows(YES);
+        if (lastError != EW_OK) rc = lastError;
+    } else lastError = EW_OK;
+    applying = NO;
     return rc;
 }
 
@@ -264,12 +291,13 @@ int ew_module_status_v1(char *out, size_t capacity) {
             NSUInteger hidden = 0;
             for (NSWindowButton kind = NSWindowCloseButton; kind <= NSWindowZoomButton; ++kind)
                 hidden += [window standardWindowButton:kind].hidden;
+            NSButton *icon = [window standardWindowButton:NSWindowDocumentIconButton];
             [windows addObject:@{@"windowNumber":@(window.windowNumber), @"styleMask":@(window.styleMask),
                 @"titleVisibility":@(window.titleVisibility), @"titlebarAppearsTransparent":@(window.titlebarAppearsTransparent),
                 @"movableByWindowBackground":@(window.movableByWindowBackground), @"hasShadow":@(window.hasShadow),
-                @"hiddenButtons":@(hidden)}];
+                @"hiddenButtons":@(hidden), @"documentIconHidden":@(!icon || icon.hidden)}];
         }
-        NSString *state = !initialized ? @"uninitialized" : !enabled ? @"disabled" : lastError ? @"error" : @"enabled";
+        NSString *state = !initialized ? @"uninitialized" : lastError != EW_OK ? @"error" : enabled ? @"enabled" : @"disabled";
         return writeJSON(@{@"state":state, @"configuration":configuration ?: @{}, @"lastError":@(lastError),
             @"activeHooks":@(hookCount), @"faultCount":@0, @"metrics":@{@"windows":windows}}, out, capacity);
     });
