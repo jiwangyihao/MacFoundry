@@ -20,7 +20,15 @@ from .admission import (
     validate_sha256,
 )
 
+# Legacy reference tuple kept for backward compatibility (no longer a hard allowlist).
 STAGING_TARGETS = ("com.apple.TextEdit", "com.apple.Preview", "com.apple.Terminal", "com.apple.finder")
+KNOWN_SANDBOXED_TARGETS = (
+    "com.apple.TextEdit",
+    "com.apple.Preview",
+    "com.apple.QuickTimePlayerX",
+    "com.apple.Stickies",
+)
+KNOWN_UNSANDBOXED_TARGETS = ("com.apple.Terminal", "com.apple.finder")
 
 
 def _require_owner(path, info):
@@ -28,15 +36,36 @@ def _require_owner(path, info):
         raise ValidationError(f"Staging requires current-user ownership: {path}")
 
 
+def _is_sandboxed_target(home, target):
+    if target in KNOWN_UNSANDBOXED_TARGETS:
+        return False
+    if target in KNOWN_SANDBOXED_TARGETS:
+        return True
+    containers_dir = home / "Library" / "Containers"
+    container_root = containers_dir / target
+    try:
+        # Never follow symlinks when probing whether a target owns a sandbox container.
+        os.lstat(container_root)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def _stage_directory(stack, home, target, module_id, digest):
-    # Keep the original sandbox Data root for sandboxed Apps. The two fixed,
-    # unsandboxed hosts use our per-target Application Support directory instead.
-    if target in ("com.apple.Terminal", "com.apple.finder"):
+    # Use the original sandbox Data root for sandboxed Apps (known sandboxed or with an
+    # existing ~/Library/Containers/<target> entry). Unsandboxed Apps use our per-target
+    # ~/Library/Application Support directory instead.
+    sandboxed = _is_sandboxed_target(home, target)
+    if not sandboxed:
         required = (home, "Library", "Application Support")
         private = ("MacFoundry", "Verification", target, module_id, digest)
+        scope = "application_support"
     else:
         required = (home, "Library", "Containers", target, "Data")
         private = ("Library", "Application Support", "MacFoundry", "Verification", module_id, digest)
+        scope = "sandbox_container"
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     parent = None
     path = home.parent
@@ -59,8 +88,7 @@ def _stage_directory(stack, home, target, module_id, digest):
         if info.st_mode & 0o022:
             raise ValidationError(f"Staging directory writable by other users: {path}")
         parent = fd
-    return path, parent
-
+    return path, parent, scope
 
 def _regular_file(path):
     info = path.lstat()
@@ -115,12 +143,10 @@ def _remove_temp(directory_fd, name, temp_fd):
 
 
 def stage_verified_binary(source, module_id, target_bundle_id, approved_sha256, *, home=None, verify_signature=None) -> dict:
-    """Copy or reuse admitted bytes in the fixed target's data root; home is for tests only."""
+    """Copy or reuse admitted bytes in the target's sandbox Data or Application Support root; home is for tests only."""
     module_id = validate_module_id(module_id)
     target = validate_bundle_id(target_bundle_id)
     digest = validate_sha256(approved_sha256)
-    if target not in STAGING_TARGETS:
-        raise ValidationError(f"Unsupported staging target: {target}")
 
     source = Path(source).absolute()
     home = Path.home() if home is None else Path(home).absolute()
@@ -129,7 +155,7 @@ def stage_verified_binary(source, module_id, target_bundle_id, approved_sha256, 
         source_sha = _approved_digest(source, digest, "Installed source")
         source_signature = _signature(source, verify_signature)
         with ExitStack() as stack:
-            directory, dir_fd = _stage_directory(stack, home, target, module_id, digest)
+            directory, dir_fd, staging_scope = _stage_directory(stack, home, target, module_id, digest)
             destination = directory / source.name
             try:
                 original = os.stat(source.name, dir_fd=dir_fd, follow_symlinks=False)
@@ -161,6 +187,7 @@ def stage_verified_binary(source, module_id, target_bundle_id, approved_sha256, 
                 os.link(candidate.name, source.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
             return {
                 "stagedPath": str(destination),
+                "stagingScope": staging_scope,
                 "sourceSha256": source_sha,
                 "stagedSha256": staged_sha,
                 "reused": reused,

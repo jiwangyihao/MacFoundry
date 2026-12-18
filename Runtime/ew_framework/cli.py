@@ -187,7 +187,8 @@ def _build_daemon(args, store):
     resolver = ExecutablePathHostResolver(args.executable_path) if args.executable_path else PreflightBundleHostResolver(repo_root)
     backend = FridaPersistentBackend(repo_root, policy_store=policy_store)
     modules_dir = getattr(args, "modules_dir", None)
-    if modules_dir is None and getattr(args, "command", None) == "watch":
+    is_watch = getattr(args, "command", None) == "watch"
+    if modules_dir is None and is_watch:
         modules_dir = default_modules_dir()
     return ReconcileDaemon(
         store=store, spec=spec, resolver=resolver, backend=backend, policy_store=policy_store,
@@ -196,8 +197,8 @@ def _build_daemon(args, store):
         backoff_max=getattr(args, "backoff_max", 10.0),
         events_path=args.events_log, status_path=args.status_file,
         modules_dir=modules_dir, repo_root=repo_root,
+        probe_interval=2.0 if is_watch else 0.0,
     )
-
 
 def _build_service_manager(args):
     cfg = ServiceConfig(

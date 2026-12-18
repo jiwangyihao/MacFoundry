@@ -28,10 +28,11 @@ from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, environment_debugging_
 from .app_observer_session import AppObserverConnection, ready_session_token, valid_window_census
 from .ipc import IPCCorruptionError, load_module_state, read_json_file, save_module_state
 from .manifest import ManifestValidationError, capabilities_bitmask, load_manifest_file, validate_config
-from .manual_sdk import discover_running_targets
+from .manual_sdk import discover_running_targets, discover_running_targets_batch
 from .observer_identity import IdentityError, process_identity
 from .policy import DEFAULT_HIDE_DEBOUNCE_MS, PolicyCorruptionError, ZeroSlotPolicyStore
 from .probes import DOCK_ZERO_SLOT, NATIVE_DYLIB_PROBE, ProbeSpec, require, verify_identity_receipt
+from .target_staging import stage_verified_binary
 
 BUILTIN_DOCK_MODULE_ID = "com.macfoundry.dock-zero-slot"
 
@@ -1014,6 +1015,9 @@ class TargetProcessResolver:
     def resolve_all(self, target_bundle_id):
         raise NotImplementedError
 
+    def resolve_batch(self, target_bundle_ids):
+        return {tid: (self.resolve_all(tid) or []) for tid in target_bundle_ids}
+
 
 class RunningAppTargetResolver(TargetProcessResolver):
     """Resolves running same-UID macOS Apps dynamically via NSRunningApplication / NSWorkspace."""
@@ -1024,6 +1028,8 @@ class RunningAppTargetResolver(TargetProcessResolver):
     def resolve_all(self, target_bundle_id):
         return discover_running_targets(target_bundle_id, verify_signature=self.verify_signature)
 
+    def resolve_batch(self, target_bundle_ids):
+        return discover_running_targets_batch(target_bundle_ids, verify_signature=self.verify_signature)
 
 class FridaSDKSessionHandle:
     """Live Frida session + universal SDK v1 RPC script handle."""
@@ -1149,6 +1155,7 @@ class RegistryModuleSession:
     dylib_path: str
     dylib_sha256: str
     handle: object
+    staged: dict = None
     loaded: bool = False
     owns_lifecycle: bool = False
     enabled: bool = False
@@ -1179,6 +1186,21 @@ class RegistryModuleSession:
         }
 
 
+def _default_dylib_codesign_verify(path):
+    if sys.platform != "darwin":
+        return {"checked": False, "verified": None, "reason": "skipped_non_darwin"}
+    proc = subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--strict", "--verbose=2", str(path)],
+        capture_output=True, text=True, timeout=20,
+    )
+    if proc.returncode != 0:
+        raise ValidationError(
+            f"Strict codesign verification failed for {path} (exit {proc.returncode}): "
+            f"{(proc.stderr or proc.stdout).strip()[:300]}"
+        )
+    return {"checked": True, "verified": True, "output": (proc.stderr or proc.stdout).strip()}
+
+
 class RegistryModuleReconciler:
     """Multi-target ABI v1 resident module coordinator backed by ModuleRegistry + AdmissionStore."""
 
@@ -1190,11 +1212,22 @@ class RegistryModuleReconciler:
         repo_root=None,
         target_resolver=None,
         sdk_backend=None,
+        stager=None,
         excluded_module_ids=(BUILTIN_DOCK_MODULE_ID,),
         excluded_targets=(DOCK_BUNDLE_ID,),
         writer_identity=None,
         event_sink=None,
+        clock=None,
+        max_consecutive_failures=3,
+        backoff_base=1.0,
+        backoff_max=30.0,
+        probe_interval=0.0,
+        state_heartbeat_interval=10.0,
     ):
+        if max_consecutive_failures < 1:
+            raise ValueError("max_consecutive_failures must be >= 1")
+        if backoff_base < 0 or backoff_max < backoff_base:
+            raise ValueError("Invalid backoff_base / backoff_max")
         self.store = store
         self.modules_dir = Path(modules_dir)
         self.repo_root = Path(repo_root).resolve() if repo_root is not None else None
@@ -1202,11 +1235,24 @@ class RegistryModuleReconciler:
         self.sdk_backend = sdk_backend if sdk_backend is not None else (
             FridaSDKModuleBackend(self.repo_root) if self.repo_root is not None else None
         )
+        self.stager = stager
         self.excluded_module_ids = set(excluded_module_ids or ())
         self.excluded_targets = set(excluded_targets or ())
         self._writer_identity = writer_identity
         self._event_sink = event_sink
+        self._clock = clock or time.monotonic
+        self.max_consecutive_failures = int(max_consecutive_failures)
+        self.backoff_base = float(backoff_base)
+        self.backoff_max = float(backoff_max)
+        self.probe_interval = max(0.0, float(probe_interval))
+        self.state_heartbeat_interval = max(0.0, float(state_heartbeat_interval))
         self.sessions = {}
+        self._failure_state = {}
+        self._last_probe_at = None
+        self._cached_live_by_target = {}
+        self._cached_live_map_by_target = {}
+        self._cached_targets_set = set()
+        self._last_state_write = {}
         self._latest_snapshot = {}
         self._known_state_paths = {}
         self.counters = {
@@ -1217,8 +1263,15 @@ class RegistryModuleReconciler:
             "unloads": 0,
             "unloadNacks": 0,
             "exits": 0,
+            "backoffSkips": 0,
+            "circuitSkips": 0,
+            "circuitTrips": 0,
+            "probeCalls": 0,
+            "probeCacheHits": 0,
+            "stateWrites": 0,
+            "stateWriteSkips": 0,
+            "stateWriteConflicts": 0,
         }
-
     def _emit(self, event_name, module_id, target_bundle_id=None, details=None):
         if callable(self._event_sink):
             try:
@@ -1373,10 +1426,41 @@ class RegistryModuleReconciler:
             session.handle.detach()
         except Exception:
             pass
+        self._remove_owned_stage(session)
         self.sessions.pop(session.key, None)
         self.counters["unloads"] += 1
         self._emit("registry_session_unloaded", session.module_id, session.target_bundle_id, {"pid": session.pid, "reason": reason, "result": ul})
         return {"unloaded": True, "nack": False, "result": ul}
+
+    @staticmethod
+    def _remove_owned_stage(session):
+        staged = getattr(session, "staged", None)
+        if isinstance(staged, dict) and not staged.get("reused") and staged.get("stagedPath"):
+            try:
+                p = Path(staged["stagedPath"])
+                if p.is_file() and sha256_file(p) == staged.get("stagedSha256"):
+                    p.unlink()
+            except OSError:
+                pass
+        session.staged = None
+
+    def _stage_for_target(self, dylib_path, module_id, target_bundle_id, live_sha):
+        if self.stager is not None:
+            staged = self.stager(dylib_path, module_id, target_bundle_id, live_sha)
+            if isinstance(staged, (str, Path)):
+                return {"stagedPath": str(staged), "stagedSha256": live_sha, "reused": True}
+            if not isinstance(staged, dict) or not staged.get("stagedPath"):
+                raise ValidationError(f"Invalid staging result for {module_id} -> {target_bundle_id}")
+            return staged
+        if sys.platform == "darwin":
+            return stage_verified_binary(
+                dylib_path,
+                module_id,
+                target_bundle_id,
+                live_sha,
+                verify_signature=_default_dylib_codesign_verify,
+            )
+        return {"stagedPath": str(dylib_path.resolve()), "stagedSha256": live_sha, "reused": True}
 
     def _load_session(self, entry, target_bundle_id, proc, expected_sha256):
         if self.sdk_backend is None:
@@ -1384,7 +1468,7 @@ class RegistryModuleReconciler:
         manifest = entry["manifest"]
         mid = manifest["id"]
         dylib_path = entry["dylib_path"]
-        # TOCTOU re-hash right before attach.
+        # TOCTOU re-hash right before staging & attach.
         try:
             live_sha = sha256_file(dylib_path)
         except OSError as exc:
@@ -1393,9 +1477,14 @@ class RegistryModuleReconciler:
             return None, f"Dylib SHA-256 drifted before attach ({live_sha} != {expected_sha256})"
         if manifest.get("native") and live_sha != manifest["native"]["binarySHA256"]:
             return None, "Dylib SHA-256 does not match native build pin"
+        try:
+            staged = self._stage_for_target(dylib_path, mid, target_bundle_id, live_sha)
+        except (ValidationError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            return None, f"staging failed: {type(exc).__name__}: {exc}"
+        load_path = str(staged["stagedPath"])
         handle = None
         try:
-            handle = self.sdk_backend.attach(proc, mid, dylib_path)
+            handle = self.sdk_backend.attach(proc, mid, Path(load_path))
         except Exception as exc:
             return None, f"attach failed: {type(exc).__name__}: {exc}"
         session = RegistryModuleSession(
@@ -1405,15 +1494,16 @@ class RegistryModuleReconciler:
             uid=proc["uid"],
             process_start=proc["processStart"],
             executable_path=proc["executablePath"],
-            dylib_path=str(dylib_path.resolve()),
+            dylib_path=load_path,
             dylib_sha256=live_sha,
             handle=handle,
+            staged=staged,
             config_version=int(entry["state"].get("configVersion", 1)),
         )
         challenge = secrets.token_hex(24)
         caps_mask = capabilities_bitmask(manifest["capabilities"])
         try:
-            init_res = handle.rpc.load_and_init(session.dylib_path, target_bundle_id, challenge, caps_mask)
+            init_res = handle.rpc.load_and_init(load_path, target_bundle_id, challenge, caps_mask)
         except Exception as exc:
             try:
                 handle.detach()
@@ -1426,12 +1516,20 @@ class RegistryModuleReconciler:
             except Exception:
                 pass
             return None, f"dlopen/load failed: {init_res}"
+        init_rc = init_res.get("initReturnCode")
+        if init_rc != 0:
+            # Module explicitly refused initialization (no hooks/lifecycle owned): clean detach immediately
+            # so we never leak a zombie Frida session, and let per-PID backoff/circuit-breaker govern retries.
+            try:
+                handle.detach()
+            except Exception:
+                pass
+            return None, f"init rejected (initReturnCode={init_rc}): {json.dumps(init_res, sort_keys=True)}"
         session.loaded = True
         desc = init_res.get("manifest") or {}
         probe = init_res.get("probe") or {}
         receipt_ok = (
-            init_res.get("initReturnCode") == 0
-            and init_res.get("probeReturnCode") == 0
+            init_res.get("probeReturnCode") == 0
             and init_res.get("nativePid") == proc["pid"]
             and init_res.get("runtimePid") == proc["pid"]
             and init_res.get("nativeUid") == proc["uid"]
@@ -1445,7 +1543,7 @@ class RegistryModuleReconciler:
         if not receipt_ok:
             session.owns_lifecycle = False
             session.state = "error"
-            session.last_error = f"init/probe receipt rejected: {json.dumps(init_res, sort_keys=True)}"
+            session.last_error = f"probe/receipt rejected after init: {json.dumps(init_res, sort_keys=True)}"
             self.sessions[session.key] = session
             return session, session.last_error
         session.owns_lifecycle = True
@@ -1456,6 +1554,7 @@ class RegistryModuleReconciler:
             en_res = {"error": f"{type(exc).__name__}: {exc}"}
         if not isinstance(en_res, dict) or en_res.get("returnCode") != 0:
             session.state = "error"
+            session.last_failed_config_hash = cfg_json
             session.last_error = f"enable failed: {en_res}"
             self._refresh_session_status(session)
             self.sessions[session.key] = session
@@ -1464,6 +1563,7 @@ class RegistryModuleReconciler:
         ok_st, st_info = self._refresh_session_status(session)
         if not ok_st or not session.enabled:
             session.state = "error"
+            session.last_failed_config_hash = cfg_json
             session.last_error = f"enable not confirmed by status: {st_info}"
             self.sessions[session.key] = session
             return session, session.last_error
@@ -1471,16 +1571,37 @@ class RegistryModuleReconciler:
         session.last_error = None
         self.sessions[session.key] = session
         self.counters["loads"] += 1
-        self._emit("registry_session_loaded", mid, target_bundle_id, {"pid": proc["pid"], "processStart": proc["processStart"], "dylibSha256": live_sha})
+        self._emit("registry_session_loaded", mid, target_bundle_id, {"pid": proc["pid"], "processStart": proc["processStart"], "dylibSha256": live_sha, "stagedPath": load_path})
         return session, None
 
-    def _write_module_state_back(self, state_path, module_id, summary, *, daemon_alive=True):
+    def _write_module_state_back(self, state_path, module_id, summary, *, daemon_alive=True, expected_enabled=None, force=False, now=None):
         if not state_path.parent.is_dir():
-            return
+            return False
+        cur_now = self._clock() if now is None else now
+        semantic = json.dumps({
+            "state": summary["state"],
+            "instances": summary["instances"],
+            "activeHooks": summary["activeHooks"],
+            "faultCount": summary["faultCount"],
+            "configVersion": summary["configVersion"],
+            "lastError": summary["lastError"],
+            "metrics": summary["metrics"],
+            "daemonAlive": bool(daemon_alive),
+        }, sort_keys=True, separators=(",", ":"))
+        prev = self._last_state_write.get(module_id)
+        dirty = prev is None or prev[0] != semantic
+        heartbeat_due = daemon_alive and (prev is None or (cur_now - prev[1]) >= self.state_heartbeat_interval)
+        if not force and not dirty and not heartbeat_due:
+            self.counters["stateWriteSkips"] += 1
+            return False
         try:
             disk = load_module_state(state_path, module_id)
         except Exception:
-            return
+            return False
+        if expected_enabled is not None and bool(disk.get("enabled")) != bool(expected_enabled):
+            # Concurrent toggle-module changed enabled on disk mid-cycle; do not clobber user intent.
+            self.counters["stateWriteConflicts"] += 1
+            return False
         disk["state"] = summary["state"]
         disk["activeHooks"] = summary["activeHooks"]
         disk["faultCount"] = summary["faultCount"]
@@ -1500,29 +1621,42 @@ class RegistryModuleReconciler:
             disk.pop("residentDaemon", None)
         try:
             save_module_state(state_path, disk)
+            self._last_state_write[module_id] = (semantic, cur_now)
+            self.counters["stateWrites"] += 1
+            return True
         except Exception:
-            pass
+            return False
 
-    def reconcile_once(self):
-        self.counters["cycles"] += 1
-        adm_status = self.store.status()
-        gate1_ok = (not adm_status["corrupt"]) and bool(adm_status["env_opt_in"])
-        installed = self._scan_installed_modules()
-        my_uid = os.getuid()
-
-        targets_to_resolve = {s.target_bundle_id for s in self.sessions.values()}
-        if gate1_ok:
-            for entry in installed.values():
-                if entry["state"].get("enabled") and not entry["load_error"]:
-                    targets_to_resolve.update(entry["non_dock_targets"])
-
+    def _resolve_targets_cached(self, targets_to_resolve, my_uid, now):
+        if not targets_to_resolve:
+            self._cached_live_by_target = {}
+            self._cached_live_map_by_target = {}
+            self._cached_targets_set = set()
+            return {}, {}
+        any_detached = any(s.handle.is_detached() for s in self.sessions.values())
+        need_probe = (
+            self.probe_interval <= 0.0
+            or self._last_probe_at is None
+            or (now - self._last_probe_at) >= self.probe_interval
+            or not targets_to_resolve.issubset(self._cached_targets_set)
+            or any_detached
+        )
+        if not need_probe:
+            self.counters["probeCacheHits"] += 1
+            return (
+                {tid: list(self._cached_live_by_target.get(tid, [])) for tid in targets_to_resolve},
+                {tid: dict(self._cached_live_map_by_target.get(tid, {})) for tid in targets_to_resolve},
+            )
+        sorted_targets = sorted(targets_to_resolve)
+        self.counters["probeCalls"] += 1
+        try:
+            raw_by_target = self.target_resolver.resolve_batch(sorted_targets) or {}
+        except Exception:
+            raw_by_target = {}
         live_by_target = {}
         live_map_by_target = {}
-        for tid in sorted(targets_to_resolve):
-            try:
-                raw_procs = self.target_resolver.resolve_all(tid) or []
-            except Exception:
-                raw_procs = []
+        for tid in sorted_targets:
+            raw_procs = raw_by_target.get(tid) or []
             valid_procs = []
             proc_map = {}
             for p in raw_procs:
@@ -1537,6 +1671,51 @@ class RegistryModuleReconciler:
                     valid_procs.append(p)
             live_by_target[tid] = valid_procs
             live_map_by_target[tid] = proc_map
+        self._last_probe_at = now
+        self._cached_live_by_target = live_by_target
+        self._cached_live_map_by_target = live_map_by_target
+        self._cached_targets_set = set(sorted_targets)
+        return live_by_target, live_map_by_target
+
+    def _record_load_failure(self, fkey, err_msg, now):
+        entry = self._failure_state.get(fkey) or {"failures": 0, "next_retry_at": 0.0, "circuit_open": False, "last_error": ""}
+        failures = int(entry["failures"]) + 1
+        delay = min(self.backoff_max, self.backoff_base * (2 ** (failures - 1))) if self.backoff_base > 0 else 0.0
+        circuit_open = failures >= self.max_consecutive_failures
+        was_open = bool(entry["circuit_open"])
+        self._failure_state[fkey] = {
+            "failures": failures,
+            "next_retry_at": now + delay,
+            "circuit_open": circuit_open,
+            "last_error": err_msg,
+        }
+        if circuit_open and not was_open:
+            self.counters["circuitTrips"] += 1
+            self._emit("registry_session_circuit_opened", fkey[0], fkey[1], {"pid": fkey[2], "processStart": fkey[3], "failures": failures, "error": err_msg})
+
+    def reconcile_once(self):
+        self.counters["cycles"] += 1
+        now = self._clock()
+        adm_status = self.store.status()
+        gate1_ok = (not adm_status["corrupt"]) and bool(adm_status["env_opt_in"])
+        installed = self._scan_installed_modules()
+        my_uid = os.getuid()
+
+        targets_to_resolve = {s.target_bundle_id for s in self.sessions.values()}
+        if gate1_ok:
+            for entry in installed.values():
+                if entry["state"].get("enabled") and not entry["load_error"]:
+                    targets_to_resolve.update(entry["non_dock_targets"])
+
+        live_by_target, live_map_by_target = self._resolve_targets_cached(targets_to_resolve, my_uid, now)
+
+        # Prune stale per-instance failure/circuit entries whose process exited or module was disabled/removed.
+        for fkey in list(self._failure_state.keys()):
+            f_mid, f_tid, f_pid, f_start, _f_sha = fkey
+            f_entry = installed.get(f_mid)
+            if (f_entry is None or not f_entry["state"].get("enabled") or not gate1_ok
+                    or (f_pid, f_start) not in live_map_by_target.get(f_tid, {})):
+                self._failure_state.pop(fkey, None)
 
         # 1. Reconcile existing tracked sessions (exit cleanup, revocation/disable/tamper teardown, hot config).
         for session in list(self.sessions.values()):
@@ -1548,6 +1727,7 @@ class RegistryModuleReconciler:
                     session.handle.detach()
                 except Exception:
                     pass
+                self._remove_owned_stage(session)
                 self.sessions.pop(session.key, None)
                 self.counters["exits"] += 1
                 self._emit("registry_session_exited", session.module_id, session.target_bundle_id, {"pid": session.pid, "processStart": session.process_start})
@@ -1585,18 +1765,21 @@ class RegistryModuleReconciler:
             if session.loaded and session.owns_lifecycle:
                 cfg_json = json.dumps(entry["config"], sort_keys=True, separators=(",", ":"))
                 if not session.enabled:
-                    try:
-                        en_res = session.handle.rpc.enable(cfg_json)
-                    except Exception as exc:
-                        en_res = {"error": f"{type(exc).__name__}: {exc}"}
-                    if isinstance(en_res, dict) and en_res.get("returnCode") == 0:
-                        session.enabled = True
-                        session.config_hash = cfg_json
-                        session.unload_pending = False
-                        session.last_error = None
-                    else:
-                        session.state = "error"
-                        session.last_error = f"re-enable failed: {en_res}"
+                    if cfg_json != session.last_failed_config_hash:
+                        try:
+                            en_res = session.handle.rpc.enable(cfg_json)
+                        except Exception as exc:
+                            en_res = {"error": f"{type(exc).__name__}: {exc}"}
+                        if isinstance(en_res, dict) and en_res.get("returnCode") == 0:
+                            session.enabled = True
+                            session.config_hash = cfg_json
+                            session.last_failed_config_hash = ""
+                            session.unload_pending = False
+                            session.last_error = None
+                        else:
+                            session.last_failed_config_hash = cfg_json
+                            session.state = "error"
+                            session.last_error = f"re-enable failed: {en_res}"
                 elif cfg_json != session.config_hash and cfg_json != session.last_failed_config_hash:
                     try:
                         cfg_res = session.handle.rpc.configure(cfg_json)
@@ -1619,7 +1802,7 @@ class RegistryModuleReconciler:
                     session.state = "error"
                     session.last_error = str(st_info)
 
-        # 2. Load newly authorized/started target instances.
+        # 2. Load newly authorized/started target instances (with per-instance backoff & circuit breaker).
         transient_errors = {}
         for mid, entry in installed.items():
             if entry["load_error"] or not entry["state"].get("enabled") or not gate1_ok:
@@ -1654,17 +1837,42 @@ class RegistryModuleReconciler:
                     skey = (mid, tid, proc["pid"], proc["processStart"])
                     if skey in self.sessions:
                         continue
+                    fkey = (mid, tid, proc["pid"], proc["processStart"], dec.actual_sha256)
+                    # Reset older SHA failure records for this same (mid, tid, pid, start).
+                    for old_key in [k for k in self._failure_state if k[:4] == skey and k[4] != dec.actual_sha256]:
+                        self._failure_state.pop(old_key, None)
+                    fstate = self._failure_state.get(fkey)
+                    if fstate is not None:
+                        if fstate["circuit_open"]:
+                            self.counters["circuitSkips"] += 1
+                            transient_errors.setdefault(mid, []).append({
+                                "bundleId": tid, "pid": proc["pid"], "processStart": proc["processStart"],
+                                "approved": True, "state": "error", "activeHooks": 0,
+                                "configVersion": None,
+                                "lastError": f"circuit_open (failures={fstate['failures']}): {fstate['last_error']}",
+                            })
+                            continue
+                        if now < fstate["next_retry_at"]:
+                            self.counters["backoffSkips"] += 1
+                            transient_errors.setdefault(mid, []).append({
+                                "bundleId": tid, "pid": proc["pid"], "processStart": proc["processStart"],
+                                "approved": True, "state": "error", "activeHooks": 0,
+                                "configVersion": None,
+                                "lastError": f"backoff_wait: {fstate['last_error']}",
+                            })
+                            continue
                     sess, err = self._load_session(entry, tid, proc, dec.actual_sha256)
                     if err is not None:
                         self.counters["loadFailures"] += 1
+                        self._record_load_failure(fkey, err, now)
                         if sess is None:
                             transient_errors.setdefault(mid, []).append({
                                 "bundleId": tid, "pid": proc["pid"], "processStart": proc["processStart"],
                                 "approved": True, "state": "error", "activeHooks": 0,
                                 "configVersion": None, "lastError": err,
                             })
-
-        # 3. Build per-module summaries and atomically write receipts to state.json.
+                    else:
+                        self._failure_state.pop(fkey, None)
         new_snapshot = {}
         all_mids = sorted(set(installed.keys()) | {s.module_id for s in self.sessions.values()})
         for mid in all_mids:
@@ -1744,7 +1952,14 @@ class RegistryModuleReconciler:
                 summary["targetBundleId"] = active_instances[0]["bundleId"]
             new_snapshot[mid] = summary
             if entry is not None:
-                self._write_module_state_back(entry["state_path"], mid, summary, daemon_alive=True)
+                self._write_module_state_back(
+                    entry["state_path"],
+                    mid,
+                    summary,
+                    daemon_alive=True,
+                    expected_enabled=enabled_flag,
+                    now=now,
+                )
 
         self._latest_snapshot = new_snapshot
         return dict(self._latest_snapshot)
@@ -1774,7 +1989,7 @@ class RegistryModuleReconciler:
                     "instances": instances, "runtimeSource": "resident_daemon", "updatedAtUTC": utc_now(),
                 }
                 self._latest_snapshot[mid] = summary
-                self._write_module_state_back(state_path, mid, summary, daemon_alive=False)
+                self._write_module_state_back(state_path, mid, summary, daemon_alive=False, force=True)
             else:
                 summary = {
                     "moduleId": mid, "enabled": False, "state": "disabled",
@@ -1783,7 +1998,7 @@ class RegistryModuleReconciler:
                     "runtimeSource": "resident_daemon", "updatedAtUTC": utc_now(),
                 }
                 self._latest_snapshot.pop(mid, None)
-                self._write_module_state_back(state_path, mid, summary, daemon_alive=False)
+                self._write_module_state_back(state_path, mid, summary, daemon_alive=False, force=True)
         backend_close = None
         if self.sdk_backend is not None:
             try:
@@ -1821,7 +2036,10 @@ class ReconcileDaemon:
         registry_reconciler=None,
         target_resolver=None,
         sdk_backend=None,
+        stager=None,
         repo_root=None,
+        probe_interval=0.0,
+        state_heartbeat_interval=10.0,
     ):
         if max_consecutive_failures < 1:
             raise ValueError("max_consecutive_failures must be >= 1")
@@ -1856,8 +2074,15 @@ class ReconcileDaemon:
                 repo_root=eff_root,
                 target_resolver=target_resolver,
                 sdk_backend=eff_sdk_backend,
+                stager=stager,
                 writer_identity=self._status_writer,
                 event_sink=self._record_registry_event,
+                clock=self._clock,
+                max_consecutive_failures=self.max_consecutive_failures,
+                backoff_base=self.backoff_base,
+                backoff_max=self.backoff_max,
+                probe_interval=probe_interval,
+                state_heartbeat_interval=state_heartbeat_interval,
             )
         else:
             self.registry_reconciler = None

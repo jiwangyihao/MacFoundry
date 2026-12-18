@@ -730,29 +730,42 @@ class MultiTargetResidentRuntimeTests(unittest.TestCase):
         self.assertEqual(len(daemon.registry_reconciler.sessions), 0)
         self.assertEqual(r4["registryModules"][mid]["state"], "denied")
 
-    def test_discover_running_targets_and_non_apple_codesign_display_fallback(self):
+    def test_discover_running_targets_batch_and_non_apple_codesign_display_fallback(self):
         my_uid = os.getuid()
 
         def _mk(rc=0, stdout="", stderr=""):
             return subprocess.CompletedProcess(args=[], returncode=rc, stdout=stdout, stderr=stderr)
 
+        batch_calls = []
+
         def fake_discover(argv, **kwargs):
+            batch_calls.append(list(argv))
             if argv[0] == "/usr/bin/osascript":
                 return _mk(0, json.dumps([
                     {"pid": 9002, "bundleId": "com.apple.QuickTimePlayerX", "appPath": "/System/Applications/QuickTime Player.app", "executablePath": "/System/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player", "processStart": "200.0"},
                     {"pid": 9001, "bundleId": "com.apple.QuickTimePlayerX", "appPath": "/System/Applications/QuickTime Player.app", "executablePath": "/System/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player", "processStart": "100.0"},
                     {"pid": 9003, "bundleId": "com.apple.QuickTimePlayerX", "appPath": "/System/Applications/QuickTime Player.app", "executablePath": "/System/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player", "processStart": "300.0"},
                     {"pid": 9004, "bundleId": "com.apple.QuickTimePlayerX", "appPath": "/System/Applications/QuickTime Player.app", "executablePath": "/tmp/escaped", "processStart": "400.0"},
+                    {"pid": 9010, "bundleId": "com.apple.Stickies", "appPath": "/System/Applications/Stickies.app", "executablePath": "/System/Applications/Stickies.app/Contents/MacOS/Stickies", "processStart": None},
                 ]))
             if argv[0] == "/bin/ps":
-                pid = argv[2]
-                return _mk(0, f"{my_uid + 1}\n" if pid == "9003" else f"{my_uid}\n")
+                return _mk(0, "\n".join([
+                    f"9002 {my_uid} Fri Dec 18 10:00:00 2026",
+                    f"9001 {my_uid} Fri Dec 18 09:00:00 2026",
+                    f"9003 {my_uid + 1} Fri Dec 18 11:00:00 2026",
+                    f"9004 {my_uid} Fri Dec 18 12:00:00 2026",
+                    f"9010 {my_uid} Fri Dec 18 13:00:00 2026",
+                ]) + "\n")
             raise AssertionError(argv)
 
         with patch.object(manual_sdk.sys, "platform", "darwin"), \
              patch.object(manual_sdk.subprocess, "run", side_effect=fake_discover):
-            found = manual_sdk.discover_running_targets("com.apple.QuickTimePlayerX")
-        self.assertEqual([p["pid"] for p in found], [9001, 9002])
+            grouped = manual_sdk.discover_running_targets_batch(["com.apple.QuickTimePlayerX", "com.apple.Stickies"])
+        self.assertEqual([p["pid"] for p in grouped["com.apple.QuickTimePlayerX"]], [9001, 9002])
+        self.assertEqual([p["pid"] for p in grouped["com.apple.Stickies"]], [9010])
+        self.assertTrue(grouped["com.apple.Stickies"][0]["processStart"].startswith("ps:"))
+        # Exactly ONE osascript call + ONE ps call for both targets combined.
+        self.assertEqual([c[0] for c in batch_calls], ["/usr/bin/osascript", "/bin/ps"])
 
         # Non-Apple mocked path (not present on Linux disk) verifies via codesign --verify + --display Identifier.
         def fake_display(argv, **kwargs):
@@ -775,6 +788,268 @@ class MultiTargetResidentRuntimeTests(unittest.TestCase):
              patch.object(manual_sdk.subprocess, "run", side_effect=fake_display):
             ident = read_target_identity("com.example.RemoteApp", 9100, verify_signature=True)
         self.assertEqual(ident["bundleId"], "com.example.RemoteApp")
+
+    def test_reconciler_stages_into_sandbox_container_and_cleans_up_on_unload(self):
+        from ew_framework.target_staging import stage_verified_binary
+
+        fake_home = self.root / "home"
+        (fake_home / "Library" / "Containers" / "com.apple.QuickTimePlayerX" / "Data").mkdir(parents=True)
+        (fake_home / "Library" / "Application Support").mkdir(parents=True)
+
+        mid = "org.example.staged_mod"
+        inst = _install_module(
+            self.registry, self.root, mid,
+            ["com.apple.QuickTimePlayerX", "com.apple.Stickies", "com.example.UnsandboxedTool"],
+        )
+        digest = inst["dylibSha256"]
+        self.store.env_enable()
+        for tid in ("com.apple.QuickTimePlayerX", "com.apple.Stickies", "com.example.UnsandboxedTool"):
+            self.registry.approve_module(mid, tid, expected_sha256=digest)
+        self.registry.toggle_module(mid, True)
+
+        self.target_resolver.set_processes("com.apple.QuickTimePlayerX", [_proc("com.apple.QuickTimePlayerX", 6201, "qt-s")])
+        self.target_resolver.set_processes("com.apple.Stickies", [_proc("com.apple.Stickies", 6202, "st-s")])
+        self.target_resolver.set_processes("com.example.UnsandboxedTool", [_proc("com.example.UnsandboxedTool", 6203, "ut-s")])
+
+        def fake_stager(source, m_id, target_id, sha):
+            return stage_verified_binary(
+                source, m_id, target_id, sha,
+                home=fake_home,
+                verify_signature=lambda p: {"checked": True, "verified": True},
+            )
+
+        daemon = ReconcileDaemon(
+            store=self.store, spec=self.dock_spec, resolver=self.dock_resolver, backend=self.dock_backend,
+            policy_store=self.policy, status_path=self.status_path, modules_dir=self.modules_dir,
+            target_resolver=self.target_resolver, sdk_backend=self.sdk_backend, stager=fake_stager,
+        )
+        res = daemon.reconcile_once()
+        # QuickTimePlayerX loaded from its sandbox container Data path, NOT ~/.local/share/MacFoundry/modules.
+        qt_handle = self.sdk_backend.by_key[(mid, "com.apple.QuickTimePlayerX", 6201, "qt-s")]
+        qt_load_path = next(c[1] for c in qt_handle.rpc.calls if c[0] == "load_and_init")
+        self.assertIn("Library/Containers/com.apple.QuickTimePlayerX/Data/Library/Application Support/MacFoundry/Verification", qt_load_path)
+        self.assertTrue(Path(qt_load_path).is_file())
+        # Unsandboxed third-party app loaded from ~/Library/Application Support/MacFoundry/Verification.
+        ut_handle = self.sdk_backend.by_key[(mid, "com.example.UnsandboxedTool", 6203, "ut-s")]
+        ut_load_path = next(c[1] for c in ut_handle.rpc.calls if c[0] == "load_and_init")
+        self.assertIn("Library/Application Support/MacFoundry/Verification/com.example.UnsandboxedTool", ut_load_path)
+        # Stickies (known sandboxed without container Data) failed closed at staging BEFORE attach.
+        self.assertNotIn((mid, "com.apple.Stickies", 6202, "st-s"), self.sdk_backend.by_key)
+        stickies_rows = [i for i in res["registryModules"][mid]["instances"] if i["bundleId"] == "com.apple.Stickies"]
+        self.assertEqual(stickies_rows[0]["state"], "error")
+        self.assertIn("staging failed", stickies_rows[0]["lastError"])
+
+        # Clean unload removes owned non-reused staged binary.
+        self.registry.toggle_module(mid, False)
+        daemon.reconcile_once()
+        self.assertFalse(Path(qt_load_path).exists())
+
+    def test_per_instance_backoff_circuit_breaker_and_reset_on_restart_or_sha_change(self):
+        mid = "org.example.backoff_mod"
+        inst = _install_module(self.registry, self.root, mid, ["com.apple.QuickTimePlayerX"])
+        self.store.env_enable()
+        self.registry.approve_module(mid, "com.apple.QuickTimePlayerX", expected_sha256=inst["dylibSha256"])
+        self.registry.toggle_module(mid, True)
+        self.target_resolver.set_processes("com.apple.QuickTimePlayerX", [_proc("com.apple.QuickTimePlayerX", 7100, "qt-b1")])
+
+        now = [100.0]
+        fail_attach = [True]
+        attach_attempts = [0]
+
+        def hook(identity, m_id, dylib_path):
+            attach_attempts[0] += 1
+            if fail_attach[0]:
+                raise RuntimeError("CS_REQUIRE_LV attach refused")
+
+        self.sdk_backend.before_attach_hook = hook
+        daemon = ReconcileDaemon(
+            store=self.store, spec=self.dock_spec, resolver=self.dock_resolver, backend=self.dock_backend,
+            policy_store=self.policy, status_path=self.status_path, modules_dir=self.modules_dir,
+            target_resolver=self.target_resolver, sdk_backend=self.sdk_backend,
+            clock=lambda: now[0], max_consecutive_failures=3, backoff_base=1.0, backoff_max=4.0,
+        )
+        rec = daemon.registry_reconciler
+
+        # Failure 1 at t=100.0 -> backoff until 101.0.
+        daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 1)
+        now[0] = 100.5
+        r_wait = daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 1)
+        self.assertEqual(rec.counters["backoffSkips"], 1)
+        self.assertIn("backoff_wait", r_wait["registryModules"][mid]["lastError"])
+
+        # Failure 2 at t=101.0 -> backoff 2s until 103.0.
+        now[0] = 101.0
+        daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 2)
+        now[0] = 102.0
+        daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 2)
+
+        # Failure 3 at t=103.0 -> trips circuit breaker; even at t=500.0 zero attach calls!
+        now[0] = 103.0
+        daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 3)
+        self.assertEqual(rec.counters["circuitTrips"], 1)
+        now[0] = 500.0
+        r_open = daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 3)
+        self.assertEqual(rec.counters["circuitSkips"], 1)
+        self.assertIn("circuit_open", r_open["registryModules"][mid]["lastError"])
+
+        # Host restart (new PID) resets circuit automatically and loads cleanly.
+        fail_attach[0] = False
+        self.target_resolver.set_processes("com.apple.QuickTimePlayerX", [_proc("com.apple.QuickTimePlayerX", 7101, "qt-b2")])
+        r_re = daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 4)
+        self.assertEqual(r_re["registryModules"][mid]["state"], "active")
+
+        # Trip circuit on new PID 7102, then update dylib SHA + re-approve -> resets circuit on SAME PID!
+        fail_attach[0] = True
+        self.target_resolver.set_processes("com.apple.QuickTimePlayerX", [_proc("com.apple.QuickTimePlayerX", 7102, "qt-b3")])
+        for t in (600.0, 601.0, 603.0):
+            now[0] = t
+            daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 7)
+        now[0] = 700.0
+        daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 7)
+        # Update dylib & re-approve new SHA -> immediate reset without host restart.
+        fail_attach[0] = False
+        dylib_file = self.registry.module_dir(mid) / "build/libew_sample_arm64e.dylib"
+        dylib_file.write_bytes(b"DYLIB_FIXED_V2")
+        new_sha = sha256_file(dylib_file)
+        self.registry.approve_module(mid, "com.apple.QuickTimePlayerX", expected_sha256=new_sha)
+        now[0] = 701.0
+        r_sha = daemon.reconcile_once()
+        self.assertEqual(attach_attempts[0], 8)
+        self.assertEqual(r_sha["registryModules"][mid]["state"], "active")
+
+    def test_probe_throttle_steady_state_zero_redundant_writes_and_concurrent_toggle(self):
+        mid = "org.example.throttle_mod"
+        inst = _install_module(self.registry, self.root, mid, ["com.apple.QuickTimePlayerX"])
+        self.store.env_enable()
+        self.registry.approve_module(mid, "com.apple.QuickTimePlayerX", expected_sha256=inst["dylibSha256"])
+        self.registry.toggle_module(mid, True)
+        self.target_resolver.set_processes("com.apple.QuickTimePlayerX", [_proc("com.apple.QuickTimePlayerX", 7200, "qt-t1")])
+
+        now = [100.0]
+        daemon = ReconcileDaemon(
+            store=self.store, spec=self.dock_spec, resolver=self.dock_resolver, backend=self.dock_backend,
+            policy_store=self.policy, status_path=self.status_path, modules_dir=self.modules_dir,
+            target_resolver=self.target_resolver, sdk_backend=self.sdk_backend,
+            clock=lambda: now[0], probe_interval=2.0, state_heartbeat_interval=10.0,
+        )
+        rec = daemon.registry_reconciler
+        state_path = self.registry.module_dir(mid) / "state.json"
+
+        # Cycle 1 at t=100.0: probes once, loads, writes state.json once.
+        daemon.reconcile_once()
+        self.assertEqual(rec.counters["probeCalls"], 1)
+        self.assertEqual(rec.counters["stateWrites"], 1)
+        mtime1 = state_path.stat().st_mtime_ns
+
+        # Cycles 2..4 at t=100.5, 101.0, 101.5: cached probes (0 new probe calls), 0 redundant state.json writes!
+        for t in (100.5, 101.0, 101.5):
+            now[0] = t
+            daemon.reconcile_once()
+        self.assertEqual(rec.counters["probeCalls"], 1)
+        self.assertEqual(rec.counters["probeCacheHits"], 3)
+        self.assertEqual(rec.counters["stateWrites"], 1)
+        self.assertEqual(rec.counters["stateWriteSkips"], 3)
+        self.assertEqual(state_path.stat().st_mtime_ns, mtime1)
+
+        # At t=102.0 (>= probe_interval): probes again, still 0 state writes because semantics unchanged (< 10s).
+        now[0] = 102.0
+        daemon.reconcile_once()
+        self.assertEqual(rec.counters["probeCalls"], 2)
+        self.assertEqual(rec.counters["stateWrites"], 1)
+
+        # At t=110.5 (>= state_heartbeat_interval): heartbeat writes state.json once.
+        now[0] = 110.5
+        daemon.reconcile_once()
+        self.assertEqual(rec.counters["stateWrites"], 2)
+
+        # Concurrent toggle-module --off mid-cycle: _write_module_state_back refuses to clobber disk enabled=False.
+        disk_st = load_module_state(state_path, mid)
+        disk_st["enabled"] = False
+        save_module_state(state_path, disk_st)
+        wrote = rec._write_module_state_back(
+            state_path, mid, rec._latest_snapshot[mid],
+            daemon_alive=True, expected_enabled=True, force=True, now=111.0,
+        )
+        self.assertFalse(wrote)
+        self.assertEqual(rec.counters["stateWriteConflicts"], 1)
+        self.assertFalse(load_module_state(state_path, mid)["enabled"])
+
+    def test_explicit_init_nack_cleanly_detaches_without_zombie_and_trips_circuit(self):
+        mid = "org.example.init_nack_mod"
+        inst = _install_module(self.registry, self.root, mid, ["com.apple.QuickTimePlayerX"])
+        self.store.env_enable()
+        self.registry.approve_module(mid, "com.apple.QuickTimePlayerX", expected_sha256=inst["dylibSha256"])
+        self.registry.toggle_module(mid, True)
+        self.target_resolver.set_processes("com.apple.QuickTimePlayerX", [_proc("com.apple.QuickTimePlayerX", 7300, "qt-in")])
+
+        class _InitFailBackend(_FakeSDKBackend):
+            def __init__(self):
+                super().__init__()
+                self.init_rc = -5
+                self.enable_rc = 0
+
+            def attach(self, identity, module_id, dylib_path):
+                h = super().attach(identity, module_id, dylib_path)
+                h.rpc.init_rc = self.init_rc
+                h.rpc.enable_rc = self.enable_rc
+                return h
+
+        backend = _InitFailBackend()
+        now = [200.0]
+        daemon = ReconcileDaemon(
+            store=self.store, spec=self.dock_spec, resolver=self.dock_resolver, backend=self.dock_backend,
+            policy_store=self.policy, status_path=self.status_path, modules_dir=self.modules_dir,
+            target_resolver=self.target_resolver, sdk_backend=backend,
+            clock=lambda: now[0], max_consecutive_failures=3, backoff_base=1.0, backoff_max=4.0,
+        )
+        rec = daemon.registry_reconciler
+
+        # 1. Explicit initReturnCode == -5 -> immediately detached, NOT retained as zombie, 0 unloadNacks!
+        r1 = daemon.reconcile_once()
+        self.assertEqual(len(rec.sessions), 0)
+        self.assertEqual(rec.counters["unloadNacks"], 0)
+        self.assertEqual(len(backend.handles), 1)
+        self.assertTrue(backend.handles[0][3].detached)
+        self.assertEqual(r1["registryModules"][mid]["state"], "error")
+        self.assertIn("initReturnCode=-5", r1["registryModules"][mid]["lastError"])
+
+        # 2. Repeated failures obey backoff and trip circuit breaker cleanly.
+        now[0] = 201.0
+        daemon.reconcile_once()
+        now[0] = 203.0
+        daemon.reconcile_once()
+        self.assertEqual(len(backend.handles), 3)
+        self.assertEqual(rec.counters["circuitTrips"], 1)
+        now[0] = 400.0
+        daemon.reconcile_once()
+        self.assertEqual(len(backend.handles), 3)
+        self.assertEqual(len(rec.sessions), 0)
+
+        # 3. Contrast: initReturnCode == 0 + enable failure retains initialized lifecycle & cleanly unloads on disable!
+        backend.init_rc = 0
+        backend.enable_rc = -9
+        self.target_resolver.set_processes("com.apple.QuickTimePlayerX", [_proc("com.apple.QuickTimePlayerX", 7301, "qt-en")])
+        r_en = daemon.reconcile_once()
+        self.assertEqual(len(rec.sessions), 1)
+        h_en = backend.by_key[(mid, "com.apple.QuickTimePlayerX", 7301, "qt-en")]
+        self.assertFalse(h_en.detached)
+        self.assertEqual(r_en["registryModules"][mid]["state"], "error")
+        self.registry.toggle_module(mid, False)
+        r_off = daemon.reconcile_once()
+        self.assertEqual(h_en.rpc.dlclose_calls, 1)
+        self.assertTrue(h_en.detached)
+        self.assertEqual(len(rec.sessions), 0)
+        self.assertEqual(r_off["registryModules"][mid]["state"], "disabled")
+
     def test_dock_zero_slot_zero_regression_alongside_multi_target_modules_and_ewctl_launchagent(self):
         # Setup Dock Zero-Slot approvals + built-in module in registry alongside QuickTime module.
         self.store.env_enable()

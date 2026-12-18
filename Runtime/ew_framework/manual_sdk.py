@@ -158,78 +158,125 @@ executablePath:executablePath,processStart:(!ld || ld.isNil()) ? null : String(N
     return identity
 
 
-def discover_running_targets(target, *, verify_signature=False):
-    """Discover all running same-UID macOS App instances matching an explicit bundleId."""
-    target = validate_bundle_id(target)
-    if sys.platform != "darwin":
-        return []
+def discover_running_targets_batch(targets, *, verify_signature=False):
+    """Discover running same-UID macOS App instances for multiple bundleIds in one osascript + one ps call."""
+    clean_targets = []
+    seen = set()
+    for raw in (targets or ()):
+        valid = validate_bundle_id(raw)
+        if valid not in seen:
+            seen.add(valid)
+            clean_targets.append(valid)
+    grouped = {tid: [] for tid in clean_targets}
+    if not clean_targets or sys.platform != "darwin":
+        return grouped
     script = '''ObjC.import('AppKit');
-const bid = %s;
-const arr = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bid);
+const bids = %s;
 const out = [];
-const n = arr ? Number(arr.count) : 0;
-for (let i = 0; i < n; i++) {
-  const a = arr.objectAtIndex(i);
-  if (!a || a.isNil() || a.terminated) continue;
-  const ld = a.launchDate;
-  const bUrl = a.bundleURL;
-  const eUrl = a.executableURL;
-  let appPath = (!bUrl || bUrl.isNil()) ? null : ObjC.unwrap(bUrl.path);
-  if (!appPath) {
-    const wsUrl = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(bid);
-    if (wsUrl && !wsUrl.isNil()) { appPath = ObjC.unwrap(wsUrl.path); }
+for (let b = 0; b < bids.length; b++) {
+  const bid = bids[b];
+  const arr = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bid);
+  const n = arr ? Number(arr.count) : 0;
+  for (let i = 0; i < n; i++) {
+    const a = arr.objectAtIndex(i);
+    if (!a || a.isNil() || a.terminated) continue;
+    const ld = a.launchDate;
+    const bUrl = a.bundleURL;
+    const eUrl = a.executableURL;
+    let appPath = (!bUrl || bUrl.isNil()) ? null : ObjC.unwrap(bUrl.path);
+    if (!appPath) {
+      const wsUrl = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(bid);
+      if (wsUrl && !wsUrl.isNil()) { appPath = ObjC.unwrap(wsUrl.path); }
+    }
+    const executablePath = (!eUrl || eUrl.isNil()) ? null : ObjC.unwrap(eUrl.path);
+    const actualBid = a.bundleIdentifier;
+    out.push({pid:Number(a.processIdentifier),
+      bundleId:(!actualBid || actualBid.isNil()) ? null : ObjC.unwrap(actualBid),
+      appPath:appPath,executablePath:executablePath,
+      processStart:(!ld || ld.isNil()) ? null : String(Number(ld.timeIntervalSince1970))});
   }
-  const executablePath = (!eUrl || eUrl.isNil()) ? null : ObjC.unwrap(eUrl.path);
-  out.push({pid:Number(a.processIdentifier),bundleId:ObjC.unwrap(a.bundleIdentifier),
-    appPath:appPath,executablePath:executablePath,
-    processStart:(!ld || ld.isNil()) ? null : String(Number(ld.timeIntervalSince1970))});
 }
-JSON.stringify(out);''' % json.dumps(target)
+JSON.stringify(out);''' % json.dumps(clean_targets)
     proc = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
                           capture_output=True, text=True, timeout=5)
     if proc.returncode or not proc.stdout.strip():
-        return []
+        return grouped
     try:
         rows = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return []
+        return grouped
     if not isinstance(rows, list):
-        return []
-    my_uid = os.getuid()
-    results = []
+        return grouped
+    candidates = []
+    candidate_pids = []
+    seen_pids = set()
     for row in rows:
         if not isinstance(row, dict):
             continue
         pid = row.get("pid")
-        if type(pid) is not int or pid <= 0 or row.get("bundleId") != target:
+        bid = row.get("bundleId")
+        if type(pid) is not int or pid <= 0 or bid not in grouped:
             continue
-        uid_proc = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "uid="], capture_output=True, text=True, timeout=3)
-        if uid_proc.returncode or not uid_proc.stdout.strip():
+        candidates.append(row)
+        if pid not in seen_pids:
+            seen_pids.add(pid)
+            candidate_pids.append(pid)
+    if not candidate_pids:
+        return grouped
+    ps_proc = subprocess.run(
+        ["/bin/ps", "-p", ",".join(str(p) for p in candidate_pids), "-o", "pid=,uid=,lstart="],
+        capture_output=True, text=True, timeout=3,
+    )
+    if ps_proc.returncode or not ps_proc.stdout.strip():
+        return grouped
+    ps_info = {}
+    for line in ps_proc.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 2)
+        if len(parts) < 2:
             continue
         try:
-            proc_uid = int(uid_proc.stdout.strip())
+            row_pid = int(parts[0])
+            row_uid = int(parts[1])
         except ValueError:
             continue
+        lstart = parts[2].strip() if len(parts) >= 3 else ""
+        ps_info[row_pid] = (row_uid, lstart)
+    my_uid = os.getuid()
+    for row in candidates:
+        pid = row["pid"]
+        bid = row["bundleId"]
+        info = ps_info.get(pid)
+        if info is None:
+            continue
+        proc_uid, lstart = info
         if proc_uid != my_uid:
             continue
         row["uid"] = proc_uid
         if not row.get("processStart"):
-            lstart = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True, timeout=3)
-            if lstart.returncode or not lstart.stdout.strip():
+            if not lstart:
                 continue
-            row["processStart"] = "ps:" + lstart.stdout.strip()
+            row["processStart"] = "ps:" + lstart
         try:
             norm_app, norm_exe = _validate_app_and_executable_paths(row.get("appPath"), row.get("executablePath"))
             if verify_signature:
-                _verify_target_signature(target, norm_app)
+                _verify_target_signature(bid, norm_app)
         except (ValidationError, RuntimeError, OSError, subprocess.SubprocessError):
             continue
         row["appPath"] = norm_app
         row["executablePath"] = norm_exe
-        results.append(row)
-    results.sort(key=lambda item: (item["pid"], item["processStart"]))
-    return results
+        grouped[bid].append(row)
+    for tid in clean_targets:
+        grouped[tid].sort(key=lambda item: (item["pid"], item["processStart"]))
+    return grouped
 
+
+def discover_running_targets(target, *, verify_signature=False):
+    """Discover all running same-UID macOS App instances matching an explicit bundleId."""
+    valid = validate_bundle_id(target)
+    return discover_running_targets_batch([valid], verify_signature=verify_signature)[valid]
 
 def supported_targets(manifest):
     if not isinstance(manifest, dict):
