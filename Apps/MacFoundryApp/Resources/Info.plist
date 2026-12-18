@@ -10,6 +10,8 @@
     <string>MacFoundry</string>
     <key>CFBundleDisplayName</key>
     <string>MacFoundry</string>
+    <key>CFBundleIconFile</key>
+    <string>MacFoundry</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>

@@ -10,6 +10,9 @@ import sys
 import tempfile
 
 MANAGER_ID = 'com.macfoundry.Manager'
+FINDER_ID = MANAGER_ID + '.FinderSync'
+FINDER_PATH = Path('Contents/PlugIns/MacFoundryFinderSync.appex')
+FINDER_ENTITLEMENTS = Path(__file__).resolve().parents[1] / 'Apps/FinderSync/FinderSync.entitlements'
 
 
 class SigningError(RuntimeError):
@@ -37,26 +40,45 @@ def _manager_bundle(app):
     if not app.is_dir() or not (app / 'Contents/Info.plist').is_file():
         raise SigningError('Existing MacFoundry Manager bundle is missing; verification never builds or signs it')
     with (app / 'Contents/Info.plist').open('rb') as source:
-        identifier = plistlib.load(source).get('CFBundleIdentifier')
-    if identifier != MANAGER_ID:
+        host = plistlib.load(source)
+    if host.get('CFBundleIdentifier') != MANAGER_ID:
         raise SigningError('This tool only handles the fixed MacFoundry Manager bundle')
+    info = app / FINDER_PATH / 'Contents/Info.plist'
+    if not info.is_file():
+        raise SigningError('Missing embedded Finder Sync extension')
+    extension = plistlib.loads(info.read_bytes())
+    if (extension.get('CFBundleIdentifier') != FINDER_ID or
+            extension.get('NSExtension', {}).get('NSExtensionPointIdentifier') != 'com.apple.FinderSync' or
+            any(not host.get(k) or extension.get(k) != host[k] for k in ('CFBundleVersion', 'CFBundleShortVersionString'))):
+        raise SigningError('Unexpected Finder Sync identity, extension point or version')
     return app
 
 
-def verify_manager(app, run=subprocess.run):
-    """Read-only: no identity selection, certificate extraction, building, signing or writes."""
-    app = _manager_bundle(app)
-    verified = run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)],
+def _verify_code(app, identifier, run):
+    verified = run(['/usr/bin/codesign', '--verify', '--deep', '--strict', f'-R=identifier "{identifier}"', str(app)],
                    capture_output=True, text=True, timeout=15)
     if verified.returncode:
-        raise SigningError(verified.stderr.strip() or 'Strict Manager signature verification failed')
+        raise SigningError(verified.stderr.strip() or f'Strict {identifier} signature verification failed')
     result = run(['/usr/bin/codesign', '--display', '--requirements', '-', '--verbose=4', str(app)],
                  capture_output=True, text=True, timeout=10)
     output = result.stdout + result.stderr
     match = re.search(r'^(?:#\s*)?designated => (.+)$', output, re.M)
     if result.returncode or match is None or re.search(r'\bcdhash\b', match.group(1), re.I):
-        raise SigningError('Manager designated requirement is missing or still content-hash-bound')
+        raise SigningError(f'{identifier} designated requirement is missing or still content-hash-bound')
+    if identifier == FINDER_ID:
+        entitlements = run(['/usr/bin/codesign', '--display', '--entitlements', '-', '--xml', str(app)],
+                           capture_output=True, timeout=10)
+        if (entitlements.returncode or not entitlements.stdout or
+                plistlib.loads(entitlements.stdout) != plistlib.loads(FINDER_ENTITLEMENTS.read_bytes())):
+            raise SigningError('Finder Sync sandbox entitlements are missing or out of date')
     return output
+
+
+def verify_manager(app, run=subprocess.run):
+    """Read-only: no identity selection, certificate extraction, building, signing or writes."""
+    app = _manager_bundle(app)
+    _verify_code(app / FINDER_PATH, FINDER_ID, run)
+    return _verify_code(app, MANAGER_ID, run)
 
 
 def _leaf_identity(app, run):
@@ -67,8 +89,25 @@ def _leaf_identity(app, run):
                      capture_output=True, text=True, timeout=10)
         leaf = Path(prefix + '0')
         if result.returncode or not leaf.is_file():
-            raise SigningError(f'Cannot read the existing signed Manager leaf certificate (exit {result.returncode}): {result.stderr.strip()}')
+            raise SigningError(f'Cannot read the existing {app.name} leaf certificate (exit {result.returncode}): {result.stderr.strip()}')
         return hashlib.sha1(leaf.read_bytes()).hexdigest().upper()
+
+
+def _current_signature(app, identifier, fingerprint, run):
+    try:
+        current = _verify_code(app, identifier, run)
+    except SigningError:
+        return None
+    return current if _leaf_identity(app, run) == fingerprint else None
+
+
+def _sign(app, identifier, fingerprint, run):
+    command = ['/usr/bin/codesign', '--force', '--sign', fingerprint, '--timestamp=none', '--identifier', identifier]
+    if identifier == FINDER_ID:
+        command.extend(['--entitlements', str(FINDER_ENTITLEMENTS)])
+    result = run([*command, str(app)], capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise SigningError(result.stderr.strip() or f'{identifier} certificate signing failed')
 
 
 def sign_manager(app, identity, run=subprocess.run, *, build=False):
@@ -78,16 +117,14 @@ def sign_manager(app, identity, run=subprocess.run, *, build=False):
         makefile = Path(__file__).resolve().parents[1] / 'Apps/MacFoundryApp/Makefile'
         run(['make', '-f', str(makefile), f'BUILD_DIR={Path(app).parent}', '_bundle'], check=True)
     app = _manager_bundle(app)
-    try:
-        current = verify_manager(app, run)
-    except SigningError:
-        current = None
-    if current is not None and _leaf_identity(app, run) == fingerprint:
-        return 'Manager signature unchanged: content and selected certificate are current.\n' + current
-    result = run(['/usr/bin/codesign', '--force', '--sign', fingerprint, '--timestamp=none', '--identifier', MANAGER_ID, str(app)],
-                 capture_output=True, text=True, timeout=30)
-    if result.returncode:
-        raise SigningError(result.stderr.strip() or 'Normal certificate signing failed')
+    extension = app / FINDER_PATH
+    if not _current_signature(extension, FINDER_ID, fingerprint, run):
+        _sign(extension, FINDER_ID, fingerprint, run)
+    else:
+        current = _current_signature(app, MANAGER_ID, fingerprint, run)
+        if current:
+            return 'Manager signature unchanged: content and selected certificate are current.\n' + current
+    _sign(app, MANAGER_ID, fingerprint, run)
     return verify_manager(app, run)
 
 

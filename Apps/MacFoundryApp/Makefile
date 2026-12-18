@@ -15,6 +15,13 @@ APP_PLIST := $(APP_CONTENTS)/Info.plist
 APP_CATALOG := $(APP_CONTENTS)/Resources/EcosystemCatalog.json
 UNSIGNED_APP := $(BUILD_DIR)/unsigned/MacFoundry.app
 UNSIGNED_CONTENTS := $(UNSIGNED_APP)/Contents
+FINDER_SRC := $(REPO_ROOT)/Apps/FinderSync
+FINDER_BUNDLE := PlugIns/MacFoundryFinderSync.appex/Contents
+FINDER_EXE := $(FINDER_BUNDLE)/MacOS/MacFoundryFinderSync
+FINDER_INFO := $(FINDER_BUNDLE)/Info.plist
+FINDER_FILES := $(FINDER_EXE) $(FINDER_INFO) Resources/MacFoundry.icns
+ICONSET := $(FINDER_SRC)/MacFoundry.iconset
+ICONUTIL ?= /usr/bin/iconutil
 
 ARCH ?= $(shell uname -m)
 MIN_MACOS ?= 14.0
@@ -44,9 +51,9 @@ app:
 	@python3 "$(REPO_ROOT)/Scripts/sign_manager.py" --identity "$$CODESIGN_IDENTITY" --build-dir "$(BUILD_DIR)"
 
 # The signer requests the bundle only after resolving the selected identity.
-_bundle: $(APP_EXE) $(APP_PLIST) $(APP_CATALOG)
+_bundle: $(APP_EXE) $(APP_PLIST) $(APP_CATALOG) $(addprefix $(APP_CONTENTS)/,$(FINDER_FILES))
 
-unsigned: $(UNSIGNED_CONTENTS)/MacOS/MacFoundry $(UNSIGNED_CONTENTS)/Info.plist $(UNSIGNED_CONTENTS)/Resources/EcosystemCatalog.json
+unsigned: $(UNSIGNED_CONTENTS)/MacOS/MacFoundry $(UNSIGNED_CONTENTS)/Info.plist $(UNSIGNED_CONTENTS)/Resources/EcosystemCatalog.json $(addprefix $(UNSIGNED_CONTENTS)/,$(FINDER_FILES))
 	@echo "Unsigned build only: $(UNSIGNED_APP)"
 
 check-signing-identity:
@@ -60,8 +67,21 @@ $(APP_CATALOG) $(UNSIGNED_CONTENTS)/Resources/EcosystemCatalog.json: $(APP_DIR)/
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
+# Finder looks for sidebar templates in the containing app's icon, not in the appex.
+$(APP_CONTENTS)/Resources/MacFoundry.icns $(UNSIGNED_CONTENTS)/Resources/MacFoundry.icns: $(ICONSET) $(wildcard $(ICONSET)/*.png)
+	@mkdir -p "$(@D)"
+	$(ICONUTIL) -c icns -o "$@" "$<"
+
+$(APP_CONTENTS)/$(FINDER_INFO) $(UNSIGNED_CONTENTS)/$(FINDER_INFO): $(FINDER_SRC)/Info.plist $(APP_DIR)/Resources/Info.plist
+	@mkdir -p "$(@D)"
+	@python3 -c 'import pathlib, plistlib, sys; src, host, out = map(pathlib.Path, sys.argv[1:]); info = plistlib.loads(src.read_bytes()); app = plistlib.loads(host.read_bytes()); info.update({k: app[k] for k in ("CFBundleVersion", "CFBundleShortVersionString", "LSMinimumSystemVersion")}); out.write_bytes(plistlib.dumps(info))' $^ "$@"
+
+$(APP_CONTENTS)/$(FINDER_EXE) $(UNSIGNED_CONTENTS)/$(FINDER_EXE): $(FINDER_SRC)/FinderSync.swift
+	@mkdir -p "$(@D)"
+	$(SWIFTC) $(SWIFT_FLAGS) -application-extension -parse-as-library -framework FinderSync -framework AppKit -Xlinker -e -Xlinker _NSExtensionMain "$<" -o "$@"
+
 # The arm64 linker otherwise emits an implicit ad-hoc signature.
-$(UNSIGNED_CONTENTS)/MacOS/MacFoundry: SWIFT_FLAGS += -Xlinker -no_adhoc_codesign
+$(UNSIGNED_CONTENTS)/MacOS/MacFoundry $(UNSIGNED_CONTENTS)/$(FINDER_EXE): SWIFT_FLAGS += -Xlinker -no_adhoc_codesign
 $(APP_EXE) $(UNSIGNED_CONTENTS)/MacOS/MacFoundry: $(SOURCES)
 	@mkdir -p "$(@D)"
 	$(SWIFTC) $(SWIFT_FLAGS) $(SOURCES) -framework SwiftUI -framework AppKit -framework Foundation -o "$@"

@@ -23,7 +23,14 @@ def make_bundle(root):
     app=root/'MacFoundry.app'
     (app/'Contents/MacOS').mkdir(parents=True)
     (app/'Contents/Resources').mkdir()
-    (app/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':signing.MANAGER_ID}))
+    host=plistlib.loads((ROOT/'Apps/MacFoundryApp/Resources/Info.plist').read_bytes())
+    (app/'Contents/Info.plist').write_bytes(plistlib.dumps(host))
+    nested=app/signing.FINDER_PATH/'Contents'
+    (nested/'MacOS').mkdir(parents=True)
+    info=plistlib.loads((ROOT/'Apps/FinderSync/Info.plist').read_bytes())
+    info.update({k:host[k] for k in ('CFBundleVersion','CFBundleShortVersionString')})
+    (nested/'Info.plist').write_bytes(plistlib.dumps(info))
+    (nested/'MacOS/MacFoundryFinderSync').write_bytes(b'extension executable')
     (app/'Contents/MacOS/MacFoundry').write_bytes(b'fixture executable')
     return app
 
@@ -31,11 +38,17 @@ def make_bundle(root):
 class SigningBackend:
     """Certificate/content model: tests count actual --sign branches, not coincidental byte equality."""
     def __init__(self,app):
-        self.app=app;self.calls=[];self.selected=None;self.sealed=None
+        self.app=app;self.calls=[];self.sealed={}
         self.certificates={hashlib.sha1(value).hexdigest().upper():(value,name)
                            for value,name in ((b'certificate one','Identity One'),(b'certificate two','Identity Two'))}
-    def digest(self):
-        return tuple((str(p.relative_to(self.app)),p.read_bytes()) for p in sorted(self.app.rglob('*')) if p.is_file())
+    def digest(self,bundle=None):
+        root=bundle or self.app
+        digest=hashlib.sha256()
+        for path in sorted(root.rglob('*')):
+            if path.is_file():
+                digest.update(str(path.relative_to(root)).encode())
+                digest.update(path.read_bytes())
+        return digest.hexdigest()
     @property
     def sign_calls(self):return sum('--sign' in command for command in self.calls)
     def __call__(self,command,**kwargs):
@@ -43,16 +56,20 @@ class SigningBackend:
         if command[0]=='/usr/bin/security':
             output='\n'.join(f' {i}) {key} "{value[1]}"' for i,(key,value) in enumerate(self.certificates.items(),1))
             return subprocess.CompletedProcess(command,0,output,'')
+        bundle=Path(command[-1])
+        key=bundle.name
         if '--sign' in command:
-            self.selected=command[command.index('--sign')+1];self.sealed=self.digest()
+            self.sealed[key]=[command[command.index('--sign')+1],self.digest(bundle)]
             return subprocess.CompletedProcess(command,0,'','')
         if '--verify' in command:
-            good=self.selected is not None and self.sealed==self.digest()
+            good=key in self.sealed and self.sealed[key][1]==self.digest(bundle)
             return subprocess.CompletedProcess(command,0 if good else 1,'','' if good else 'signature invalid')
         if any(arg.startswith('--extract-certificates=') for arg in command):
             prefix=next(arg.split('=',1)[1] for arg in command if arg.startswith('--extract-certificates='))
-            Path(prefix+'0').write_bytes(self.certificates[self.selected][0])
+            Path(prefix+'0').write_bytes(self.certificates[self.sealed[key][0]][0])
             return subprocess.CompletedProcess(command,0,'','')
+        if '--entitlements' in command:
+            return subprocess.CompletedProcess(command,0,signing.FINDER_ENTITLEMENTS.read_bytes(),b'')
         if '--display' in command:
             return subprocess.CompletedProcess(command,0,'designated => identifier "com.macfoundry.Manager" and anchor apple generic\n','CDHash=fixture\n')
         raise AssertionError(command)
@@ -64,8 +81,7 @@ def _trace_build_tools():
     backend = SigningBackend(root / 'MacFoundry.app')
     receipt = root / 'test-signature.json'
     if receipt.is_file():
-        backend.selected, files = json.loads(receipt.read_text())
-        backend.sealed = tuple((name, bytes.fromhex(data)) for name, data in files)
+        backend.sealed = json.loads(receipt.read_text())
     real_run = subprocess.run
 
     def run(command, **kwargs):
@@ -82,7 +98,7 @@ def _trace_build_tools():
                 log.write('inspect\n')
         result = backend(command, **kwargs)
         if '--sign' in command:
-            receipt.write_text(json.dumps([backend.selected, [(name, data.hex()) for name, data in backend.sealed]]))
+            receipt.write_text(json.dumps(backend.sealed))
         return result
 
     subprocess.run = run
@@ -100,14 +116,16 @@ class ManagerBuildPrerequisites(unittest.TestCase):
         compiler = root / 'swiftc.py'
         compiler.write_text('''import json, sys
 from pathlib import Path
-with Path(__file__).with_name("events").open("a") as log:
-    print("compile", file=log)
+if '-c' not in sys.argv:
+    with Path(__file__).with_name("events").open("a") as log:
+        print("compile", file=log)
 Path(sys.argv[sys.argv.index("-o") + 1]).write_text(json.dumps(sys.argv[1:]))
 ''')
         env = patch.dict(os.environ, {
             'PYTHONPATH': os.pathsep.join([str(root), str(ROOT / 'Tests')]),
             'PYTHONDONTWRITEBYTECODE': '1', 'MAKEFLAGS': '-j', 'CODESIGN_IDENTITY': '',
             'BUILD_DIR': str(self.output), 'SWIFTC': f'"{sys.executable}" "{compiler}"',
+            'ICONUTIL': f'"{sys.executable}" "{compiler}"',
         })
         env.start()
         self.addCleanup(env.stop)
@@ -122,9 +140,18 @@ Path(sys.argv[sys.argv.index("-o") + 1]).write_text(json.dumps(sys.argv[1:]))
         step, events = self.build(signed=False)
         self.assertTrue(step['passed'], step)
         self.assertEqual(step['signingMode'], 'unsigned')
-        self.assertEqual(events, ['compile'])
+        self.assertEqual(events, ['compile', 'compile'])
         contents = self.output / 'unsigned/MacFoundry.app/Contents'
         self.assertIn('-no_adhoc_codesign', json.loads((contents/'MacOS/MacFoundry').read_text()))
+        finder = contents.parent / signing.FINDER_PATH / 'Contents'
+        flags = json.loads((finder/'MacOS/MacFoundryFinderSync').read_text())
+        self.assertIn('-no_adhoc_codesign', flags)
+        self.assertIn('-application-extension', flags)
+        extension = plistlib.loads((finder/'Info.plist').read_bytes())
+        host = plistlib.loads((contents/'Info.plist').read_bytes())
+        for key in ('CFBundleVersion', 'CFBundleShortVersionString', 'LSMinimumSystemVersion'):
+            self.assertEqual(extension[key], host[key])
+        self.assertTrue((contents/'Resources'/f"{host['CFBundleIconFile']}.icns").is_file())
         self.assertEqual(plistlib.loads((contents/'Info.plist').read_bytes())['CFBundleIdentifier'], signing.MANAGER_ID)
         self.assertTrue((contents/'Resources/EcosystemCatalog.json').is_file())
         self.assertFalse((self.output/'MacFoundry.app').exists())
@@ -133,15 +160,16 @@ Path(sys.argv[sys.argv.index("-o") + 1]).write_text(json.dumps(sys.argv[1:]))
         step, events = self.build(signed=True, identity='Identity One')
         self.assertTrue(step['passed'], step)
         self.assertEqual(step['signingMode'], 'signed')
-        self.assertEqual([e for e in events if e != 'inspect'], ['lookup', 'compile', 'sign', 'verify-only'])
-        for identity, expected_signs in ((hashlib.sha1(b'certificate one').hexdigest(), 0), ('Identity Two', 1)):
+        self.assertEqual([e for e in events if e != 'inspect'],
+                         ['lookup', 'compile', 'compile', 'sign', 'sign', 'verify-only', 'verify-only'])
+        for identity, expected_signs in ((hashlib.sha1(b'certificate one').hexdigest(), 0), ('Identity Two', 2)):
             with self.subTest(identity=identity):
                 step, events = self.build(signed=True, identity=identity)
                 self.assertTrue(step['passed'], step)
                 self.assertEqual(events.count('lookup'), 1)
                 self.assertEqual(events.count('sign'), expected_signs)
                 self.assertNotIn('compile', events)
-                self.assertEqual(events.count('verify-only'), 1)
+                self.assertEqual(events.count('verify-only'), 2)
 
     def test_failed_identity_or_compilation_never_verifies_or_falls_back(self):
         for identity, expected in (('', []), ('-', []), ('Not present', ['lookup'])):
@@ -170,18 +198,34 @@ class ManagerSigningTests(unittest.TestCase):
             app=make_bundle(Path(directory));backend=SigningBackend(app)
             identity=next(iter(backend.certificates))
             signing.sign_manager(app,identity,backend)
-            self.assertEqual(backend.sign_calls,1)
+            self.assertEqual([Path(cmd[-1]) for cmd in backend.calls if '--sign' in cmd],
+                             [app/signing.FINDER_PATH,app])
             signing.sign_manager(app,identity.lower(),backend)
             signing.sign_manager(app,'Identity One',backend)
-            self.assertEqual(backend.sign_calls,1)
+            self.assertEqual(backend.sign_calls,2)
             (app/'Contents/Resources/changed').write_text('content changed')
             signing.sign_manager(app,identity,backend)
+            self.assertEqual(backend.sign_calls,3)
+            signing.sign_manager(app,'Identity Two',backend)
+            self.assertEqual(backend.sign_calls,5)
+            self.assertEqual({entry[0] for entry in backend.sealed.values()},{list(backend.certificates)[1]})
+            signing.sign_manager(app,'Identity Two',backend)
+            self.assertEqual(backend.sign_calls,5)
+
+    def test_changed_extension_requires_inside_out_signing_and_missing_extension_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app=make_bundle(Path(directory));backend=SigningBackend(app)
+            signing.sign_manager(app,'Identity One',backend)
+            finder=app/signing.FINDER_PATH
+            (finder/'Contents/MacOS/MacFoundryFinderSync').write_bytes(b'new executable')
+            backend.calls.clear()
+            with self.assertRaises(signing.SigningError):signing.verify_manager(app,backend)
+            signing.sign_manager(app,'Identity One',backend)
+            self.assertEqual([Path(c[-1]) for c in backend.calls if '--sign' in c],[finder,app])
+            (finder/'Contents/Info.plist').unlink()
+            with self.assertRaisesRegex(signing.SigningError,'Missing embedded'):
+                signing.sign_manager(app,'Identity One',backend)
             self.assertEqual(backend.sign_calls,2)
-            signing.sign_manager(app,'Identity Two',backend)
-            self.assertEqual(backend.sign_calls,3)
-            self.assertEqual(backend.selected,list(backend.certificates)[1])
-            signing.sign_manager(app,'Identity Two',backend)
-            self.assertEqual(backend.sign_calls,3)
 
     def test_verify_is_read_only_and_never_selects_extracts_or_signs_an_identity(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -200,20 +244,34 @@ class ManagerSigningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);build=root/'build';app=make_bundle(build)
             site=root/'site';site.mkdir();trace=root/'calls'
-            (site/'sitecustomize.py').write_text('import subprocess,os,json\nreal=subprocess.run\ndef run(command,**kw):\n if command[0]=="/usr/bin/security":raise AssertionError("verify queried identity")\n if command[0]=="/usr/bin/codesign":\n  with open(os.environ["SIGN_TRACE"],"a") as out:out.write(json.dumps(command)+"\\n")\n  if "--sign" in command or "--extract-certificates" in command:raise AssertionError("verify mutated signing state")\n  return subprocess.CompletedProcess(command,0,\'designated => identifier "com.macfoundry.Manager" and anchor apple generic\\n\',\'\')\n return real(command,**kw)\nsubprocess.run=run\n')
+            (site/'sitecustomize.py').write_text('''import subprocess,os,json
+real=subprocess.run
+def run(command,**kw):
+    if command[0]=="/usr/bin/security":raise AssertionError("verify queried identity")
+    if command[0]=="/usr/bin/codesign":
+        with open(os.environ["SIGN_TRACE"],"a") as out:out.write(json.dumps(command)+"\\n")
+        if "--sign" in command or any(s.startswith("--extract-certificates") for s in command):
+            raise AssertionError("verify mutated signing state")
+        if "--entitlements" in command:
+            with open("Apps/FinderSync/FinderSync.entitlements","rb") as file:
+                return subprocess.CompletedProcess(command,0,file.read(),b'')
+        return subprocess.CompletedProcess(command,0,'designated => anchor apple generic\\n','')
+    return real(command,**kw)
+subprocess.run=run
+''')
             env={**os.environ,'PYTHONPATH':str(site),'SIGN_TRACE':str(trace),'PYTHONDONTWRITEBYTECODE':'1'}
             command=['make','-f','Apps/MacFoundryApp/Makefile',f'BUILD_DIR={build}','CODESIGN_IDENTITY=','SWIFTC=false','verify-sign']
             result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,text=True,timeout=5)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             calls=[json.loads(line) for line in trace.read_text().splitlines()]
             self.assertEqual(sum('--sign' in command for command in calls),0)
-            self.assertEqual(len(calls),2)
+            self.assertEqual({Path(c[-1]) for c in calls if '--verify' in c},{app,app/signing.FINDER_PATH})
             missing=root/'missing'
             result=subprocess.run(['make','-f','Apps/MacFoundryApp/Makefile',f'BUILD_DIR={missing}','CODESIGN_IDENTITY=','SWIFTC=false','verify-sign'],cwd=ROOT,env=env,capture_output=True,text=True,timeout=5)
             self.assertNotEqual(result.returncode,0)
             self.assertIn('bundle is missing',result.stderr)
             self.assertFalse(missing.exists())
-            self.assertEqual(len(trace.read_text().splitlines()),2)
+            self.assertEqual(len(trace.read_text().splitlines()),len(calls))
 
     def test_missing_identity_app_fails_before_compiler(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -239,23 +297,23 @@ class NativeManagerSigningTests(unittest.TestCase):
                 self.assertEqual(lookups, int(target == 'app'))
             def calls():return [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
             def signs():return sum('--sign' in command for command in calls())
-            invoke('app');self.assertEqual(signs(),1)
-            invoke('app');self.assertEqual(signs(),1)
+            invoke('app');self.assertEqual(signs(),2)
+            invoke('app');self.assertEqual(signs(),2)
             found=subprocess.run(['/usr/bin/security','find-identity','-v','-p','codesigning'],capture_output=True,text=True,check=True)
             names=re.findall(r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"',found.stdout,re.M)
             name=next(name for key,name in names if key.lower()==signing.resolve_identity(identity).lower())
-            invoke('app',selected=name);self.assertEqual(signs(),1)
+            invoke('app',selected=name);self.assertEqual(signs(),2)
             before=len(calls());invoke('verify-sign',selected='')
-            self.assertEqual(signs(),1)
+            self.assertEqual(signs(),2)
             self.assertTrue(all(command[0]=='/usr/bin/codesign' and '--sign' not in command and not any(arg.startswith('--extract-certificates') for arg in command) for command in calls()[before:]))
             before=len(calls());invoke('verify-sign',selected='',where=root/'absent',success=False)
             self.assertEqual(len(calls()),before);self.assertFalse((root/'absent').exists())
             catalog=build/'MacFoundry.app/Contents/Resources/EcosystemCatalog.json'
             with catalog.open('ab') as output:output.write(b'\n')
-            invoke('verify-sign',selected='',success=False);self.assertEqual(signs(),1)
-            invoke('app');self.assertEqual(signs(),2)
-            invoke('app');self.assertEqual(signs(),2)
-            print('R60 isolated real signing trace: initial=1, same/alias/verify unchanged, changed-content=2; no proof App launched')
+            invoke('verify-sign',selected='',success=False);self.assertEqual(signs(),2)
+            invoke('app');self.assertEqual(signs(),3)
+            invoke('app');self.assertEqual(signs(),3)
+            print('Isolated signing: extension + host, same/alias/verify unchanged, changed catalog re-signs host only')
 
 
 if __name__=='__main__':unittest.main()
