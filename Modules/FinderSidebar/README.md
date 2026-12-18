@@ -1,5 +1,20 @@
 # MacFoundry Finder Sidebar
 
+## Finder Sync extension
+
+The signed `MacFoundry.app` includes **MacFoundry Modules**, a sandboxed Finder Sync extension. It uses Apple's extension point, not the legacy module below. No change to Finder or library validation is required.
+
+1. Enable **MacFoundry Modules** under Finder extensions in System Settings. If needed, add its button using Finder's **Customize Toolbar**.
+2. Choose **Choose Modules Folder…** and select a directory named `Modules` (case insensitive). For installed packages, use **Go to Folder** (`Shift-Command-G`) and enter `~/.local/share/MacFoundry/modules`.
+3. Drag this root to Favorites yourself to use the sidebar template. Inside a module directory, file badges distinguish `module.json` (orange) from `config.json` (blue); they do not indicate trust, approval or execution.
+4. Choose **Stop Marking** from the same menu to stop monitoring. Removing the favorite and disabling the extension are separate Finder and System Settings actions.
+
+[Apple's Finder Sync guide](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/Finder.html) limits sidebar artwork to monochrome templates for monitored roots. It excludes subfolders and system folders such as Desktop, Documents, Downloads and Applications. Colored file badges are **not** colored sidebar icons.
+
+## Legacy window module
+
+This separate module is not a fallback for the extension. On macOS 27.2.1, Finder library validation rejected it. The settings below describe its intended behavior, not confirmed stock Finder support.
+
 Independent MPL-2.0 remake of the Finder portion of the public
 [colorfulSidebar description](https://github.com/w0lfschild/colorfulSidebar/blob/master/README.md)
 ([MIT repository](https://github.com/w0lfschild/colorfulSidebar/blob/master/LICENSE)). The

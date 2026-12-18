@@ -63,6 +63,10 @@ The **Publish signed release** workflow requires a protected `main`, a matching 
 
 Moving an ad-hoc installation to certificate signing may require one standard Accessibility confirmation. Subsequent builds keep the same designated requirement while the bundle ID and certificate remain the same; certificate rotation or expiry can require a new review.
 
+## Finder integration
+
+The signed app includes **MacFoundry Modules**, an optional [Finder Sync extension](Modules/FinderSidebar/README.md). Enable it in System Settings, then use its Finder toolbar menu to **Choose Modules Folder…**. The default installed folder is `~/.local/share/MacFoundry/modules`. Drag the folder to Favorites for a sidebar icon. The extension does not recolor built-in favorites or approve any plugin.
+
 ## Build and review plugins
 
 From a checkout or the extracted `CLI-SDK` directory, with Xcode Command Line Tools installed:

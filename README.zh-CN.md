@@ -63,6 +63,10 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 
 从 ad-hoc 迁移到证书签名，可能需要一次标准辅助功能确认。后续在同 bundle ID、同证书下构建时保持同一指定要求；证书轮换或过期仍可能需要重新复核。
 
+## 访达集成
+
+签名版 App 内含可选的 [Finder Sync 扩展](Modules/FinderSidebar/README.md) **MacFoundry Modules**。在系统设置中启用后，从访达工具栏菜单选择 **Choose Modules Folder…**，指定模块目录（默认 `~/.local/share/MacFoundry/modules`）。将这个目录拖入「个人收藏」即可使用侧栏图标。扩展不会给系统内置收藏换色，也不会替你批准插件。
+
 ## 构建和审核插件
 
 安装 Xcode Command Line Tools 后，在源码根目录或解压的 `CLI-SDK` 目录执行：
