@@ -38,6 +38,10 @@ MAPPINGS = {
     'history-D67': ('ScrollbarsOnTheLeft', 'scrollbars-on-the-left', 'batch6-modules'),
     # lightWin (D43) inspired the shadow option, not a second native association.
     'history-D58': ('NoTitleBarTerminal', 'no-titlebar-terminal', 'batch6-modules'),
+    # The caffo/menufela fork has a different feature set from fjolnir/Menufela.
+    'history-98c7e854805c08c2': ('Menufela', 'menufela', 'batch7-modules'),
+    'history-82f6f6e4fa7a9a14': ('TrafficLightsDisabler', 'traffic-lights-disabler', 'batch7-modules'),
+    'history-484f03cb016def38': ('WindowInverter', 'window-inverter', 'batch7-modules'),
 }
 
 # Fixture and direct SDK evidence are separate; neither is a Manager session result.

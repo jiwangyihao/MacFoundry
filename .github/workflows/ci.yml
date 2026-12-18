@@ -65,6 +65,9 @@ jobs:
           python3 -m unittest discover -s Tests -p test_batch6_blurfocus.py -v
           python3 -m unittest discover -s Tests -p test_batch6_scrollbars_left.py -v
           python3 -m unittest discover -s Tests -p test_batch6_notitlebar_terminal.py -v
+          python3 -m unittest discover -s Tests -p test_batch7_menufela.py -v
+          python3 -m unittest discover -s Tests -p test_batch7_traffic_lights_disabler.py -v
+          python3 -m unittest discover -s Tests -p test_batch7_window_inverter.py -v
           python3 -m unittest discover -s Tests -p test_real_host_menu.py -v
           python3 -m unittest discover -s Tests -p test_real_host_window_match.py -v
           python3 -m unittest discover -s Tests -p test_real_host_spaces.py -v
@@ -120,6 +123,9 @@ jobs:
           python3 -m unittest discover -s Tests -p test_batch6_blurfocus.py -v
           python3 -m unittest discover -s Tests -p test_batch6_scrollbars_left.py -v
           python3 -m unittest discover -s Tests -p test_batch6_notitlebar_terminal.py -v
+          python3 -m unittest discover -s Tests -p test_batch7_menufela.py -v
+          python3 -m unittest discover -s Tests -p test_batch7_traffic_lights_disabler.py -v
+          python3 -m unittest discover -s Tests -p test_batch7_window_inverter.py -v
           python3 -m unittest discover -s Tests -p test_ecosystem_catalog.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
           ruby -c Packaging/homebrew/macfoundry.rb

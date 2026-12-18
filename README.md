@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.6.0" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.7.0" width="420" />
 </h1>
 
 <p>
@@ -27,17 +27,18 @@
 - **Plugin SDK:** Build ABI v1 modules in C, Objective-C or Swift. [Afloat](Modules/Afloat) and [Win Buddy](Modules/WinBuddy) declare both TextEdit and Preview as targets. [Preview No Sidebar](Modules/PreviewNoSidebar) is specific to Preview.
 - **Batch 5 modules:** [Goodbye](Modules/Goodbye) asks the app to quit after the last document window closes. [FFS](Modules/FFS) makes the green button zoom, [GrayFocus](Modules/GrayFocus) desaturates inactive windows, and [ZestyWin](Modules/ZestyWin) adds a translucent backdrop.
 - **Batch 6 modules:** [BlurFocus](Modules/BlurFocus) blurs unfocused document windows. [ScrollbarsOnTheLeft](Modules/ScrollbarsOnTheLeft) moves vertical scroll bars to the left without changing text direction. [NoTitleBarTerminal](Modules/NoTitleBarTerminal) hides Terminal’s title bar while keeping native tabs.
+- **Batch 7 modules:** [Menufela](Modules/Menufela) controls menu bar and Dock visibility per app. [Traffic Lights Disabler](Modules/TrafficLightsDisabler) disables individual window buttons without hiding them. [WindowInverter](Modules/WindowInverter) inverts colors in one or all document windows.
 - **Screenshot checks:** [Verification/ScreenshotDiff/assert_diff.py](Verification/ScreenshotDiff/assert_diff.py) compares existing PNGs or checks that an effect appears and then disappears on unload.
 
 > **System requirements:** Apple Silicon, macOS 14 or later. The offline SDK checks need no changes to System Integrity Protection (SIP) or Authenticated Root. System-host modules may require a less restrictive SIP configuration than the macOS default. A declared target is not proof of compatibility.
 
 ## Install
 
-**DMG** — download [MacFoundry-v0.6.0-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.6.0) and drag `MacFoundry.app` into `/Applications`. The app is the manager; the CLI and SDK are in `CLI-SDK` on the disk image. If you have no existing runtime or Homebrew installation, copy that folder to the standard location before opening the manager:
+**DMG** — download [MacFoundry-v0.7.0-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.7.0) and drag `MacFoundry.app` into `/Applications`. The app is the manager; the CLI and SDK are in `CLI-SDK` on the disk image. If you have no existing runtime or Homebrew installation, copy that folder to the standard location before opening the manager:
 
 ```sh
 root="$HOME/.local/share/MacFoundry"
-mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.6.0/CLI-SDK" "$root/runtime"
+mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.7.0/CLI-SDK" "$root/runtime"
 ```
 
 **Homebrew**
