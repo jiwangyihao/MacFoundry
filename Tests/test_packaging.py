@@ -1,6 +1,7 @@
 """Reproducible signed-release and unsigned-validation archives, checksums, and formulas."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -78,8 +79,26 @@ class ReleasePackagingTests(unittest.TestCase):
             self.assertIn(f'sha256 "{tar_sha}"', formula)
             self.assertIn('license "MPL-2.0"', formula)
             self.assertIn('bin.install_symlink "macfoundry" => "ewctl"', formula)
+            self.assertRegex(formula, r"libexec\.install %w\[[^\]]*\bTests\b")
             self.assertNotIn("/Users/", formula)
             self.assertNotIn("/root/", formula)
+            self._check_unpacked_sdk(r1["tarball"]["path"], prefix)
+
+    def _check_unpacked_sdk(self, archive, prefix):
+        with tempfile.TemporaryDirectory() as td:
+            shutil.unpack_archive(archive, td)
+            root = Path(td) / prefix
+            modules = ("test_sdk_contract", "test_sdk_v1_hooks")
+            self.assertEqual({p.name for p in (root / "Tests").iterdir()}, {f"{m}.py" for m in modules})
+            proc = subprocess.run(
+                ["make", "check-sdk", "check-sdk-v1-hooks"], cwd=root,
+                env={"PATH": os.environ["PATH"], "HOME": td, "TMPDIR": td},
+                capture_output=True, text=True, timeout=180,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            # unittest discovery can exit successfully with zero tests.
+            for module in modules:
+                self.assertRegex(proc.stderr, rf"\({module}\..*\) \.\.\. ok\b")
 
     def test_tracked_homebrew_formula(self):
         self.assertTrue(FORMULA_PATH.is_file())

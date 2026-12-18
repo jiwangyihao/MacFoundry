@@ -140,6 +140,13 @@ def stage_release_tree(repo_root, stage_dir, include_app=None, *, binaries=OPTIO
         if src_dir.is_dir():
             _copy_tree_filtered(src_dir, stage / dname)
 
+    # The SDK documents both make checks; never ship it with empty test discovery.
+    if (stage / "SDK").is_dir():
+        tests = stage / "Tests"
+        tests.mkdir(exist_ok=True)
+        for name in ("test_sdk_contract.py", "test_sdk_v1_hooks.py"):
+            shutil.copy2(repo / "Tests" / name, tests / name)
+
     included_binaries = []
     for rel in binaries:
         src_bin = repo / rel
@@ -297,7 +304,7 @@ class Macfoundry < Formula
   depends_on "python@3.12"
 
   def install
-    libexec.install %w[Scripts Runtime SDK Modules Sources Verification Native Apps WebExtensions docs LICENSE README.md README.zh-CN.md Makefile VERSION]
+    libexec.install %w[Scripts Runtime SDK Tests Modules Sources Verification Native Apps WebExtensions docs LICENSE README.md README.zh-CN.md Makefile VERSION]
     libexec.install "build" if Dir.exist?("build")
     (bin/"macfoundry").write_env_script libexec/"Scripts/macfoundry",
       MF_VENV_PYTHON: Formula["python@3.12"].opt_bin/"python3.12"
