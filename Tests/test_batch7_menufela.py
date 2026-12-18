@@ -68,6 +68,7 @@ class MenufelaTests(unittest.TestCase):
             image = root / "libMenufela.dylib"
             arches = ("arm64", "arm64e")
             self.assertCountEqual(subprocess.check_output(["lipo", "-archs", image], text=True).split(), arches)
+            subprocess.run(["codesign", "--verify", "--strict", "--all-architectures", image], check=True)
             source = root / "Host.m"
             source.write_text(APPKIT_HOST, encoding="utf-8")
             for arch in arches:
@@ -75,6 +76,7 @@ class MenufelaTests(unittest.TestCase):
                     # Force dyld to exercise the verified slice, even on arm64e-capable machines.
                     thin = root / f"libMenufela-{arch}.dylib"
                     subprocess.run(["lipo", image, "-thin", arch, "-output", thin], check=True)
+                    self.assertEqual(subprocess.check_output(["lipo", "-archs", thin], text=True).split(), [arch])
                     subprocess.run(["codesign", "--verify", "--strict", thin], check=True)
                     bundle = root / f"MenufelaHost-{arch}.app"
                     exe = bundle / "Contents/MacOS/MenufelaHost"
@@ -112,7 +114,10 @@ typedef NSApplicationPresentationOptions Options;
 typedef void (*Setter)(NSApplication *, SEL, Options);
 static const Options autoMenu = NSApplicationPresentationAutoHideMenuBar, hideMenu = NSApplicationPresentationHideMenuBar;
 static const Options autoDock = NSApplicationPresentationAutoHideDock, hideDock = NSApplicationPresentationHideDock;
-static const Options marker = NSApplicationPresentationDisableAppleMenu;
+// Never rely on any of these flags being valid without a Dock option.
+static const Options marker = NSApplicationPresentationDisableAppleMenu | NSApplicationPresentationDisableHideApplication |
+                              NSApplicationPresentationDisableMenuBarTransparency;
+static Options received;
 static BOOL resignNext, throwNext;
 
 static void activation(BOOL active) {
@@ -126,6 +131,7 @@ static void activation(BOOL active) {
 @end
 @implementation Presenter
 - (void)setPresentationOptions:(Options)options {
+    received = options;
     if (throwNext) {
         throwNext = NO;
         [NSException raise:@"HostSetterFailure" format:@"Host rejected this write"];
@@ -164,6 +170,21 @@ static NSDictionary *snapshot(__typeof__(&ew_module_status_v1) status) {
     char buffer[4096];
     CHECK(status(buffer, sizeof(buffer)) == EW_OK);
     return json(buffer);
+}
+
+static void checkError(__typeof__(&ew_module_status_v1) status, NSUInteger activeHooks) {
+    NSDictionary *report = snapshot(status);
+    CHECK([report[@"state"] isEqualToString:@"error"] && [report[@"lastError"] intValue] == EW_ERR_RUNTIME);
+    CHECK([report[@"activeHooks"] unsignedIntegerValue] == activeHooks);
+}
+
+static void rejectHostWrite(Options value) {
+    Options before = NSApp.presentationOptions;
+    throwNext = YES;
+    @try { NSApp.presentationOptions = value; CHECK(0); }
+    @catch (NSException *exception) { CHECK([exception.name isEqualToString:@"HostSetterFailure"]); }
+    CHECK(!throwNext && received == value);
+    EXPECT(before);
 }
 
 int main(int argc, const char **argv) {
@@ -211,13 +232,26 @@ int main(int argc, const char **argv) {
         CHECK(hookClass(Presenter.class, setter, (IMP)peerSetter, &peerPrevious) == EW_OK);
         displaced = method_setImplementation(method, (IMP)externalSetter);
         CHECK(enable("{\"onlyWhenActive\":false}") == EW_ERR_RUNTIME);
-        CHECK([snapshot(status)[@"state"] isEqualToString:@"disabled"]);
+        checkError(status, 0);
         CHECK([snapshot(status)[@"configuration"][@"onlyWhenActive"] boolValue]);
         CHECK(method_setImplementation(method, displaced) == (IMP)externalSetter);
+        // A setter exception must not escape enable or leave a claim, hook or observer.
+        throwNext = YES;
+        CHECK(enable("{\"onlyWhenActive\":false}") == EW_ERR_RUNTIME);
+        checkError(status, 0);
+        CHECK(!throwNext && method_getImplementation(method) == (IMP)peerSetter);
+        CHECK(!objc_getAssociatedObject(NSApp, mfScalarKey(@selector(presentationOptions))));
+        activation(YES);
+        EXPECT(marker | hideDock);
         CHECK(enable(NULL) == EW_OK && enable(NULL) == EW_ERR_ALREADY_ENABLED);
         CHECK(method_getImplementation(method) != (IMP)peerSetter && method_getImplementation(base) == baseOriginal);
         EXPECT(marker | hideDock);
+        throwNext = YES;
         activation(YES);
+        checkError(status, 1);
+        EXPECT(marker | hideDock);
+        activation(YES);
+        CHECK([snapshot(status)[@"lastError"] intValue] == EW_OK);
         EXPECT(marker | autoMenu | autoDock);
         // A new preference equal to the forced value must replace the old one.
         NSApp.presentationOptions = marker | autoMenu | autoDock;
@@ -236,8 +270,16 @@ int main(int argc, const char **argv) {
         EXPECT(marker | autoDock);
         CHECK(configure("{\"onlyWhenActive\":false}") == EW_OK);
         activation(NO);
-        NSApp.presentationOptions = marker;
+        NSApp.presentationOptions = NSApplicationPresentationDefault;
+        EXPECT(autoMenu | autoDock);
+        throwNext = YES;
+        CHECK(configure("{\"dockMode\":\"hide\"}") == EW_ERR_RUNTIME);
+        checkError(status, 1);
+        CHECK([snapshot(status)[@"configuration"][@"dockMode"] isEqualToString:@"autoHide"]);
+        EXPECT(autoMenu | autoDock);
+        NSApp.presentationOptions = marker | hideDock;
         EXPECT(marker | autoMenu | autoDock);
+        NSApp.presentationOptions = NSApplicationPresentationDefault;
 
         NSString *modes[] = {@"default", @"autoHide", @"hide"};
         Options expected[3][3] = {
@@ -248,7 +290,7 @@ int main(int argc, const char **argv) {
         for (int m = 0; m < 3; ++m) for (int d = 0; d < 3; ++d) {
             NSString *patch = [NSString stringWithFormat:@"{\"menuBarMode\":\"%@\",\"dockMode\":\"%@\"}", modes[m], modes[d]];
             CHECK(configure(patch.UTF8String) == EW_OK);
-            EXPECT(marker | expected[m][d]);
+            EXPECT(expected[m][d]);
             CHECK([snapshot(status)[@"configuration"][@"dockMode"] isEqualToString:modes[d]]);
         }
         NSDictionary *before = snapshot(status)[@"configuration"];
@@ -257,7 +299,7 @@ int main(int argc, const char **argv) {
                  @"{\"onlyWhenActive\":\"false\"}", @"{\"menuBarMode\":\"default\",\"extra\":1}"]) {
             CHECK(configure(bad.UTF8String) == EW_ERR_INVALID_ARG);
             CHECK([snapshot(status)[@"configuration"] isEqualToDictionary:before]);
-            EXPECT(marker | hideMenu | hideDock);
+            EXPECT(hideMenu | hideDock);
         }
 
         // FullScreen and AutoHideToolbar are host-owned. The latter mandates
@@ -265,7 +307,7 @@ int main(int argc, const char **argv) {
         Options toolbar = NSApplicationPresentationFullScreen | NSApplicationPresentationAutoHideToolbar;
         NSApp.presentationOptions = toolbar | autoMenu | autoDock;
         EXPECT(toolbar | autoMenu | hideDock);
-        NSApp.presentationOptions = NSApplicationPresentationAutoHideToolbar | autoMenu | autoDock;
+        rejectHostWrite(NSApplicationPresentationAutoHideToolbar | autoMenu | autoDock);
         EXPECT(toolbar | autoMenu | hideDock);
         CHECK(configure("{\"menuBarMode\":\"default\",\"dockMode\":\"default\"}") == EW_OK);
         EXPECT(toolbar | autoMenu | autoDock);
@@ -273,16 +315,18 @@ int main(int argc, const char **argv) {
         CHECK(configure("{\"menuBarMode\":\"autoHide\"}") == EW_OK);
         EXPECT(marker | autoMenu | hideDock);
         CHECK(configure("{\"menuBarMode\":\"default\",\"dockMode\":\"autoHide\"}") == EW_OK);
-        NSApp.presentationOptions = hideMenu | autoDock;
+        // The host pair is valid. Our auto-hiding Dock alone would break it.
+        NSApp.presentationOptions = hideMenu | hideDock;
         EXPECT(hideMenu | hideDock);
-        NSApp.presentationOptions = hideMenu | autoMenu | hideDock | autoDock;
+        rejectHostWrite(hideMenu | autoDock);
+        rejectHostWrite(hideMenu | autoMenu | hideDock | autoDock);
+        rejectHostWrite(autoMenu);
+        CHECK(configure("{\"dockMode\":\"default\"}") == EW_OK);
         EXPECT(hideMenu | hideDock);
-        NSApp.presentationOptions = autoMenu;
-        EXPECT(autoMenu | autoDock);
 
         // Both owners must see a legal union even if a lower hook recomputes it.
-        CHECK(configure("{\"menuBarMode\":\"autoHide\"}") == EW_OK);
-        NSApp.presentationOptions = marker;
+        CHECK(configure("{\"menuBarMode\":\"autoHide\",\"dockMode\":\"autoHide\"}") == EW_OK);
+        NSApp.presentationOptions = marker | autoDock;
         mfClaimBits(NSApp, @selector(presentationOptions), setter, autoMenu | hideMenu | autoDock | hideDock,
                     hideMenu | hideDock);
         EXPECT(marker | hideMenu | hideDock);
@@ -296,26 +340,40 @@ int main(int argc, const char **argv) {
 
         // No partial reconfiguration or detach while an unknown IMP owns the top.
         displaced = method_setImplementation(method, (IMP)externalSetter);
+        activation(YES);
+        checkError(status, 1);
         CHECK(configure("{\"dockMode\":\"hide\"}") == EW_ERR_RUNTIME);
         CHECK(disable() == EW_ERR_RUNTIME && unload() == EW_ERR_RUNTIME);
-        CHECK([snapshot(status)[@"state"] isEqualToString:@"enabled"]);
+        checkError(status, 1);
         CHECK([snapshot(status)[@"configuration"][@"dockMode"] isEqualToString:@"autoHide"]);
         EXPECT(marker | autoMenu | autoDock);
         CHECK(method_setImplementation(method, displaced) == (IMP)externalSetter);
+        throwNext = YES;
+        CHECK(disable() == EW_ERR_RUNTIME);
+        checkError(status, 1);
+        EXPECT(marker | autoMenu | autoDock);
+        NSApp.presentationOptions = marker | hideDock;
+        EXPECT(marker | autoMenu | autoDock);
         CHECK(disable() == EW_OK);
-        EXPECT(marker | hideMenu | hideDock);
+        EXPECT(marker | hideDock);
+        CHECK([snapshot(status)[@"lastError"] intValue] == EW_OK);
         CHECK(method_getImplementation(method) == (IMP)peerSetter && canRevertHooks() == EW_OK);
         revertHooks();
         CHECK(method_getImplementation(method) == original);
 
         // Unload from below a newer cooperative hook, without a prior disable.
         CHECK(configure("{\"menuBarMode\":\"hide\",\"dockMode\":\"default\"}") == EW_OK);
-        NSApp.presentationOptions = marker;
-        EXPECT(marker);
+        NSApp.presentationOptions = NSApplicationPresentationDefault;
+        EXPECT(NSApplicationPresentationDefault);
         CHECK(enable(NULL) == EW_OK);
-        EXPECT(marker | hideMenu | hideDock);
+        EXPECT(hideMenu | hideDock);
         CHECK(hookClass(Presenter.class, setter, (IMP)peerSetter, &peerPrevious) == EW_OK);
         NSApp.presentationOptions = autoDock;
+        EXPECT(hideMenu | hideDock);
+        throwNext = YES;
+        CHECK(unload() == EW_ERR_RUNTIME);
+        checkError(status, 1);
+        CHECK(peerPrevious != original);
         EXPECT(hideMenu | hideDock);
         CHECK(unload() == EW_OK);
         EXPECT(autoDock);
@@ -324,9 +382,9 @@ int main(int argc, const char **argv) {
         CHECK(shutdown() == EW_OK && dlclose(image) == 0);
         CHECK(!dlopen(argv[1], RTLD_NOLOAD | RTLD_NOW));
         activation(YES);
-        NSApp.presentationOptions = marker;
+        NSApp.presentationOptions = marker | autoDock;
         activation(NO);
-        EXPECT(marker);
+        EXPECT(marker | autoDock);
         revertHooks();
         CHECK(method_getImplementation(method) == original && method_getImplementation(base) == baseOriginal);
         NSApp.presentationOptions = baseline;

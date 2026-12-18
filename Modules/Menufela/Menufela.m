@@ -27,6 +27,7 @@ static NSDictionary *configuration;
 static NSArray *observers;
 static BOOL appActive, applying;
 static NSUInteger setterDepth;
+static int lastError;
 
 static int onMain(int (^work)(void)) {
     if (pthread_main_np()) { @autoreleasepool { return work(); } }
@@ -44,11 +45,20 @@ static Options legalOptions(Options value) {
         value = (value & ~NSApplicationPresentationAutoHideMenuBar) | NSApplicationPresentationHideDock;
     if (value & NSApplicationPresentationHideDock)
         value &= ~NSApplicationPresentationAutoHideDock;
-    else if (value & (NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationDisableProcessSwitching |
-                      NSApplicationPresentationDisableForceQuit | NSApplicationPresentationDisableSessionTermination |
-                      NSApplicationPresentationDisableMenuBarTransparency))
+    else if (value & (NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationDisableAppleMenu |
+                      NSApplicationPresentationDisableProcessSwitching | NSApplicationPresentationDisableForceQuit |
+                      NSApplicationPresentationDisableSessionTermination | NSApplicationPresentationDisableHideApplication))
         value |= NSApplicationPresentationAutoHideDock;
     return value;
+}
+
+// Let AppKit decide whether to accept a questionable host request. Apple's
+// PresentationOptions reference also lists transparency as Dock-dependent;
+// never add a Dock bit just because the host set that flag.
+static BOOL needsHostValidation(Options value) {
+    return ((value & NSApplicationPresentationAutoHideToolbar) && !(value & NSApplicationPresentationFullScreen)) ||
+           ((value & NSApplicationPresentationDisableMenuBarTransparency) && !(value & dockMask)) ||
+           legalOptions(value) != value;
 }
 
 static Options modeBits(NSString *mode, Options automatic, Options hidden) {
@@ -57,31 +67,55 @@ static Options modeBits(NSString *mode, Options automatic, Options hidden) {
     return 0; // default: leave this axis to the host
 }
 
-static void applyVisibility(void) {
-    Options menu = modeBits(configuration[@"menuBarMode"], NSApplicationPresentationAutoHideMenuBar,
-                            NSApplicationPresentationHideMenuBar);
-    Options dock = modeBits(configuration[@"dockMode"], NSApplicationPresentationAutoHideDock,
-                            NSApplicationPresentationHideDock);
-    if (menu == NSApplicationPresentationHideMenuBar) dock = NSApplicationPresentationHideDock;
-    Options mask = (menu ? menuMask : 0) | (dock ? dockMask : 0);
-    if (!mask || (!appActive && [configuration[@"onlyWhenActive"] boolValue])) {
-        mfReleaseClaims();
-        return;
+// ScalarOwnership increments depth before dispatch and removes the owner
+// before restoring. Repair both if a setter unwinds through those operations.
+static int writeClaim(Options mask, Options flags) {
+    SEL getter = @selector(presentationOptions);
+    NSMutableDictionary *state = objc_getAssociatedObject(NSApp, mfScalarKey(getter));
+    NSNumber *depth = state[MF_FIELD("depth")];
+    NSArray *removed = !mask && mfProperties ? state[MF_FIELD("owners")][MF_OWNER] : nil;
+    @try {
+        if (mask) mfClaimBits(NSApp, getter, @selector(setPresentationOptions:), mask, flags);
+        else mfReleaseClaims();
+        return EW_OK;
+    } @catch (NSException *exception) {
+        mfReleasing = NO;
+        state = objc_getAssociatedObject(NSApp, mfScalarKey(getter));
+        state[MF_FIELD("depth")] = depth ?: @0;
+        if (removed) state[MF_FIELD("owners")][MF_OWNER] = removed;
+        return EW_ERR_RUNTIME;
     }
-    mfClaimBits(NSApp, @selector(presentationOptions), @selector(setPresentationOptions:), mask, menu | dock);
 }
 
 // A concrete setter may post an activation change synchronously. Finish the
 // scalar write before releasing or reacquiring its record; never queue work.
-static void reconcile(void) {
-    if (applying || setterDepth) return;
+static int reconcile(NSDictionary *next) {
+    if (applying || setterDepth) return EW_OK;
+    if (canRevertHooks() != EW_OK) return lastError = EW_ERR_RUNTIME;
+    Options menu = modeBits(next[@"menuBarMode"], NSApplicationPresentationAutoHideMenuBar,
+                            NSApplicationPresentationHideMenuBar);
+    Options dock = modeBits(next[@"dockMode"], NSApplicationPresentationAutoHideDock,
+                            NSApplicationPresentationHideDock);
+    if (menu == NSApplicationPresentationHideMenuBar) dock = NSApplicationPresentationHideDock;
+    Options mask = (menu ? menuMask : 0) | (dock ? dockMask : 0);
+    NSDictionary *state = objc_getAssociatedObject(NSApp, mfScalarKey(@selector(presentationOptions)));
+    NSArray *prior = mfProperties ? state[MF_FIELD("owners")][MF_OWNER] : nil;
     applying = YES;
     @try {
         BOOL active;
         do {
             active = appActive;
-            applyVisibility();
+            BOOL claim = mask && (active || ![next[@"onlyWhenActive"] boolValue]);
+            if (!claim && !mfProperties) continue;
+            int rc = writeClaim(claim ? mask : 0, menu | dock);
+            if (rc != EW_OK) {
+                // Reapply the previous rule even if the host threw after writing.
+                // A failed restoration keeps the chain attached for safe retry.
+                writeClaim([prior[0] unsignedIntegerValue], [prior[1] unsignedIntegerValue]);
+                return lastError = rc;
+            }
         } while (active != appActive);
+        return lastError = EW_OK;
     } @finally { applying = NO; }
 }
 
@@ -92,43 +126,44 @@ static void presentationSetter(NSApplication *app, SEL cmd, Options requested) {
         return;
     }
     BOOL owned = mfProperties != nil && !mfReleasing;
-    if (owned) {
-        // No visibility-only correction can supply a missing FullScreen bit.
-        if ((requested & NSApplicationPresentationAutoHideToolbar) && !(requested & NSApplicationPresentationFullScreen))
-            return;
-        requested = legalOptions(requested);
-    }
-    BOOL active = appActive;
     SEL getter = @selector(presentationOptions);
+    NSMutableDictionary *state = owned ? objc_getAssociatedObject(app, mfScalarKey(getter)) : nil;
+    // Nested cooperative calls carry a merged value, not a new host request.
+    NSNumber *prior = [state[MF_FIELD("depth")] unsignedIntegerValue] ? nil : state[MF_FIELD("requested")];
+    BOOL active = appActive;
     Options effective = mfBeginRequest(app, getter, requested);
     ++setterDepth;
     NSMutableDictionary *owners = nil;
     NSArray *savedRule = nil;
     @try {
-        Options legal = owned ? legalOptions(effective) : effective;
-        if (legal != effective) {
+        BOOL passthrough = prior && needsHostValidation(requested);
+        Options legal = owned && !passthrough ? legalOptions(effective) : effective;
+        if (passthrough || legal != effective) {
             // A lower cooperative setter recomputes the union at nested depth.
             // Scope the correction to our own rule for this call, never the
             // recorded host request or a peer's rule.
-            NSDictionary *state = objc_getAssociatedObject(app, mfScalarKey(getter));
             owners = state[MF_FIELD("owners")];
             savedRule = owners[MF_OWNER];
-            owners[MF_OWNER] = @[@(menuMask | dockMask), @(legal & (menuMask | dockMask))];
-            if (owners.count > 1 && mfEffective(state) != legal) {
+            owners[MF_OWNER] = passthrough ? @[@0, @0] : @[@(menuMask | dockMask), @(legal & (menuMask | dockMask))];
+            if (!passthrough && owners.count > 1 && mfEffective(state) != legal) {
                 // A peer insists on a contrary bit. Yield rather than forwarding
                 // two mutually exclusive flags to AppKit.
                 owners[MF_OWNER] = @[@0, @0];
                 legal = mfEffective(state);
-                if (legalOptions(legal) != legal) return;
             }
         }
-        forward(app, cmd, legal);
+        if (passthrough) forward(app, cmd, requested);
+        else forward(app, cmd, legal);
+    } @catch (NSException *exception) {
+        // A rejected host write must not become the next restoration value.
+        if (prior) state[MF_FIELD("requested")] = prior;
+        @throw;
     } @finally {
         if (savedRule) owners[MF_OWNER] = savedRule;
         --setterDepth;
         mfEndRequest(app, getter);
     }
-    if (active != appActive) reconcile();
+    if (active != appActive) reconcile(configuration);
 }
 
 static int installSetter(void) {
@@ -150,7 +185,7 @@ static void observeActivation(void) {
     void (^changed)(NSNotification *) = ^(NSNotification *note) {
         if (!pthread_main_np()) return;
         appActive = [note.name isEqualToString:NSApplicationDidBecomeActiveNotification];
-        if (canRevertHooks() == EW_OK) reconcile();
+        reconcile(configuration);
     };
     observers = @[[center addObserverForName:NSApplicationDidBecomeActiveNotification object:NSApp queue:nil usingBlock:changed],
                   [center addObserverForName:NSApplicationDidResignActiveNotification object:NSApp queue:nil usingBlock:changed]];
@@ -176,34 +211,42 @@ static NSDictionary *mergeConfig(const char *json) {
     return next;
 }
 
+static void detach(void) {
+    for (id observer in observers) [NSNotificationCenter.defaultCenter removeObserver:observer];
+    observers = nil;
+    revertHooks();
+    previousSetter = NULL;
+}
+
 static int update(const char *json, BOOL enabling) {
     if (!configuration) return EW_ERR_NOT_INITIALIZED;
     if (enabling && hookCount) return EW_ERR_ALREADY_ENABLED;
-    if (applying || setterDepth || canRevertHooks() != EW_OK) return EW_ERR_RUNTIME;
+    if (applying || setterDepth) return EW_ERR_RUNTIME;
     if (!enabling && (!json || !*json)) return EW_ERR_INVALID_ARG;
     NSDictionary *next = json && *json ? mergeConfig(json) : configuration;
     if (!next) return EW_ERR_INVALID_ARG;
     if (enabling) {
         int rc = installSetter();
-        if (rc != EW_OK) return rc;
+        if (rc != EW_OK) return lastError = rc;
         observeActivation();
     }
+    if (hookCount && reconcile(next) != EW_OK) {
+        if (enabling && !mfProperties && canRevertHooks() == EW_OK) detach();
+        return lastError;
+    }
     configuration = next;
-    if (hookCount) reconcile();
-    return EW_OK;
+    return lastError = EW_OK;
 }
 
 static int stop(BOOL unloading) {
     // Preflight before changing any state: an unknown replacement must be
     // removed by its owner before a retry can safely unlink this image.
-    if (applying || setterDepth || canRevertHooks() != EW_OK) return EW_ERR_RUNTIME;
-    for (id observer in observers) [NSNotificationCenter.defaultCenter removeObserver:observer];
-    observers = nil;
-    mfReleaseClaims();
-    revertHooks();
-    previousSetter = NULL;
+    if (applying || setterDepth) return EW_ERR_RUNTIME;
+    if (hookCount && reconcile(nil) != EW_OK) return lastError;
+    if (canRevertHooks() != EW_OK) return lastError = EW_ERR_RUNTIME;
+    detach();
     if (unloading) configuration = nil;
-    return EW_OK;
+    return lastError = EW_OK;
 }
 
 int ew_module_init_v1(const ew_host_context_v1_t *ctx) {
@@ -242,9 +285,10 @@ static int writeJSON(NSDictionary *payload, char *out, size_t cap) {
 
 int ew_module_status_v1(char *out, size_t cap) {
     return onMain(^int{
-        NSString *state = !configuration ? @"uninitialized" : hookCount ? @"enabled" : @"disabled";
+        NSString *state = !configuration ? @"uninitialized" : lastError != EW_OK ? @"error" :
+                          hookCount ? @"enabled" : @"disabled";
         return writeJSON(@{@"state":state, @"configuration":configuration ?: @{}, @"activeHooks":@(hookCount),
-            @"faultCount":@0, @"metrics":@{@"appActive":@(hookCount ? appActive : NSApp.isActive),
+            @"lastError":@(lastError), @"faultCount":@0, @"metrics":@{@"appActive":@(hookCount ? appActive : NSApp.isActive),
             @"applied":@(mfProperties != nil), @"presentationOptions":@(NSApp.presentationOptions)}}, out, cap);
     });
 }
