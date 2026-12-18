@@ -89,15 +89,19 @@ static int ensureWordSetter(NSWindow *window, SEL getter, SEL setter) {
                 mfReleaseProperty(receiver, @selector(titleVisibility));
             }
             ((void (*)(NSWindow *, SEL, NSUInteger))*previous)(receiver, setter, effective);
-            if (rebuilding) restoreDocumentProxy(receiver);
+            if (rebuilding) {
+                restoreDocumentProxy(receiver);
+                if (![lights objectForKey:receiver]) return;
+                // Hiding the rebuilt title invalidates the visible-title layout above.
+                // Keep synchronous layout notifications under the same applying guard.
+                hideTitle(receiver);
+                [receiver layoutIfNeeded];
+            }
         } @finally {
             mfEndRequest(receiver, getter);
             if (rebuilding) applying = NO;
-            if (rebuilding && [lights objectForKey:receiver]) {
-                hideTitle(receiver);
-                updateWindow(receiver, nil);
-            }
         }
+        if (rebuilding) updateWindow(receiver, nil);
     });
     int rc = hookClass(owner, setter, replacement, previous);
     if (rc == EW_OK) wordSetters[wordSetterCount++].replacement = replacement;
@@ -190,6 +194,9 @@ static int applyWindow(NSWindow *window, BOOL reconfigure) {
             hideTitle(window);
             rc = claimFlag(window, @selector(titlebarAppearsTransparent), @selector(setTitlebarAppearsTransparent:), YES);
             if (rc != EW_OK) return rc;
+            // Finish the frame rebuild before claiming replacement buttons. Otherwise
+            // Sequoia can still be changing titlebar subviews during the next vibrancy pass.
+            [window layoutIfNeeded];
         }
         if ([configuration[@"movableByBackground"] boolValue]) {
             int rc = claimFlag(window, @selector(isMovableByWindowBackground), @selector(setMovableByWindowBackground:), YES);
