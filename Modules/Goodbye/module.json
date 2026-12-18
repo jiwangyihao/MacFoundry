@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.goodbye",
+  "name": "MacFoundry Goodbye",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libGoodbye.dylib",
+  "targets": [
+    {"bundleId": "com.apple.TextEdit", "minOsVersion": "14.0"},
+    {"bundleId": "com.apple.Preview", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "description": "Opt in to a normal AppKit quit request after the last visible document window closes.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabledOnLastWindowClose": {"type": "boolean", "default": true},
+      "delayMs": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 250},
+      "respectEditedDocuments": {"type": "boolean", "default": true},
+      "ignoreAuxiliaryPanels": {"type": "boolean", "default": true}
+    }
+  },
+  "defaultConfig": {
+    "enabledOnLastWindowClose": true,
+    "delayMs": 250,
+    "respectEditedDocuments": true,
+    "ignoreAuxiliaryPanels": true
+  }
+}
