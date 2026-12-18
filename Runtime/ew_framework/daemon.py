@@ -25,7 +25,7 @@ import time
 
 from .admission import AdmissionStore, sha256_file
 from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, environment_debugging_ready, run_preflight_binary
-from .app_observer_session import AppObserverConnection, valid_window_census
+from .app_observer_session import AppObserverConnection, ready_session_token, valid_window_census
 from .observer_identity import IdentityError, process_identity
 from .policy import DEFAULT_HIDE_DEBOUNCE_MS, PolicyCorruptionError, ZeroSlotPolicyStore
 from .probes import DOCK_ZERO_SLOT, NATIVE_DYLIB_PROBE, ProbeSpec, require, verify_identity_receipt
@@ -276,6 +276,9 @@ class SessionBackend:
     def runtime_metrics(self, active):
         return {}
 
+    def readiness_token(self, spec):
+        return None
+
 
     def close(self):
         return {"closed": True}
@@ -308,6 +311,12 @@ class FridaPersistentBackend(SessionBackend):
         self._cache_cm = None
         self._cache_info = None
         self._frida = None
+
+    def readiness_token(self, spec):
+        if spec.kind != DOCK_ZERO_SLOT or self._observer_popen is not AppObserverConnection:
+            return None
+        return ready_session_token()
+
     def _ensure_frida_ready(self):
         if self._cache_cm is None:
             self._cache_cm = self._fc.short_frida_cache()
@@ -1046,6 +1055,8 @@ class ReconcileDaemon:
         self.circuit_opened_at = 0.0
         self.circuit_host_key = None
         self.circuit_code_sha = ""
+        self.circuit_dylib_sha = ""
+        self.circuit_readiness_token = None
         self._banked_observer_restarts = 0
         self.events = []
         self.counters = {
@@ -1092,6 +1103,17 @@ class ReconcileDaemon:
         self.circuit_opened_at = 0.0
         self.circuit_host_key = None
         self.circuit_code_sha = ""
+        self.circuit_dylib_sha = ""
+        self.circuit_readiness_token = None
+
+    def _current_readiness_token(self):
+        readiness_fn = getattr(self.backend, "readiness_token", None)
+        if not callable(readiness_fn):
+            return None
+        try:
+            return readiness_fn(self.spec)
+        except Exception:
+            return None
 
     def _unload_active(self, reason, decision_code=None):
         if self.active is None:
@@ -1301,14 +1323,22 @@ class ReconcileDaemon:
                 return {"action": self.last_action, "admitted": True, "decision": dec_dict, "status": self.snapshot_status()}
             self._unload_active(reason="stale_or_dead_session", decision_code="allowed")
 
-        if self.circuit_host_key is not None and (self.circuit_host_key != current_host.key or self.circuit_code_sha != actual_sha):
+        if self.circuit_host_key is not None and (
+            self.circuit_host_key != current_host.key
+            or (self.circuit_code_sha, self.circuit_dylib_sha) != (actual_sha, dylib_sha)
+        ):
             self._reset_failure_state()
+        elif self.circuit_open:
+            current_readiness = self._current_readiness_token()
+            if current_readiness is not None and current_readiness != self.circuit_readiness_token:
+                self._reset_failure_state()
         if self.circuit_open:
             if self.circuit_cooldown is not None and (now - self.circuit_opened_at) >= self.circuit_cooldown:
                 self._reset_failure_state()
             else:
+                if self.last_action != "circuit_open":
+                    self._record_event("circuit_open_skip", host=current_host, decision_code="allowed", details={"consecutiveFailures": self.consecutive_failures})
                 self.last_action = "circuit_open"
-                self._record_event("circuit_open_skip", host=current_host, decision_code="allowed", details={"consecutiveFailures": self.consecutive_failures})
                 self._write_status()
                 return {"action": self.last_action, "admitted": True, "decision": dec_dict, "status": self.snapshot_status()}
         if now < self.next_retry_at:
@@ -1333,6 +1363,8 @@ class ReconcileDaemon:
             self.consecutive_failures += 1
             self.circuit_host_key = current_host.key
             self.circuit_code_sha = actual_sha
+            self.circuit_dylib_sha = dylib_sha
+            self.circuit_readiness_token = self._current_readiness_token()
             delay = min(self.backoff_max, self.backoff_base * (2 ** (self.consecutive_failures - 1))) if self.backoff_base > 0 else 0.0
             self.next_retry_at = now + delay
             if self.consecutive_failures >= self.max_consecutive_failures:

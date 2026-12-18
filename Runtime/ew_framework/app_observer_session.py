@@ -197,6 +197,21 @@ def _registration(ready=True):
     return _validate(read_json_file(REGISTRY), ready)
 
 
+def ready_session_token():
+    try:
+        meta = _registration(ready=True)
+    except Exception:
+        return None
+    broker = meta.get('broker') if isinstance(meta, dict) else None
+    if not isinstance(broker, dict):
+        return None
+    pid = broker.get('pid')
+    start_time = broker.get('startTime')
+    if pid is None or not start_time:
+        return None
+    return (pid, start_time, meta.get('generation'))
+
+
 def _connect(meta, op):
     info = ENDPOINT.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:

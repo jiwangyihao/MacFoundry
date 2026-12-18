@@ -259,6 +259,104 @@ class LaunchAgentServiceBoundaries(unittest.TestCase):
         self.assertFalse(self.cfg.status_path.exists())
         self.assertFalse(self.cfg.events_path.exists())
 
+    def test_service_start_restarts_loaded_daemon_stuck_in_circuit_open(self):
+        store = AdmissionStore(self.cfg.store_path)
+        store.env_enable()
+        store.approve_module(self.cfg.module_id, DOCK_BUNDLE_ID, module_path=self.probe_js, module_kind=DOCK_ZERO_SLOT)
+        store.approve_module(self.cfg.dylib_module_id, DOCK_BUNDLE_ID, module_path=self.dylib, module_kind=DOCK_ZERO_SLOT)
+        state = {"loaded": True, "pid": 50621, "events": []}
+        self.cfg.status_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg.status_path.write_text(json.dumps({
+            "watchedDockPid": 719,
+            "loaded": False,
+            "lastAction": "circuit_open",
+            "circuitBreaker": {"open": True, "consecutiveFailures": 5},
+            "writerIdentity": {"pid": 50621},
+            "counters": {"reconcileCycles": 999},
+        }), encoding="utf-8")
+        def fake_lc(args):
+            cmd = args[0]
+            state["events"].append(cmd)
+            if cmd == "bootout":
+                state["loaded"] = False
+                state["pid"] = None
+                return 0, "", ""
+            if cmd == "bootstrap":
+                state["loaded"] = True
+                state["pid"] = 77777
+                self.cfg.status_path.write_text(json.dumps({
+                    "watchedDockPid": 719,
+                    "loaded": True,
+                    "lastAction": "loaded",
+                    "circuitBreaker": {"open": False, "consecutiveFailures": 0},
+                    "writerIdentity": {"pid": 77777},
+                    "counters": {"reconcileCycles": 1},
+                }), encoding="utf-8")
+                return 0, "", ""
+            if cmd == "print":
+                if state["loaded"]:
+                    return 0, f"state = running\npid = {state['pid']}\nlast exit code = 0", ""
+                return 113, "", "Could not find service"
+            return 1, "", "unknown"
+        mgr = LaunchAgentManager(
+            self.cfg, launchctl_fn=fake_lc, plutil_fn=lambda p: (0, "OK", ""),
+            pid_alive_fn=lambda pid: state["loaded"] and pid == state["pid"],
+            caches_fn=lambda: [], uid_fn=lambda: 501,
+        )
+        mgr.install()
+        res = mgr.start(wait_ready=1.0)
+        self.assertTrue(res["started"])
+        self.assertTrue(res["restartedFromCircuitOpen"])
+        self.assertEqual(res["bootstrapCalls"], 1)
+        self.assertIn("bootout", state["events"])
+        self.assertIn("bootstrap", state["events"])
+        self.assertEqual(res["status"]["launchctl"]["pid"], 77777)
+        self.assertTrue(res["status"]["daemon"]["loaded"])
+
+    def test_service_start_ignores_stale_circuit_open_status_from_prior_pid(self):
+        store = AdmissionStore(self.cfg.store_path)
+        store.env_enable()
+        store.approve_module(self.cfg.module_id, DOCK_BUNDLE_ID, module_path=self.probe_js, module_kind=DOCK_ZERO_SLOT)
+        store.approve_module(self.cfg.dylib_module_id, DOCK_BUNDLE_ID, module_path=self.dylib, module_kind=DOCK_ZERO_SLOT)
+        state = {"loaded": True, "pid": 88888, "events": []}
+        self.cfg.status_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg.status_path.write_text(json.dumps({
+            "watchedDockPid": 719,
+            "loaded": False,
+            "lastAction": "circuit_open",
+            "circuitBreaker": {"open": True, "consecutiveFailures": 5},
+            "writerIdentity": {"pid": 50621},
+            "counters": {"reconcileCycles": 999},
+        }), encoding="utf-8")
+        def fake_lc(args):
+            cmd = args[0]
+            state["events"].append(cmd)
+            if cmd == "bootout":
+                state["loaded"] = False
+                state["pid"] = None
+                return 0, "", ""
+            if cmd == "bootstrap":
+                state["loaded"] = True
+                state["pid"] = 99999
+                return 0, "", ""
+            if cmd == "print":
+                if state["loaded"]:
+                    return 0, f"state = running\npid = {state['pid']}\nlast exit code = 0", ""
+                return 113, "", "Could not find service"
+            return 1, "", "unknown"
+        mgr = LaunchAgentManager(
+            self.cfg, launchctl_fn=fake_lc, plutil_fn=lambda p: (0, "OK", ""),
+            pid_alive_fn=lambda pid: state["loaded"] and pid == state["pid"],
+            caches_fn=lambda: [], uid_fn=lambda: 501,
+        )
+        mgr.install()
+        res = mgr.start(wait_ready=0.05)
+        self.assertTrue(res["started"])
+        self.assertFalse(res["restartedFromCircuitOpen"])
+        self.assertEqual(res["bootstrapCalls"], 0)
+        self.assertNotIn("bootout", state["events"])
+        self.assertEqual(res["status"]["launchctl"]["pid"], 88888)
+
 
 class _FakeDockResolver(HostResolver):
     requires_debug_preflight = True

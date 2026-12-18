@@ -253,6 +253,95 @@ class ReconcileDaemonStateMachineTests(unittest.TestCase):
         self.assertEqual(self.daemon.counters["loadAttempts"], 4)
         self.assertEqual(self.daemon.counters["loadSuccesses"], 1)
 
+    def test_circuit_breaker_resets_on_new_readiness_token_and_dedups_skip_events(self):
+        self.store.env_enable()
+        self.store.approve_module("test-mod", self.target, module_path=self.probe)
+        self.resolver.current = make_host(100, "100.0")
+        token_state = [None]
+        token_calls = [0]
+        def _fake_readiness(spec):
+            token_calls[0] += 1
+            return token_state[0]
+        self.backend.readiness_token = _fake_readiness
+        self.backend.fail_times = 3
+        self.assertEqual(self.daemon.reconcile_once()["action"], "load_failed")
+        self.now[0] = 101.0
+        self.assertEqual(self.daemon.reconcile_once()["action"], "load_failed")
+        self.now[0] = 103.0
+        self.assertEqual(self.daemon.reconcile_once()["action"], "circuit_opened")
+        # Repeated skips while still unready emit only one circuit_open_skip event.
+        for step in range(5):
+            self.now[0] = 110.0 + step
+            self.assertEqual(self.daemon.reconcile_once()["action"], "circuit_open")
+        events = [json.loads(line) for line in self.events_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        skip_events = [e for e in events if e["event"] == "circuit_open_skip"]
+        self.assertEqual(len(skip_events), 1)
+        # Once a fresh observer session readiness token appears on the same host, recover cleanly.
+        token_state[0] = (9999, "9999.0", 1)
+        self.now[0] = 120.0
+        res = self.daemon.reconcile_once()
+        self.assertEqual(res["action"], "loaded")
+        self.assertFalse(self.daemon.circuit_open)
+        self.assertEqual(self.daemon.counters["loadSuccesses"], 1)
+        # Steady-state already_loaded cycle must not call readiness_token.
+        calls_after_load = token_calls[0]
+        self.assertEqual(self.daemon.reconcile_once()["action"], "already_loaded")
+        self.assertEqual(token_calls[0], calls_after_load)
+
+    def test_normal_load_skips_readiness_token_and_incomplete_broker_returns_none(self):
+        from ew_framework import app_observer_session
+        self.store.env_enable()
+        self.store.approve_module("test-mod", self.target, module_path=self.probe)
+        self.resolver.current = make_host(100, "100.0")
+        token_calls = [0]
+        self.backend.readiness_token = lambda spec: (token_calls.__setitem__(0, token_calls[0] + 1), (1, "1.0", 1))[1]
+        self.assertEqual(self.daemon.reconcile_once()["action"], "loaded")
+        self.assertEqual(self.daemon.reconcile_once()["action"], "already_loaded")
+        self.assertEqual(token_calls[0], 0)
+        orig_reg = app_observer_session._registration
+        try:
+            app_observer_session._registration = lambda ready=True: {"broker": {}, "generation": 1}
+            self.assertIsNone(app_observer_session.ready_session_token())
+            app_observer_session._registration = lambda ready=True: {"broker": {"pid": None, "startTime": None}, "generation": None}
+            self.assertIsNone(app_observer_session.ready_session_token())
+            app_observer_session._registration = lambda ready=True: {"broker": {"pid": 42, "startTime": ""}, "generation": 1}
+            self.assertIsNone(app_observer_session.ready_session_token())
+            app_observer_session._registration = lambda ready=True: {"broker": {"pid": 42, "startTime": "100.0"}, "generation": 2}
+            self.assertEqual(app_observer_session.ready_session_token(), (42, "100.0", 2))
+        finally:
+            app_observer_session._registration = orig_reg
+
+    def test_circuit_breaker_resets_on_dylib_sha_change(self):
+        from ew_framework.probes import DOCK_ZERO_SLOT
+        dylib = self.root / "libew_dock_zero_slot_arm64e.dylib"
+        dylib.write_bytes(b"DYLIB_V1")
+        self.store.env_enable()
+        self.store.approve_module("dzs-probe", self.target, module_path=self.probe, module_kind=DOCK_ZERO_SLOT)
+        self.store.approve_module("dzs-dylib", self.target, module_path=dylib, module_kind=DOCK_ZERO_SLOT)
+        self.resolver.current = make_host(100, "100.0")
+        spec = ProbeSpec("dzs-probe", DOCK_ZERO_SLOT, self.probe, self.target, dylib_module_id="dzs-dylib", dylib_path=dylib)
+        d = ReconcileDaemon(
+            store=self.store, spec=spec, resolver=self.resolver, backend=self.backend,
+            max_consecutive_failures=3, backoff_base=1.0, backoff_max=4.0,
+            events_path=self.root / "dzs-events.jsonl", status_path=self.root / "dzs-status.json",
+            clock=lambda: self.now[0],
+        )
+        self.backend.fail_times = 3
+        self.assertEqual(d.reconcile_once()["action"], "load_failed")
+        self.now[0] = 101.0
+        self.assertEqual(d.reconcile_once()["action"], "load_failed")
+        self.now[0] = 103.0
+        self.assertEqual(d.reconcile_once()["action"], "circuit_opened")
+        self.assertTrue(d.circuit_open)
+        # Updating only dylib (probe unchanged, same host PID) resets circuit and loads.
+        dylib.write_bytes(b"DYLIB_V2")
+        self.store.approve_module("dzs-dylib", self.target, module_path=dylib, module_kind=DOCK_ZERO_SLOT)
+        self.now[0] = 110.0
+        res = d.reconcile_once()
+        self.assertEqual(res["action"], "loaded")
+        self.assertFalse(d.circuit_open)
+        self.assertEqual(d.counters["loadSuccesses"], 1)
+
     def test_watch_graceful_shutdown_unloads_and_logs_events_and_cli_sigterm(self):
         self.store.env_enable()
         self.store.approve_module("test-mod", self.target, module_path=self.probe)

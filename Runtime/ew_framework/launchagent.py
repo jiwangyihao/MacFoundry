@@ -379,6 +379,25 @@ class LaunchAgentManager:
         boot_rc = 0
         boot_out = boot_err = ""
         boot_calls = 0
+        restarted_from_circuit = False
+        old_pid = parsed_before.get("pid") if parsed_before["loaded"] else None
+        if parsed_before["loaded"]:
+            daemon_before = self._read_daemon_status()
+            writer_pid = (daemon_before.get("writerIdentity") or {}).get("pid") if isinstance(daemon_before, dict) else None
+            status_matches_running = writer_pid is None or old_pid is None or writer_pid == old_pid
+            cb_open = isinstance(daemon_before, dict) and not daemon_before.get("corrupt") and status_matches_running and (
+                bool((daemon_before.get("circuitBreaker") or {}).get("open"))
+                or daemon_before.get("lastAction") in ("circuit_open", "circuit_opened")
+            )
+            if cb_open:
+                stop_res = self.stop(wait_stop=min(5.0, max(1.0, float(wait_ready))))
+                if not stop_res.get("stopped"):
+                    return {
+                        "started": False, "reason": "circuit_restart_stop_failed", "exitCode": 1,
+                        "label": self.cfg.label, "domain": self.domain, "bootstrapCalls": 0, "stop": stop_res,
+                    }
+                parsed_before = {"loaded": False, "pid": None}
+                restarted_from_circuit = True
         if not parsed_before["loaded"]:
             boot_calls = 1
             boot_rc, boot_out, boot_err = self._launchctl(["bootstrap", self.domain, str(self.cfg.plist_path)])
@@ -392,7 +411,14 @@ class LaunchAgentManager:
         daemon_st = None
         while True:
             daemon_st = self._read_daemon_status()
-            if isinstance(daemon_st, dict) and not daemon_st.get("corrupt") and (daemon_st.get("counters") or {}).get("reconcileCycles", 0) >= 1:
+            fresh_status = True
+            if restarted_from_circuit and isinstance(daemon_st, dict):
+                writer_pid = (daemon_st.get("writerIdentity") or {}).get("pid")
+                if old_pid is not None and writer_pid is not None:
+                    fresh_status = writer_pid != old_pid
+                else:
+                    fresh_status = daemon_st.get("lastAction") not in ("circuit_open", "circuit_opened", "stopped")
+            if isinstance(daemon_st, dict) and not daemon_st.get("corrupt") and fresh_status and (daemon_st.get("counters") or {}).get("reconcileCycles", 0) >= 1:
                 break
             if time.monotonic() >= deadline:
                 break
@@ -404,6 +430,7 @@ class LaunchAgentManager:
             "label": self.cfg.label,
             "domain": self.domain,
             "bootstrapCalls": boot_calls,
+            "restartedFromCircuitOpen": restarted_from_circuit,
             "statusReady": daemon_st is not None and not daemon_st.get("corrupt"),
             "status": st,
         }
