@@ -10,10 +10,10 @@ static int prepareConfiguration(NSDictionary *next);
 #define MODULE_VALIDATE prepareConfiguration
 #include "../MEMiniMe/Batch2Module.h"
 
-static IMP originalTile;
+static IMP originalTile, originalSetStyle;
 static BOOL tiling;
 // Weak keys never keep documents alive; the value identifies the last layout
-// pass. Batch2's scalar claims save the original scrollerStyle per view.
+// pass. Batch2's scalar claims track each host's latest requested style.
 static NSMapTable<NSScrollView *, NSDictionary *> *managed;
 
 static NSDictionary *moduleDefaults(void) {
@@ -34,11 +34,20 @@ static BOOL eligible(NSScrollView *scroll) {
     return bar && !bar.hidden && bar.superview == scroll && scroll.contentView.superview == scroll;
 }
 
-static void shift(NSScrollView *scroll, NSView *view, CGFloat dx) {
+static void setStyle(NSScrollView *scroll, SEL cmd, NSScrollerStyle requested) {
+    NSScrollerStyle effective = (NSScrollerStyle)mfBeginRequest(scroll, @selector(scrollerStyle), requested);
+    @try {
+        ((void (*)(NSScrollView *, SEL, NSScrollerStyle))originalSetStyle)(scroll, cmd, effective);
+    } @finally {
+        mfEndRequest(scroll, @selector(scrollerStyle));
+    }
+}
+
+static void shift(NSScrollView *scroll, NSView *view, CGFloat dx, CGFloat right) {
     if (view.superview != scroll || view.hidden) return;
     NSRect frame = NSOffsetRect(view.frame, dx, 0);
     // A horizontal ruler can run all the way to the original right border.
-    frame.size.width = MIN(NSWidth(frame), MAX(0, NSMaxX(scroll.bounds) - NSMinX(frame)));
+    frame.size.width = MIN(NSWidth(frame), MAX(0, right - NSMinX(frame)));
     view.frame = frame;
 }
 
@@ -56,15 +65,13 @@ static void placeOnLeft(NSScrollView *scroll) {
     CGFloat dx = MAX(NSWidth(vertical), gutter);
     CGFloat reserve = dx - gutter;
     if (NSWidth(content) <= reserve) return;
-    if (!overlay) {
-        if (scroll.rulersVisible) {
-            NSRulerView *ruler = scroll.hasVerticalRuler ? scroll.verticalRulerView : nil;
-            if (ruler.superview == scroll && !ruler.hidden) left = MIN(left, NSMinX(ruler.frame));
-            shift(scroll, ruler, dx);
-            if (scroll.hasHorizontalRuler) shift(scroll, scroll.horizontalRulerView, dx);
-        }
-        if (scroll.hasHorizontalScroller) shift(scroll, scroll.horizontalScroller, dx);
+    if (scroll.rulersVisible) {
+        NSRulerView *ruler = scroll.hasVerticalRuler ? scroll.verticalRulerView : nil;
+        if (ruler.superview == scroll && !ruler.hidden) left = MIN(left, NSMinX(ruler.frame));
+        shift(scroll, ruler, dx, NSMaxX(scroll.bounds));
+        if (scroll.hasHorizontalRuler) shift(scroll, scroll.horizontalRulerView, dx, NSMaxX(scroll.bounds));
     }
+    if (scroll.hasHorizontalScroller) shift(scroll, scroll.horizontalScroller, dx, NSMaxX(content) + gutter);
     content.origin.x += dx;
     content.size.width -= reserve;
     [bar setFrameOrigin:NSMakePoint(left, NSMinY(vertical))];
@@ -118,18 +125,32 @@ static int moduleApply(NSWindow *window) {
     return EW_OK;
 }
 
-static int installLayout(void) {
-    int rc = hookClass(NSScrollView.class, @selector(tile), (IMP)tile, &originalTile);
-    if (rc == EW_OK) managed = [NSMapTable weakToStrongObjectsMapTable];
-    return rc;
+static int installLayout(BOOL resuming) {
+    // Batch2 adds the order hook on initial enable. A live resume may need
+    // to reinstall it, or already own it from an initially disabled config.
+    int rc = canRevertHooks();
+    if (rc != EW_OK) return rc;
+    if (resuming && !hookCount)
+        rc = hookWindow(@selector(orderWindow:relativeTo:), (IMP)orderWindow, &originalOrder);
+    if (rc == EW_OK) rc = hookClass(NSScrollView.class, @selector(tile), (IMP)tile, &originalTile);
+    if (rc == EW_OK) rc = hookClass(NSScrollView.class, @selector(setScrollerStyle:),
+                                    (IMP)setStyle, &originalSetStyle);
+    if (rc != EW_OK) {
+        // A rejected live update returns directly from Batch2's validator.
+        // No document is managed yet; leave no partial callbacks behind.
+        revertHooks();
+        return rc;
+    }
+    managed = [NSMapTable weakToStrongObjectsMapTable];
+    return EW_OK;
 }
 
 static int moduleInstall(void) {
-    return [configuration[@"enabled"] boolValue] ? installLayout() : EW_OK;
+    return [configuration[@"enabled"] boolValue] ? installLayout(NO) : EW_OK;
 }
 
 static void moduleRestore(void) {
-    NSMapTable *views = managed;
+    NSArray<NSScrollView *> *views = managed.keyEnumerator.allObjects;
     managed = nil;
     mfReleaseClaims();
     for (NSScrollView *scroll in views) [scroll tile];
@@ -147,11 +168,5 @@ static int prepareConfiguration(NSDictionary *next) {
         moduleRestore();
         return EW_OK;
     }
-    // Reverting the chain also removed Batch2's window-order hook. An initial
-    // enable with enabled=false, by contrast, already installed that hook.
-    if (!hookCount) {
-        int rc = hookWindow(@selector(orderWindow:relativeTo:), (IMP)orderWindow, &originalOrder);
-        if (rc != EW_OK) return rc;
-    }
-    return installLayout();
+    return installLayout(YES);
 }

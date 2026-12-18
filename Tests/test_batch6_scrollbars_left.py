@@ -81,6 +81,7 @@ class ScrollbarsOnTheLeftTests(unittest.TestCase):
                     }))
                     subprocess.run(["xcrun", "clang", "-arch", arch, "-mmacosx-version-min=14.0", "-fobjc-arc",
                                     "-Wall", "-Wextra", "-Werror", "-I", ROOT / "SDK/include", source,
+                                    "-I", ROOT / "Modules/NoShadows",
                                     "-framework", "AppKit", "-o", exe], check=True)
                     subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
                     subprocess.run(["codesign", "--verify", "--strict", app], check=True)
@@ -95,9 +96,15 @@ APPKIT_HOST = r"""
 #include <dlfcn.h>
 #include <unistd.h>
 #include <ew_module_sdk.h>
+#include <CooperativeHooks.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); } } while (0)
 #define LOAD(fn) __typeof__(&ew_module_##fn##_v1) fn = dlsym(image, "ew_module_" #fn "_v1"); CHECK(fn)
+
+static IMP hostSetter;
+static void forwardStyle(NSScrollView *scroll, SEL cmd, NSScrollerStyle style) {
+    ((void (*)(NSScrollView *, SEL, NSScrollerStyle))hostSetter)(scroll, cmd, style);
+}
 
 static NSScrollView *addView(NSWindow *window, CGFloat y, NSScrollerStyle style, BOOL rtl) {
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(10, y, 360, 140)];
@@ -112,6 +119,15 @@ static NSScrollView *addView(NSWindow *window, CGFloat y, NSScrollerStyle style,
     scroll.scrollerStyle = style;
     [scroll tile];
     CHECK(scroll.scrollerStyle == style);
+    return scroll;
+}
+
+static NSScrollView *addRuledView(NSWindow *window, NSScrollerStyle style) {
+    NSScrollView *scroll = addView(window, 475, style, NO);
+    scroll.hasHorizontalRuler = YES;
+    scroll.hasVerticalRuler = YES;
+    scroll.rulersVisible = YES;
+    [scroll tile];
     return scroll;
 }
 
@@ -138,11 +154,11 @@ int main(int argc, const char **argv) {
         NSScrollView *legacy = addView(window, 10, NSScrollerStyleLegacy, NO);
         NSScrollView *overlay = addView(window, 165, NSScrollerStyleOverlay, NO);
         NSScrollView *rtl = addView(window, 320, NSScrollerStyleOverlay, YES);
-        NSScrollView *ruled = addView(window, 475, NSScrollerStyleLegacy, NO);
-        ruled.hasHorizontalRuler = YES;
-        ruled.hasVerticalRuler = YES;
-        ruled.rulersVisible = YES;
-        [ruled tile];
+        NSScrollView *ruled = addRuledView(window, NSScrollerStyleLegacy);
+        NSScrollView *overlaid = addRuledView(window, NSScrollerStyleOverlay);
+        NSRect top = overlaid.horizontalRulerView.frame, side = overlaid.verticalRulerView.frame;
+        NSRect bottom = overlaid.horizontalScroller.frame, viewport = overlaid.contentView.frame;
+        NSScrollView *hostChoice = addView(window, 10, NSScrollerStyleLegacy, NO);
         NSRect hRuler = ruled.horizontalRulerView.frame, vRuler = ruled.verticalRulerView.frame;
         NSRect ruledContent = ruled.contentView.frame;
         NSScrollView *plain = addView(window, 10, NSScrollerStyleOverlay, NO);
@@ -157,6 +173,9 @@ int main(int argc, const char **argv) {
         CHECK(NSMinX(bar) > NSMinX(content) && !window.visible);
         Method method = class_getInstanceMethod(NSScrollView.class, @selector(tile));
         IMP native = method_getImplementation(method);
+        Method setter = class_getInstanceMethod(NSScrollView.class, @selector(setScrollerStyle:));
+        Method order = class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:));
+        IMP nativeSetter = method_getImplementation(setter), nativeOrder = method_getImplementation(order);
         report("before", legacy);
         void *image = dlopen(argv[1], RTLD_LOCAL | RTLD_NOW);
         if (!image) fprintf(stderr, "%s\n", dlerror());
@@ -176,6 +195,18 @@ int main(int argc, const char **argv) {
         CHECK(NSMinX(moved) == NSMinX(hRuler) + dx && NSMinY(moved) == NSMinY(hRuler));
         CHECK(NSMaxX(moved) == NSMaxX(ruled.bounds) && NSHeight(moved) == NSHeight(hRuler));
         CHECK(NSEqualRects(NSOffsetRect(vRuler, dx, 0), ruled.verticalRulerView.frame));
+        CHECK(overlaid.scrollerStyle == NSScrollerStyleOverlay && overlaid.rulersVisible);
+        checkLeft(overlaid);
+        CGFloat offset = NSMinX(overlaid.contentView.frame) - NSMinX(viewport);
+        CHECK(offset > 0 && NSMaxX(overlaid.contentView.frame) == NSMaxX(viewport));
+        CHECK(NSMinX(overlaid.horizontalRulerView.frame) == NSMinX(top) + offset);
+        CHECK(NSEqualRects(overlaid.verticalRulerView.frame, NSOffsetRect(side, offset, 0)));
+        CHECK(NSMinX(overlaid.horizontalScroller.frame) == NSMinX(bottom) + offset);
+        CHECK(NSMaxX(overlaid.horizontalScroller.frame) <= NSMaxX(overlaid.contentView.frame));
+        for (NSView *part in @[overlaid.horizontalRulerView, overlaid.verticalRulerView, overlaid.horizontalScroller]) {
+            CHECK(!part.hidden && !NSIsEmptyRect(part.frame));
+            CHECK(!NSIntersectsRect(part.frame, overlaid.verticalScroller.frame));
+        }
         CHECK(NSMinX(legacy.verticalScroller.frame) == NSMinX(content));
         CHECK(NSWidth(legacy.contentView.frame) == NSWidth(content));
         CHECK(NSMinX(legacy.horizontalScroller.frame) > NSMinX(horizontal));
@@ -206,15 +237,33 @@ int main(int argc, const char **argv) {
         CHECK(legacy.scrollerStyle == NSScrollerStyleLegacy && overlay.scrollerStyle == NSScrollerStyleOverlay);
         checkLeft(overlay);
         CHECK(configure("{\"forceLegacyScrollerStyle\":true}") == EW_OK);
+        hostChoice.scrollerStyle = NSScrollerStyleOverlay;
+        CHECK(hostChoice.scrollerStyle == NSScrollerStyleLegacy);
         CHECK(configure("{\"enabled\":false}") == EW_OK);
+        CHECK(hostChoice.scrollerStyle == NSScrollerStyleOverlay);
         CHECK(method_getImplementation(method) == native);
         CHECK(NSEqualRects(content, legacy.contentView.frame) && NSEqualRects(bar, legacy.verticalScroller.frame));
         CHECK(NSEqualRects(horizontal, legacy.horizontalScroller.frame));
         CHECK(overlay.scrollerStyle == NSScrollerStyleOverlay && NSEqualRects(overlayContent, overlay.contentView.frame));
+        // An outside setter replacement displaces a cooperative host hook.
+        // Reject the entire resume, including order and tile, then retry.
+        CHECK(hookClass(NSScrollView.class, @selector(setScrollerStyle:), (IMP)forwardStyle, &hostSetter) == EW_OK);
+        IMP displaced = method_setImplementation(setter, nativeSetter);
+        CHECK(configure("{\"enabled\":true}") == EW_ERR_RUNTIME);
+        CHECK(method_getImplementation(order) == nativeOrder && method_getImplementation(method) == native);
+        CHECK(method_getImplementation(setter) == nativeSetter);
+        method_setImplementation(setter, displaced);
+        CHECK(canRevertHooks() == EW_OK);
+        revertHooks();
         CHECK(configure("{\"enabled\":true}") == EW_OK);
         CHECK(overlay.scrollerStyle == NSScrollerStyleLegacy);
         checkLeft(legacy);
+        // Even a same-value request changes the host's desired restore style.
+        CHECK(hostChoice.scrollerStyle == NSScrollerStyleLegacy);
+        hostChoice.scrollerStyle = NSScrollerStyleLegacy;
         CHECK(disable() == EW_OK && method_getImplementation(method) == native);
+        CHECK(hostChoice.scrollerStyle == NSScrollerStyleLegacy);
+        CHECK(method_getImplementation(setter) == nativeSetter && method_getImplementation(order) == nativeOrder);
         CHECK(NSEqualRects(bar, legacy.verticalScroller.frame) && overlay.scrollerStyle == NSScrollerStyleOverlay);
         CHECK(enable("{\"enabled\":false}") == EW_OK && method_getImplementation(method) == native);
         CHECK(configure("{\"enabled\":true}") == EW_OK);
@@ -223,10 +272,16 @@ int main(int argc, const char **argv) {
         [late setFrameSize:NSMakeSize(290, 145)];
         [late tile];
         checkLeft(late);
+        hostChoice.scrollerStyle = NSScrollerStyleOverlay;
+        CHECK(hostChoice.scrollerStyle == NSScrollerStyleLegacy);
         CHECK(unload() == EW_OK);
         CHECK(dlclose(image) == 0);
         CHECK(!dlopen(argv[1], RTLD_NOLOAD | RTLD_NOW));
         CHECK(method_getImplementation(method) == native);
+        CHECK(method_getImplementation(setter) == nativeSetter && method_getImplementation(order) == nativeOrder);
+        CHECK(hostChoice.scrollerStyle == NSScrollerStyleOverlay);
+        CHECK(NSEqualRects(overlaid.contentView.frame, viewport) && NSEqualRects(overlaid.horizontalScroller.frame, bottom));
+        CHECK(NSEqualRects(overlaid.horizontalRulerView.frame, top) && NSEqualRects(overlaid.verticalRulerView.frame, side));
         CHECK(NSEqualRects(content, legacy.contentView.frame) && NSEqualRects(bar, legacy.verticalScroller.frame));
         CHECK(NSMinX(legacy.verticalScroller.frame) > NSMinX(legacy.contentView.frame));
         CHECK(overlay.scrollerStyle == NSScrollerStyleOverlay && NSEqualRects(overlayBar, overlay.verticalScroller.frame));
@@ -238,7 +293,7 @@ int main(int argc, const char **argv) {
         [late tile];
         report("unloaded", legacy);
         [window close];
-        printf("%s: RTL, overlay, legacy, rulers, no vertical bar, relayout, hot configure, unload; stillResident=false\n", argv[1]);
+        printf("%s: host style requests, conflict rollback, RTL, overlay/legacy rulers, no vertical bar, relayout, unload; stillResident=false\n", argv[1]);
     }
     return 0;
 }

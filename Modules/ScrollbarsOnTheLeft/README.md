@@ -14,10 +14,11 @@ custom controls that do not use standard `NSScrollView` layout are not covered.
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `enabled` | `true` | Turn off to remove the layout hook and restore native placement immediately. |
-| `forceLegacyScrollerStyle` | `false` | Give each managed view a persistent legacy bar. Turn off to restore its previous style. |
+| `forceLegacyScrollerStyle` | `false` | Give each managed view a persistent legacy bar. Turn off to use the latest style requested by the app. |
 | `skipRightToLeft` | `true` | Leave right-to-left scroll views to AppKit. Turn off to include them without changing direction. |
 
-Settings apply live. Disable or unload to restore the original styles and let
+Settings apply live. Rulers and horizontal bars move with the document.
+Disable or unload to restore each view's latest requested style and let
 AppKit lay out the views again at their current sizes.
 
 Build with `./Scripts/macfoundry build-module Modules/ScrollbarsOnTheLeft`.
