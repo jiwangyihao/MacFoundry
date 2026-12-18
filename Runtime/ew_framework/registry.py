@@ -4,9 +4,9 @@ Default install directory: ~/.local/share/ExtensionWorkbench/modules/<module_id>
 (overridable via EW_MODULES_DIR environment variable or explicit modules_dir argument).
 
 Security invariants:
-- Every install validates module.json v1, checks conflictPolicy against existing installed
-  modules, verifies strict macOS codesign (when on darwin or enabled), and installs in
-  fail-closed unapproved/disabled state.
+- Every install validates module.json v1, checks conflictPolicy against installed modules
+  except other IDs explicitly disabled and unloaded, verifies strict macOS codesign (when
+  on darwin or enabled), and installs in fail-closed unapproved/disabled state.
 - Enabling a module requires an active Gate 2 approval in AdmissionStore matching the live
   on-disk dylib SHA-256.
 - Revoking or uninstalling immediately disables the module and revokes its approvals.
@@ -28,6 +28,8 @@ from .admission import (
     validate_sha256,
 )
 from .ipc import (
+    IPCCorruptionError,
+    STATE_SCHEMA_VERSION,
     ModuleIPCClient,
     atomic_write_json,
     default_ipc_socket_path,
@@ -141,7 +143,41 @@ class ModuleRegistry:
         state_path = mod_dir / "state.json"
         return manifest, dylib_path, probe_path, config_path, state_path
 
-    def _all_installed_manifests(self):
+    def _disabled_and_unloaded_for_install(self, mod_dir, module_id):
+        if mod_dir.name != module_id:
+            return False
+        try:
+            # Missing state must not become the loader's default disabled state.
+            state = read_json_file(mod_dir / "state.json")
+        except IPCCorruptionError:
+            return False
+        if (
+            state is None
+            or type(state.get("schemaVersion")) is not int
+            or state["schemaVersion"] != STATE_SCHEMA_VERSION
+            or state.get("moduleId") != module_id
+            or state.get("enabled") is not False
+            or state.get("state") not in ("installed", "disabled", "unloaded")
+            or type(state.get("activeHooks")) is not int
+            or state["activeHooks"] != 0
+            or state.get("imageMapped", False) is not False
+            or state.get("loaded", False) is not False
+            or state.get("unloadPending", False) is not False
+            or state.get("lastError") not in (None, "")
+            or state.get("error") not in (None, "")
+            or "manualSession" in state
+        ):
+            return False
+        # Clean daemon teardown removes its instance receipt; retained rows are not unload proof.
+        if "instances" in state and (not isinstance(state["instances"], list) or state["instances"]):
+            return False
+        if "residentDaemon" in state:
+            resident = state["residentDaemon"]
+            if not isinstance(resident, dict) or resident.get("active") is not False:
+                return False
+        return True
+
+    def _all_installed_manifests(self, *, installing_module_id=None):
         if not self.modules_dir.exists():
             return []
         manifests = []
@@ -151,7 +187,14 @@ class ModuleRegistry:
             mf_path = child / "module.json"
             if not mf_path.is_file():
                 continue
-            manifests.append(load_manifest_file(mf_path))
+            manifest = load_manifest_file(mf_path)
+            if (
+                installing_module_id is not None
+                and manifest["id"] != installing_module_id
+                and self._disabled_and_unloaded_for_install(child, manifest["id"])
+            ):
+                continue
+            manifests.append(manifest)
         return manifests
 
     def _approval_summary(self, manifest, dylib_path):
@@ -234,7 +277,7 @@ class ModuleRegistry:
                 f"Module {mid!r} is already installed at {dest}; pass --force or uninstall-module first"
             )
 
-        existing = self._all_installed_manifests()
+        existing = self._all_installed_manifests(installing_module_id=mid)
         assert_no_manifest_conflicts(manifest, existing, ignore_module_id=mid if force else None)
 
         self.modules_dir.mkdir(parents=True, exist_ok=True)

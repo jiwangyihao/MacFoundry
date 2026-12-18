@@ -7,6 +7,8 @@ Covers:
   rejecting booleans for integer fields and unknown keys).
 - ModuleRegistry + atomic 0600 config.json/state.json + live AF_UNIX ModuleIPCServer
   hot-config delivery and status query + MF_*/EW_* env variable fallback.
+- Linux-only offline install conflicts: disabled/unloaded storage, enabled exclusivity,
+  uncertain-state fail-closed checks, same-ID protection, and unchanged enable conflicts.
 - Full Scripts/macfoundry (+ Scripts/ewctl symlink) CLI JSON contract:
   new-module -> build-module -> install-module -> list-modules -> approve ->
   toggle-module --on/--off -> module-config -> module-status -> revoke -> uninstall-module.
@@ -33,7 +35,7 @@ if str(RUNTIME_DIR) not in sys.path:
 
 from ew_framework.admission import AdmissionStore, ValidationError, default_store_path
 from ew_framework.ewctl import EwctlController, run_ewctl
-from ew_framework.ipc import ModuleIPCServer, default_ipc_socket_path
+from ew_framework.ipc import ModuleIPCServer, default_ipc_socket_path, default_module_state
 from ew_framework.launchagent import ServiceConfig
 from ew_framework.manifest import (
     ManifestConflictError,
@@ -44,7 +46,7 @@ from ew_framework.manifest import (
     validate_config,
     validate_manifest,
 )
-from ew_framework.registry import default_modules_dir
+from ew_framework.registry import ModuleRegistry, default_modules_dir
 from Tests.test_ewctl_and_debounce import _FakeAppSessions
 
 
@@ -178,6 +180,194 @@ class ManifestValidationTests(unittest.TestCase):
             conflict_policy="exclusive_per_target",
         )
         self.assertEqual(check_manifest_conflicts(m_other_app, [m_excl_target]), [])
+
+
+class OfflineInstallConflictTests(unittest.TestCase):
+    def _prepare_pair(self, tmp, existing_manifest=None, candidate_manifest=None):
+        registry = ModuleRegistry(
+            tmp / "modules", AdmissionStore(tmp / "admission.json"), platform_name="linux"
+        )
+        existing_manifest = existing_manifest or _sample_manifest(
+            "org.example.existing", conflict_policy="exclusive_per_target"
+        )
+        candidate_manifest = candidate_manifest or _sample_manifest("org.example.candidate")
+        for source_name, manifest in (
+            ("existing-source", existing_manifest), ("candidate-source", candidate_manifest)
+        ):
+            source = tmp / source_name
+            source.mkdir()
+            (source / "module.json").write_text(json.dumps(manifest), encoding="utf-8")
+            dylib = source / manifest["entryDylib"]
+            dylib.parent.mkdir(parents=True, exist_ok=True)
+            dylib.write_bytes(b"offline-module-" + manifest["id"].encode("utf-8"))
+        registry.install_module(tmp / "existing-source")
+        state_path = registry.module_dir(existing_manifest["id"]) / "state.json"
+        return registry, tmp / "candidate-source", state_path
+
+    def test_disabled_unloaded_policy_matrix_installs_without_approval_or_enable(self):
+        policies = ("allow_coexist", "exclusive_per_target", "exclusive_capability")
+        cases = ((a, b, s) for a in policies for b in policies for s in ("installed", "disabled", "unloaded"))
+        for existing_policy, candidate_policy, saved_state in cases:
+            with self.subTest(existing=existing_policy, candidate=candidate_policy, state=saved_state), tempfile.TemporaryDirectory(prefix="mf-offline-install-") as td:
+                registry, source, state_path = self._prepare_pair(
+                    Path(td),
+                    _sample_manifest("org.example.existing", conflict_policy=existing_policy),
+                    _sample_manifest("org.example.candidate", conflict_policy=candidate_policy),
+                )
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state["state"] = saved_state
+                if saved_state != "installed":
+                    state.update(instances=[], imageMapped=False, loaded=False, residentDaemon={"active": False})
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                original_state = state_path.read_bytes()
+
+                installed = registry.install_module(source)
+                self.assertFalse(installed["enabled"])
+                self.assertFalse(installed["approved"])
+                self.assertEqual(installed["runtimeState"]["state"], "installed")
+                candidate_state = json.loads((registry.module_dir("org.example.candidate") / "state.json").read_text(encoding="utf-8"))
+                self.assertIs(candidate_state["enabled"], False)
+                self.assertEqual(candidate_state["activeHooks"], 0)
+                self.assertEqual(state_path.read_bytes(), original_state)
+                self.assertEqual(registry.admission_store.status()["approvals"], [])
+
+    def test_enabled_policy_conflicts_still_block_including_force(self):
+        policies = ("allow_coexist", "exclusive_per_target", "exclusive_capability")
+        for existing_policy, candidate_policy, force in ((a, b, f) for a in policies for b in policies for f in (False, True)):
+            if existing_policy == candidate_policy == "allow_coexist":
+                continue
+            with self.subTest(existing=existing_policy, candidate=candidate_policy, force=force), tempfile.TemporaryDirectory(prefix="mf-offline-install-") as td:
+                registry, source, state_path = self._prepare_pair(
+                    Path(td),
+                    _sample_manifest("org.example.existing", conflict_policy=existing_policy),
+                    _sample_manifest("org.example.candidate", conflict_policy=candidate_policy),
+                )
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state.update(enabled=True, state="enabled")
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                original_state = state_path.read_bytes()
+                with self.assertRaises(ManifestConflictError) as caught:
+                    registry.install_module(source, force=force)
+                conflict = caught.exception.conflicts[0]
+                expected = "exclusive_per_target" if "exclusive_per_target" in (existing_policy, candidate_policy) else "exclusive_capability"
+                self.assertEqual(conflict["code"], expected)
+                self.assertEqual(conflict["existingId"], "org.example.existing")
+                self.assertFalse(registry.module_dir("org.example.candidate").exists())
+                self.assertEqual(state_path.read_bytes(), original_state)
+
+    def test_uncertain_disabled_state_keeps_exclusive_slot_fail_closed(self):
+        base = default_module_state("org.example.existing")
+        cases = [
+            ("missing_file", None),
+            ("broken_json", b'{"enabled":false'),
+            ("invalid_utf8", b"\xff"),
+            ("non_object", b"[]"),
+        ]
+        for key in ("schemaVersion", "moduleId", "enabled", "state", "activeHooks"):
+            cases.append((f"missing_{key}", {k: v for k, v in base.items() if k != key}))
+        for name, change in (
+            ("schema_boolean", {"schemaVersion": True}),
+            ("schema_unknown", {"schemaVersion": 2}),
+            ("wrong_id", {"moduleId": "org.example.other"}),
+            ("enabled_null", {"enabled": None}),
+            ("enabled_number", {"enabled": 0}),
+            ("enabled_string", {"enabled": "false"}),
+            ("active_state", {"state": "active"}),
+            ("error_state", {"state": "error"}),
+            ("unknown_state", {"state": "unknown"}),
+            ("waiting_state", {"state": "waiting_for_host"}),
+            ("hooks_active", {"activeHooks": 1}),
+            ("hooks_negative", {"activeHooks": -1}),
+            ("hooks_boolean", {"activeHooks": False}),
+            ("hooks_string", {"activeHooks": "0"}),
+            ("instances_null", {"instances": None}),
+            ("instances_object", {"instances": {}}),
+            ("active_instance", {"instances": [{"state": "active", "activeHooks": 0}]}),
+            ("unconfirmed_instance", {"instances": [{"state": "disabled", "activeHooks": 0}]}),
+            ("malformed_instance", {"instances": [None]}),
+            ("image_mapped", {"imageMapped": True}),
+            ("image_unknown", {"imageMapped": None}),
+            ("image_number", {"imageMapped": 0}),
+            ("still_loaded", {"loaded": True}),
+            ("loaded_unknown", {"loaded": None}),
+            ("unload_pending", {"unloadPending": True}),
+            ("last_error", {"lastError": "unload NACK"}),
+            ("error", {"error": "status unavailable"}),
+            ("active_daemon", {"residentDaemon": {"active": True}}),
+            ("unknown_daemon", {"residentDaemon": {}}),
+            ("malformed_daemon", {"residentDaemon": None}),
+            ("manual_session", {"manualSession": {"controllerPid": 1234}}),
+        ):
+            cases.append((name, {**base, **change}))
+        for policy, (name, state) in ((p, c) for p in ("exclusive_per_target", "exclusive_capability") for c in cases):
+            with self.subTest(policy=policy, state=name), tempfile.TemporaryDirectory(prefix="mf-offline-install-") as td:
+                registry, source, state_path = self._prepare_pair(
+                    Path(td), _sample_manifest("org.example.existing", conflict_policy=policy)
+                )
+                if state is None:
+                    state_path.unlink()
+                else:
+                    raw = state if isinstance(state, bytes) else json.dumps(state).encode("utf-8")
+                    state_path.write_bytes(raw)
+                with self.assertRaises(ManifestConflictError) as caught:
+                    registry.install_module(source)
+                self.assertEqual(caught.exception.conflicts[0]["code"], policy)
+                self.assertFalse(registry.module_dir("org.example.candidate").exists())
+
+    def test_enabled_compatible_manifests_still_install(self):
+        cases = (
+            (_sample_manifest("org.example.existing"), _sample_manifest("org.example.candidate")),
+            (_sample_manifest("org.example.existing", conflict_policy="exclusive_capability", capabilities=["hook_layout"]),
+             _sample_manifest("org.example.candidate", capabilities=["hook_window"])),
+            (_sample_manifest("org.example.existing", conflict_policy="exclusive_per_target"),
+             _sample_manifest("org.example.candidate", targets=[{"bundleId": "com.apple.Preview", "minOsVersion": "14.0"}])),
+        )
+        for existing, candidate in cases:
+            with self.subTest(policy=existing["conflictPolicy"]), tempfile.TemporaryDirectory(prefix="mf-offline-install-") as td:
+                registry, source, state_path = self._prepare_pair(Path(td), existing, candidate)
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state.update(enabled=True, state="enabled")
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                installed = registry.install_module(source)
+                self.assertFalse(installed["enabled"])
+                self.assertFalse(installed["approved"])
+
+    def test_same_id_protection_and_force_replacement_are_unchanged(self):
+        with tempfile.TemporaryDirectory(prefix="mf-offline-install-") as td:
+            tmp = Path(td)
+            registry, _, state_path = self._prepare_pair(tmp)
+            original_state = state_path.read_bytes()
+            with self.assertRaisesRegex(ManifestConflictError, "already installed"):
+                registry.install_module(tmp / "existing-source")
+            self.assertEqual(state_path.read_bytes(), original_state)
+            replaced = registry.install_module(tmp / "existing-source", force=True)
+            self.assertFalse(replaced["enabled"])
+            self.assertFalse(replaced["approved"])
+
+    def test_coinstallation_does_not_relax_enable_conflicts(self):
+        with tempfile.TemporaryDirectory(prefix="mf-offline-install-") as td:
+            registry, source, _ = self._prepare_pair(Path(td))
+            registry.install_module(source)
+            candidate_state = registry.module_dir("org.example.candidate") / "state.json"
+            original_state = candidate_state.read_bytes()
+            with self.assertRaises(ManifestConflictError) as caught:
+                registry.toggle_module("org.example.candidate", True)
+            self.assertEqual(caught.exception.conflicts[0]["code"], "exclusive_per_target")
+            self.assertEqual(candidate_state.read_bytes(), original_state)
+
+    def test_corrupt_manifest_and_misplaced_directory_remain_conflicts(self):
+        for corrupt_manifest in (False, True):
+            with self.subTest(corrupt_manifest=corrupt_manifest), tempfile.TemporaryDirectory(prefix="mf-offline-install-") as td:
+                registry, source, state_path = self._prepare_pair(Path(td))
+                if corrupt_manifest:
+                    (state_path.parent / "module.json").write_text("{", encoding="utf-8")
+                    expected_error = ManifestValidationError
+                else:
+                    state_path.parent.rename(registry.modules_dir / "org.example.misplaced")
+                    expected_error = ManifestConflictError
+                with self.assertRaises(expected_error):
+                    registry.install_module(source)
+                self.assertFalse(registry.module_dir("org.example.candidate").exists())
 
 
 class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
@@ -384,7 +574,7 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
             self.assertEqual(rc, 2, out)
             self.assertIn("codesign", out["error"].lower())
 
-            ok_factory, _, _ = self._controller_factory(tmp, self._make_fake_runner(codesign_ok=True))
+            ok_factory, _, modules_dir = self._controller_factory(tmp, self._make_fake_runner(codesign_ok=True))
             mod_excl = tmp / "mod_excl"
             mod_other = tmp / "mod_other"
             _run_ewctl_json(
@@ -394,6 +584,10 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
             _run_ewctl_json(["build-module", str(mod_excl), "--json"], controller_factory=ok_factory)
             rc1, out1, _ = _run_ewctl_json(["install-module", str(mod_excl), "--json"], controller_factory=ok_factory)
             self.assertEqual(rc1, 0, out1)
+            state_path = modules_dir / "org.example.excl" / "state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state.update(enabled=True, state="enabled")
+            state_path.write_text(json.dumps(state), encoding="utf-8")
 
             _run_ewctl_json(
                 ["new-module", "org.example.second", "--dir", str(mod_other), "--conflict-policy", "allow_coexist", "--json"],

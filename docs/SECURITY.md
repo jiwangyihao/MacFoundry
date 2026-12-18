@@ -16,7 +16,7 @@
 
 - **Two Independent Gates:** Gate 1 (`env_opt_in`, default `false`) + Gate 2 (`module_id × explicit target_bundle_id × live disk SHA-256`). Wildcards (`*`) are rejected; hashes are re-verified before every attach (TOCTOU guard).
 - **Fail-Closed Install & Storage:** `macfoundry install` and `install-module` never attach or enable modules. Admission, policy, module configs, and `AF_UNIX` IPC sockets use atomic `0600` files; corrupt JSON immediately denies loads and restores Dock tiles.
-- **Signature & Conflict Checks:** `install-module` enforces `codesign --verify --strict` and declarative `conflictPolicy` (`allow_coexist`, `exclusive_per_target`, `exclusive_capability`).
+- **Signature & Conflict Checks:** `install-module` enforces `codesign --verify --strict` and declarative `conflictPolicy` (`allow_coexist`, `exclusive_per_target`, `exclusive_capability`). Only a different ID explicitly disabled and unloaded without retained instances can be excluded from offline install conflicts; missing/corrupt or uncertain state remains fail-closed. This does not approve or enable either module, bypass same-ID protection, or relax enable-time conflicts.
 - **Crash Guard & Daily-App Protection:** SDK v1 `ew_crash_guard_run_v1` isolates `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGTRAP` without crashing the host. 11 essential/daily apps (`Finder`, `Dock`, `Terminal`, `iTerm2`, `System Settings`, `WeChat`, `Edge`, `Tern`) are protected by default; `hide` waits `250ms` debounce while `show`/`unknown` (`Cmd+H`) restore in `0ms`.
 
 ## 3. Emergency Rollback & Uninstall
