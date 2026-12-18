@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.fullscreen-er",
+  "name": "MacFoundry FullscreenER",
+  "version": "1.0.0",
+  "license": "MPL-2.0",
+  "author": "MacFoundry",
+  "description": "Unlock resizing, native full screen and the standard green button without changing click actions.",
+  "abiVersion": 1,
+  "entryDylib": "libFullscreenER.dylib",
+  "targets": [
+    {"bundleId": "com.apple.TextEdit", "minOsVersion": "14.0"},
+    {"bundleId": "com.apple.Preview", "minOsVersion": "14.0"},
+    {"bundleId": "com.apple.Terminal", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "allowResize": {
+        "type": "boolean",
+        "default": true,
+        "description": "Allow resizing titled windows even when the app removes the resizable style."
+      },
+      "enableFullscreen": {
+        "type": "boolean",
+        "default": true,
+        "description": "Allow native full screen. FFS can still choose Zoom or full screen on a green-button click."
+      },
+      "includePanels": {
+        "type": "boolean",
+        "default": false,
+        "description": "Also unlock titled panels. Sheets are always excluded."
+      },
+      "relaxSizeLimits": {
+        "type": "boolean",
+        "default": true,
+        "description": "Release fixed width or height when its minimum equals its maximum. Keep other limits."
+      }
+    },
+    "additionalProperties": false
+  },
+  "defaultConfig": {
+    "allowResize": true,
+    "enableFullscreen": true,
+    "includePanels": false,
+    "relaxSizeLimits": true
+  }
+}
