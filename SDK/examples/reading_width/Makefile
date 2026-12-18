@@ -1,0 +1,46 @@
+# In this directory on macOS:
+#   make test                               # offline, no AX access
+#   build/reading-width TextEdit "$pid" /absolute/path/notes.txt 760
+#   build/reading-width Preview "$pid" /absolute/path/book.pdf 900
+# Use the PID of the open document's app. Type a width and Return to adjust;
+# empty Return, EOF or Ctrl-C restores the original width. No installation.
+SDK_INCLUDE ?= ../../include
+OUT_DIR ?= build
+HOST := $(OUT_DIR)/reading-width
+BUNDLE := $(OUT_DIR)/ReadingWidth.bundle
+TEST := $(OUT_DIR)/test-reading-width
+HEADERS := window.h $(SDK_INCLUDE)/ew_module_sdk.h
+CC := xcrun --sdk macosx clang
+FLAGS := -mmacosx-version-min=14.0 -O2 -fobjc-arc -fvisibility=hidden -Wall -Wextra -Werror \
+         -I"$(SDK_INCLUDE)" -framework AppKit -framework ApplicationServices
+
+.PHONY: all test clean
+all: $(HOST)
+
+# MH_BUNDLE keeps the Objective-C image unloadable. No ObjC class definitions.
+$(BUNDLE): plugin.m window.m $(HEADERS) Makefile
+	@mkdir -p "$(@D)"
+	$(CC) $(FLAGS) -bundle plugin.m window.m -o "$@"
+	/usr/bin/codesign --force --sign - --timestamp=none --identifier org.macfoundry.example.reading-width.plugin "$@"
+
+$(HOST): host.m window.m $(HEADERS) $(BUNDLE) Makefile
+	$(CC) $(FLAGS) -DRW_SHA256=\"$$('/usr/bin/shasum' -a 256 "$(BUNDLE)" | cut -d' ' -f1)\" host.m window.m -o "$@"
+	/usr/bin/codesign --force --sign - --timestamp=none --identifier org.macfoundry.example.reading-width "$@"
+
+$(TEST): test.m plugin.m window.m $(HEADERS) Makefile
+	@mkdir -p "$(@D)"
+	$(CC) $(FLAGS) test.m plugin.m window.m -o "$@"
+
+test: $(HOST) $(TEST)
+	/usr/bin/codesign --verify --strict "$(BUNDLE)"
+	/usr/bin/codesign --verify --strict "$(HOST)"
+	"$(TEST)"
+	"$(HOST)" --check
+	@for args in '' 'Preview 0 /tmp/example.pdf 780' 'TextEdit 12 notes.txt 780' \
+	    'Other 12 /tmp/notes.txt 780' 'TextEdit 12 /tmp/notes.txt 479' \
+	    'Preview 12 /tmp/example.pdf 4097' '--plugin /tmp/custom.bundle'; do \
+	    "$(HOST)" $$args >/dev/null 2>&1; test $$? -eq 2 || exit 1; done
+	@echo 'Invalid selections and plugin paths rejected'
+
+clean:
+	rm -f "$(BUNDLE)" "$(HOST)" "$(TEST)"
