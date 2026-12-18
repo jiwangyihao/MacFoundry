@@ -3,22 +3,26 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Read-only selection of recorded Batch 7 real-host evidence.
 
-Read ROOT/TARGET/PACKAGE/{result,receipt}.json and rpc-*.json only. A standalone
-three-state receipt must retain the result's identity, exits and lifecycle proof;
-its label alone is not evidence. It may retain RPC records in a receipts array.
-If both result and receipt exist, their identity and lifecycle claims must agree.
+Read ROOT/TARGET/PACKAGE/{result,receipt}.json, rpc-*.json, host.json and their
+referenced PNG captures only. A standalone three-state receipt must retain the
+result's identity, exits and lifecycle proof; its label alone is not evidence.
+It may retain RPC records in a receipts array. Result and receipt must agree.
 
-visible-effect means an explicit recorded effectPassed=true with matching
-baseline/after/restored and enable/disable/unload window observations. This reader
-does not infer visual success from exitCode=0, decode images or create evidence.
+visible-effect requires an explicit effectPassed=true AND decoded, distinct
+before/after/restored PNG captures with a changed enabled image and exact pixel
+restoration. Native RPC capture triplets must establish the same transition.
 lifecycle-only includes the legacy effectFailure/exitCode=1 case after clean
-teardown. Only visible-effect yields exitCode=0; all missing/invalid evidence fails
-closed. All paths, including symlinks, must stay inside the supplied run root.
+teardown. Only visible-effect yields exitCode=0; missing/invalid evidence fails
+closed. All evidence paths, including symlinks, must stay inside the run root.
 """
 import argparse
+from functools import lru_cache
+import importlib.util
 import json
+import math
 from pathlib import Path
 import re
+import sys
 
 BATCH7_MODULES = {
     "Menufela": "com.macfoundry.menufela",
@@ -27,9 +31,9 @@ BATCH7_MODULES = {
 }
 BATCH7 = tuple(BATCH7_MODULES)
 # Evidence selectors only; never an execution allowlist or a runtime fallback.
-EVIDENCE_TARGETS = ("com.apple.TextEdit", "com.apple.Preview", "com.apple.Terminal", "com.apple.finder")
+EVIDENCE_TARGETS = ("com.apple.TextEdit", "com.apple.Preview")
 STATES = ("visible-effect", "lifecycle-only", "no-real-evidence")
-HOST_KEYS = ("runID", "bundleId", "pid", "processStart")
+HOST_KEYS = ("runID", "bundleId", "pid", "processStart", "windowNumber")
 
 
 class EvidenceError(ValueError):
@@ -43,6 +47,24 @@ def _require(condition, reason):
 
 def _zero(value):
     return type(value) is int and value == 0
+
+
+def _process_start(value):
+    if type(value) is int:
+        return value > 0
+    if type(value) is float:
+        return math.isfinite(value) and value > 0
+    return isinstance(value, str) and value.startswith("ps:") and bool(value[3:].strip())
+
+
+def _return_succeeded(response):
+    if type(response) is int:
+        return _zero(response)
+    return (isinstance(response, dict) and _zero(response.get("returnCode"))
+            and ("ok" not in response or response["ok"] is True)
+            and all(_zero(response[key]) for key in ("exitCode", "unloadReturnCode", "dlcloseReturn")
+                    if key in response)
+            and all(response.get(key) in (None, "") for key in ("failure", "error", "lastError", "dlcloseError")))
 
 
 def _pairs(pairs):
@@ -71,13 +93,30 @@ def _read(path, root):
     return value
 
 
+def _observed_identity(observation, host):
+    expected = {"runID": host["runID"], "bundleId": host["bundleId"],
+                "target": host["bundleId"], "targetBundleId": host["bundleId"],
+                "pid": host["pid"], "hostPid": host["pid"],
+                "processStart": host["processStart"], "hostProcessStart": host["processStart"],
+                "windowNumber": host.get("windowNumber")}
+    for key, value in expected.items():
+        if key not in observation:
+            continue
+        actual = observation[key]
+        if key in ("pid", "hostPid", "windowNumber"):
+            _require(type(actual) is int and actual > 0, f"invalid observed {key}")
+        elif key in ("processStart", "hostProcessStart"):
+            _require(_process_start(actual), f"invalid observed {key}")
+        _require(actual == value, f"observed {key} mismatch")
+
+
 def _host(host, root, target):
     _require(isinstance(host, dict), "missing host identity")
     _require(host.get("runID") == root.name, "host runID mismatch")
     _require(host.get("bundleId") == target, "host target mismatch")
     _require(type(host.get("pid")) is int and host["pid"] > 0, "invalid host pid")
-    _require(isinstance(host.get("processStart"), str) and bool(host["processStart"].strip()),
-             "missing host processStart")
+    _require(_process_start(host.get("processStart")), "invalid/missing host processStart")
+    _observed_identity(host, host)
 
 
 def _identity(record, root, target, package, reference=None, require_package=True):
@@ -89,23 +128,38 @@ def _identity(record, root, target, package, reference=None, require_package=Tru
     if "target" in record:
         _require(record["target"] == target, "target mismatch")
     _host(record.get("host"), root, target)
+    _observed_identity(record, record["host"])
+    for key in ("window", "baseline", "after", "restored"):
+        if isinstance(record.get(key), dict):
+            _observed_identity(record[key], record["host"])
     binary = record.get("binarySHA256")
     _require(isinstance(binary, str) and re.fullmatch(r"[0-9a-fA-F]{64}", binary) is not None,
              "missing/invalid binarySHA256")
     if reference is not None:
         _require(binary == reference["binarySHA256"], "binarySHA256 mismatch")
         for key in HOST_KEYS:
-            _require(record["host"][key] == reference["host"][key], f"host {key} mismatch")
+            _require(record["host"].get(key) == reference["host"].get(key), f"host {key} mismatch")
 
 
 def _response_identity(response, record, target):
     if not isinstance(response, dict):
         return
-    for key, expected in (("moduleId", record["moduleId"]), ("targetBundleId", target),
-                          ("hostPid", record["host"]["pid"])):
+    if "moduleId" in response:
+        _require(response["moduleId"] == record["moduleId"], "response moduleId mismatch")
+    _observed_identity(response, record["host"])
+    for key in ("returnCode", "exitCode"):
         if key in response:
-            _require(type(response[key]) is type(expected) and response[key] == expected,
-                     f"response {key} mismatch")
+            _require(_zero(response[key]), f"response {key} is not integer zero")
+    if "ok" in response:
+        _require(response["ok"] is True, "response ok is not true")
+    for key in ("failure", "error", "lastError", "dlcloseError"):
+        _require(response.get(key) in (None, ""), f"response {key} records a failure")
+    if "instances" in response:
+        instances = response["instances"]
+        _require(isinstance(instances, list), "invalid response instances")
+        for instance in instances:
+            _require(isinstance(instance, dict), "invalid response instance")
+            _observed_identity(instance, record["host"])
 
 
 def _lifecycle(record, target):
@@ -135,6 +189,8 @@ def _lifecycle(record, target):
             _require(isinstance(response, dict) and response.get("ok") is True, "managed step did not succeed")
             _response_identity(response, record, target)
         _require(enabled[0].get("state") == "active", "managed enable is not active")
+        if "imageMapped" in enabled[0]:
+            _require(enabled[0]["imageMapped"] is True, "managed enable reports an unmapped image")
         _require(unloaded[0].get("imageMapped") is False, "managed teardown did not confirm unmapped image")
 
 
@@ -160,7 +216,7 @@ def _verify_rpc(rows, record, root, target, package):
         _require(isinstance(row.get("operation"), str), "missing RPC operation")
         _response_identity(row.get("response"), record, target)
         if row["operation"] in ("load_and_init", "enable", "configure", "disable"):
-            _require(_zero(row.get("response")), f"{row['operation']} RPC did not return zero")
+            _require(_return_succeeded(row.get("response")), f"{row['operation']} RPC did not return zero")
         if row["operation"] in ("enable", "disable", "unload"):
             operation = row["operation"]
             _require(operation not in stages, f"ambiguous {operation} receipt")
@@ -176,7 +232,47 @@ def _verify_rpc(rows, record, root, target, package):
     _require(unload.get("stillResidentAfterDlclose") is False, "image still resident or unmapping unobserved")
     if "imageMapped" in unload:
         _require(unload["imageMapped"] is False, "unload reports a mapped image")
+    if "postDlcloseNoloadHandle" in unload:
+        _require(unload["postDlcloseNoloadHandle"] is None, "unload reports a remaining image handle")
     return stages
+
+
+@lru_cache(maxsize=1)
+def _png_api():
+    path = Path(__file__).resolve().parents[1] / "ScreenshotDiff" / "assert_diff.py"
+    spec = importlib.util.spec_from_file_location("mf_batch7_png_reader", path)
+    module = importlib.util.module_from_spec(spec)
+    previous_bytecode = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous_bytecode
+    return module
+
+
+def _verify_png_triplet(paths, root, cache=None):
+    """Validate actual PNG files without attributing them to any package."""
+    paths = tuple(_inside(Path(path), root) for path in paths)
+    _require(len(paths) == 3 and len(set(paths)) == 3, "three-stage PNG paths are reused")
+    identities = set()
+    for path in paths:
+        _require(path.is_file(), "referenced capture is not a regular file")
+        info = path.stat()
+        _require(info.st_size > 0, "empty PNG capture")
+        identities.add((info.st_dev, info.st_ino))
+    _require(len(identities) == 3, "three-stage PNG files are aliases")
+    api = _png_api()
+    cache = {} if cache is None else cache
+    images = []
+    for path in paths:
+        if path not in cache:
+            cache[path] = api.load_png(path, images[0] if images else None)
+        images.append(cache[path])
+    _require(len({(image.width, image.height) for image in images}) == 1, "three-stage PNG dimensions mismatch")
+    proof = api.triplet(*images)
+    _require(proof["passed"] is True, "PNG transition/restoration failed: " + "; ".join(proof["failures"]))
+    return {"images": [str(path.relative_to(root)) for path in paths], **proof}
 
 
 def _visible(records, stages, root):
@@ -189,22 +285,30 @@ def _visible(records, stages, root):
     record = records[0]
     number = record["host"].get("windowNumber")
     _require(type(number) is int and number > 0, "missing owned windowNumber for visible effect")
-    observations = []
-    for candidate in records:
-        _require(candidate["host"].get("windowNumber") == number, "receipt owned windowNumber mismatch")
-        observations.extend(candidate.get(key) for key in ("baseline", "after", "restored"))
-    observations.extend(row.get("window") for row in stages.values())
-    _require(not any("captureError" in row for row in stages.values()), "three-stage capture error")
-    for observation in observations:
+    cache = {}
+
+    def capture(observation):
         _require(isinstance(observation, dict), "missing three-stage window observation")
         _require(observation.get("runID") == root.name, "window observation runID mismatch")
         _require(type(observation.get("windowNumber")) is int and observation["windowNumber"] == number,
                  "window observation identity mismatch")
-        if "image" in observation:
-            _require(isinstance(observation["image"], str) and bool(observation["image"]), "invalid image path")
-            image = Path(observation["image"])
-            _require(_inside(image if image.is_absolute() else root / image, root).is_file(),
-                     "referenced capture is not a regular file")
+        _observed_identity(observation, record["host"])
+        _require(isinstance(observation.get("image"), str) and bool(observation["image"]),
+                 "missing/invalid PNG image reference")
+        image = Path(observation["image"])
+        return _inside(image if image.is_absolute() else root / image, root)
+
+    primary = None
+    for candidate in records:
+        _require(candidate["host"].get("windowNumber") == number, "receipt owned windowNumber mismatch")
+        images = [capture(candidate.get(key)) for key in ("baseline", "after", "restored")]
+        proof = _verify_png_triplet(images, root, cache)
+        if primary is None:
+            primary = proof
+    _require(not any("captureError" in row for row in stages.values()), "three-stage capture error")
+    # Disabled and unloaded are the restored side of the native RPC transition.
+    images = [capture(stages[operation].get("window")) for operation in ("disable", "enable", "unload")]
+    return {"result": primary, "rpc": _verify_png_triplet(images, root, cache)}
 
 
 def select_package(root, target, package):
@@ -229,17 +333,19 @@ def select_package(root, target, package):
             for key in ("exitCode", "workerExitCode", "lifecyclePassed", "effectFailure"):
                 _require(candidate.get(key) == record.get(key), f"conflicting result/receipt {key}")
         host_path = root / target / "host.json"
+        host = None
         if host_path.exists() or host_path.is_symlink():
             host = _read(host_path, root)
             _host(host, root, target)
             for key in HOST_KEYS:
-                _require(host[key] == record["host"][key], f"host.json {key} mismatch")
+                _require(host.get(key) == record["host"].get(key), f"host.json {key} mismatch")
         rows, report["rpcSources"] = _rpc_records(directory, records, root)
         stages = _verify_rpc(rows, record, root, target, package)
         report.update(lifecyclePassed=True, evidenceState="lifecycle-only",
                       resultExitCode=record["exitCode"], workerExitCode=record["workerExitCode"])
         _require(not any("captureError" in row for row in rows), "recorded capture error")
-        _visible(records, stages, root)
+        _require(host is not None, "missing host.json for visible evidence")
+        report["imageEvidence"] = _visible(records, stages, root)
         report.update(evidenceState="visible-effect", effectPassed=True, exitCode=0)
     except (EvidenceError, OSError, ValueError, UnicodeError) as error:
         report["reasons"].append(str(error))

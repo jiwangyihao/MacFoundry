@@ -25,10 +25,8 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parents[2]
 
 
-def _load_execution_dependencies():
-    # Keep offline evidence selection independent of runtime imports/constants.
-    global AdmissionStore, digest, ModuleIPCClient, atomic_write_json
-    global default_ipc_socket_path, ModuleRegistry, manual_sdk, _native_menu_execution_verified
+# Preserve the legacy module API; only the explicit offline CLI skips runtime imports.
+if __name__ != "__main__" or sys.argv[1:2] != ["batch7"]:
     sys.path.insert(0, str(REPO / "Runtime"))
     from ew_framework.admission import AdmissionStore, sha256_file as digest
     from ew_framework.ipc import ModuleIPCClient, atomic_write_json, default_ipc_socket_path
@@ -514,10 +512,13 @@ def run_package(root, target, package):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["batch7"]:
-        sys.dont_write_bytecode = True
-        from batch7_evidence import main as evidence_main
-        return evidence_main(argv[1:])
-    _load_execution_dependencies()
+        previous_bytecode = sys.dont_write_bytecode
+        try:
+            sys.dont_write_bytecode = True
+            from batch7_evidence import main as evidence_main
+            return evidence_main(argv[1:])
+        finally:
+            sys.dont_write_bytecode = previous_bytecode
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("worker", "batch2", "batch3", "package", "status", "copy-on", "copy-off", "terminal-drag"))
     parser.add_argument("root", type=Path)
