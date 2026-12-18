@@ -1,4 +1,5 @@
 """Reproducible signed-release and unsigned-validation archives, checksums, and formulas."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGER_PATH = REPO_ROOT / "Scripts" / "package_release.py"
@@ -229,6 +231,176 @@ class ReleasePackagingTests(unittest.TestCase):
                 timeout=30,
             )
             self.assertEqual(chk.returncode, 0, chk.stderr + chk.stdout)
+
+
+class StageManifestDiffTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pkg = _load_packager()
+        spec = importlib.util.spec_from_file_location(
+            "packaging_source_index", PACKAGER_PATH.with_name("check_release_catalog.py"))
+        cls.indexer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.indexer)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.repo, self.stage = self.root / "source", self.root / "stage"
+        app = self.root / "reference" / "MacFoundry.app"
+        payload = {
+            "README.md": b"inert release metadata\n",
+            "docs/note.txt": b"inert note\n",
+            "docs/other.txt": b"inert other note\n",
+            "SDK/include/metadata.txt": b"inert SDK metadata\n",
+            "Tests/test_sdk_contract.py": b"non-executable SDK contract data\n",
+            "Tests/test_sdk_v1_hooks.py": b"non-executable SDK hook data\n",
+            "Tests/sdk_observer_host.c": b"non-executable SDK host data\n",
+        }
+        rows = []
+        for name in ("Alpha", "Beta", "Gamma"):
+            image_name = f"lib{name}.dylib"
+            manifest = json.dumps({
+                "id": f"com.macfoundry.fixture.{name}", "abiVersion": 1,
+                "entryDylib": image_name, "license": "MPL-2.0",
+                "targets": [{"bundleId": "org.example.Inert"}],
+            }, sort_keys=True).encode()
+            image = f"inert digest data for {name}; not an executable image\n".encode()
+            payload[f"Modules/{name}/module.json"] = manifest
+            payload[f"build/ecosystem-modules/{name}/module.json"] = manifest
+            payload[f"build/ecosystem-modules/{name}/{image_name}"] = image
+            rows.append({
+                "directory": name, "id": f"com.macfoundry.fixture.{name}",
+                "entryDylib": image_name, "targets": ["org.example.Inert"],
+                "manifestSHA256": hashlib.sha256(manifest).hexdigest(),
+                "binarySHA256": hashlib.sha256(image).hexdigest(),
+            })
+        payload["build/ecosystem-modules/index.json"] = json.dumps(
+            {"schemaVersion": 1, "modules": rows}, sort_keys=True).encode()
+        for root in (self.repo, self.stage):
+            for relative, data in payload.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            (root / "docs/empty").mkdir()
+            (root / "docs/current").symlink_to("note.txt")
+        for root in (app, self.stage / "MacFoundry.app"):
+            (root / "Contents/Resources").mkdir(parents=True)
+            (root / "Contents/Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": "org.example.Inert",
+            }))
+            (root / "Contents/Resources/data.txt").write_text("inert App metadata\n")
+        self.source_index = self.indexer._source_payload(self.repo, self.indexer._tree_inventory(app))
+
+    def snapshot(self):
+        result = {}
+        for path in (self.root, *self.root.rglob("*")):
+            state = path.lstat()
+            data = (os.readlink(path) if path.is_symlink() else
+                    path.read_bytes() if path.is_file() else None)
+            result[path.relative_to(self.root).as_posix()] = (
+                state.st_mode, state.st_size, state.st_mtime_ns, data)
+        return result
+
+    def assert_diff(self, *, missing=(), extra=(), changed=()):
+        before = self.snapshot()
+        source_before = self.source_index.copy()
+        self.assertEqual(self.pkg.diff_stage_manifest(self.stage, self.source_index), {
+            "matches": not (missing or extra or changed),
+            "missing": sorted(missing), "extra": sorted(extra), "changed": sorted(changed),
+        })
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.source_index, source_before)
+
+    def test_matching_source_inventory_is_read_only_and_inert(self):
+        for path in self.root.rglob("*"):
+            if path.is_file():
+                self.assertFalse(path.stat().st_mode & 0o111, str(path))
+        self.assert_diff()
+
+    def test_complete_missing_and_extra_paths_include_directories_without_filtering(self):
+        shutil.rmtree(self.stage / "build/ecosystem-modules")
+        missing = [name for name in self.source_index if name.startswith("build/ecosystem-modules")]
+        extra = ["unexpected", "unexpected/empty", ".DS_Store",
+                 "docs/__pycache__", "docs/__pycache__/stale.pyc"]
+        (self.stage / "unexpected/empty").mkdir(parents=True)
+        (self.stage / "docs/__pycache__").mkdir()
+        for relative in (".DS_Store", "docs/__pycache__/stale.pyc"):
+            (self.stage / relative).write_text("inert unindexed data\n")
+        for number in range(12):
+            relative = f"unexpected/{number:02}.txt"
+            (self.stage / relative).write_text("inert extra data\n")
+            extra.append(relative)
+        self.assertGreater(len(missing), 8)
+        self.assert_diff(missing=missing, extra=extra)
+
+    def test_digest_drift_is_complete_despite_identical_sizes_and_mtimes(self):
+        changed = [name for name, record in self.source_index.items() if record[0] == "file"]
+        for relative in changed:
+            path = self.stage / relative
+            before = path.stat()
+            path.write_bytes(b"!" * before.st_size)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(path.stat().st_size, before.st_size)
+            self.assertEqual(path.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertGreater(len(changed), 8)
+        self.assert_diff(changed=changed)
+
+    def test_directory_file_and_relative_link_type_changes(self):
+        (self.stage / "README.md").unlink()
+        (self.stage / "README.md").mkdir()
+        (self.stage / "docs/empty").rmdir()
+        (self.stage / "docs/empty").write_text("inert replacement data\n")
+        (self.stage / "docs/current").unlink()
+        (self.stage / "docs/current").symlink_to("other.txt")
+        self.assert_diff(changed=("README.md", "docs/empty", "docs/current"))
+
+    def test_links_do_not_open_targets_or_traverse_unindexed_directories(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "data.txt").write_text("inert outside data\n")
+        (self.stage / "README.md").unlink()
+        (self.stage / "README.md").symlink_to(outside / "missing.txt")
+        (self.stage / "outside-link").symlink_to(outside, target_is_directory=True)
+        digest = self.pkg.sha256_file
+
+        def staged_regular_file(path):
+            self.assertFalse(path.is_symlink())
+            self.assertTrue(path.resolve().is_relative_to(self.stage))
+            return digest(path)
+
+        with mock.patch.object(self.pkg, "sha256_file", side_effect=staged_regular_file):
+            self.assert_diff(changed=("README.md",), extra=("outside-link",))
+
+    def test_absent_stage_reports_every_indexed_path_without_creating_it(self):
+        shutil.rmtree(self.stage)
+        self.assert_diff(missing=self.source_index)
+        self.assertFalse(self.stage.exists())
+
+    def test_source_inventory_paths_must_be_relative_and_canonical(self):
+        before = self.snapshot()
+        for relative in ("", ".", "..", "../outside", "/absolute", "docs/../note.txt",
+                         "docs//note.txt", "docs/./note.txt", "docs/", "docs\\note.txt", "a\x00b", 42):
+            with self.subTest(relative=relative), self.assertRaisesRegex(ValueError, "relative POSIX"):
+                self.pkg.diff_stage_manifest(self.stage, {relative: ("directory",)})
+        self.assertEqual(self.snapshot(), before)
+
+    def test_file_or_symlink_stage_roots_are_input_errors_not_matches(self):
+        file_root, link_root = self.root / "file-root", self.root / "link-root"
+        file_root.write_text("inert root data\n")
+        link_root.symlink_to(self.stage, target_is_directory=True)
+        before = self.snapshot()
+        for stage in (file_root, link_root):
+            with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, "stage directory"):
+                self.pkg.diff_stage_manifest(stage, self.source_index)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_unreadable_walk_is_an_error_not_a_partial_report(self):
+        before = self.snapshot()
+        with mock.patch.object(self.pkg.os, "scandir", side_effect=PermissionError("inert sample denied")):
+            with self.assertRaisesRegex(PermissionError, "sample denied"):
+                self.pkg.diff_stage_manifest(self.stage, self.source_index)
+        self.assertEqual(self.snapshot(), before)
 
 
 if __name__ == "__main__":

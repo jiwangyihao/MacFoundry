@@ -164,6 +164,63 @@ def stage_release_tree(repo_root, stage_dir, include_app=None, *, binaries=OPTIO
     return {"includedBinaries": included_binaries, "includedApp": included_app}
 
 
+def diff_stage_manifest(stage_dir, source_index):
+    """Return complete sorted differences against an existing source inventory.
+
+    source_index uses check_release_catalog._source_payload records: relative
+    POSIX paths mapped to directory, file (SHA256/executable bit), or link tuples.
+    No source files, links' targets, or unindexed file contents are opened. This
+    only checks the stage; a matching inventory is not a packaging success.
+    """
+    for relative in source_index:
+        if (not isinstance(relative, str) or "\\" in relative or "\x00" in relative or
+                any(part in ("", ".", "..") for part in relative.split("/"))):
+            raise ValueError(f"Expected a relative POSIX source inventory path: {relative!r}")
+
+    stage = Path(stage_dir)
+    try:
+        stage_mode = stage.lstat().st_mode
+    except FileNotFoundError:
+        stage_mode = None
+    if stage_mode is not None and not stat.S_ISDIR(stage_mode):
+        raise ValueError(f"Expected a non-linked stage directory: {stage}")
+
+    missing, extra, changed = set(source_index), [], []
+
+    def unreadable(error):
+        raise error
+
+    if stage_mode is not None:
+        for parent, directories, files in os.walk(stage, followlinks=False, onerror=unreadable):
+            for names in (directories, files):
+                for name in names:
+                    path = Path(parent) / name
+                    relative = path.relative_to(stage).as_posix()
+                    if relative not in source_index:
+                        extra.append(relative)
+                        continue
+                    missing.remove(relative)
+                    expected = source_index[relative]
+                    mode = path.lstat().st_mode
+                    if stat.S_ISDIR(mode):
+                        actual = ("directory",)
+                    elif stat.S_ISLNK(mode):
+                        actual = ("link", os.readlink(path))
+                    elif stat.S_ISREG(mode) and expected[0] == "file":
+                        actual = ("file", sha256_file(path), bool(mode & 0o111))
+                    else:
+                        actual = None
+                    if actual != expected:
+                        changed.append(relative)
+
+    return {
+        "matches": stage_mode is not None and not (missing or extra or changed),
+        "missing": sorted(missing),
+        "extra": sorted(extra),
+        "changed": sorted(changed),
+    }
+
+
 def _normalized_mode(path):
     st = os.lstat(path)
     if stat.S_ISLNK(st.st_mode):
