@@ -148,8 +148,8 @@ struct EcosystemCatalog: Decodable, Sendable {
 struct CatalogIndexEvidence: Sendable {
     enum Status: String, Sendable {
         case notProvided = "Local index not provided"
-        case mismatched = "Index metadata inconsistent or incomplete"
-        case metadataOnly = "Index metadata consistent only · Not verified"
+        case mismatched = "Index or local files inconsistent or incomplete"
+        case digestsMatch = "Index and local file hashes match · Not verified"
     }
 
     struct Module: Identifiable, Sendable {
@@ -196,16 +196,53 @@ struct CatalogIndexEvidence: Sendable {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    private static func metadata(_ url: URL, limit: Int) throws -> Data {
+    private static func withRegularFile<T>(_ url: URL, _ read: (FileHandle, Int) throws -> T) throws -> T {
         guard url.resolvingSymlinksInPath().path == url.path else { throw InvalidMetadata() }
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? NSNumber, size.intValue <= limit else { throw InvalidMetadata() }
-        let handle = try FileHandle(forReadingFrom: url)
+        var file = stat()
+        guard lstat(url.path, &file) == 0 else {
+            if errno == ENOENT { throw CocoaError(.fileNoSuchFile) }
+            throw InvalidMetadata()
+        }
+        guard file.st_mode & S_IFMT == S_IFREG, file.st_nlink == 1, file.st_size > 0 else { throw InvalidMetadata() }
+
+        // A replacement between inspection and open must not follow a link or block on a FIFO.
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw InvalidMetadata() }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
-        let data = try handle.read(upToCount: limit + 1) ?? Data()
-        guard data.count <= limit else { throw InvalidMetadata() }
-        return data
+        func sameFile(_ other: stat) -> Bool {
+            other.st_dev == file.st_dev && other.st_ino == file.st_ino &&
+                other.st_nlink == 1 && other.st_size == file.st_size
+        }
+        var current = stat()
+        guard fstat(fd, &current) == 0, sameFile(current) else { throw InvalidMetadata() }
+        let result = try read(handle, Int(file.st_size))
+        guard lstat(url.path, &current) == 0, sameFile(current) else { throw InvalidMetadata() }
+        return result
+    }
+
+    private static func metadata(_ url: URL, limit: Int) throws -> Data {
+        try withRegularFile(url) { handle, size in
+            guard size <= limit, let data = try handle.read(upToCount: size), data.count == size else {
+                throw InvalidMetadata()
+            }
+            return data
+        }
+    }
+
+    private static func binaryDigest(_ url: URL) throws -> String {
+        try withRegularFile(url) { handle, size in
+            var hash = SHA256()
+            var remaining = size
+            while remaining > 0 {
+                guard let chunk = try handle.read(upToCount: min(remaining, 262_144)), !chunk.isEmpty else {
+                    throw InvalidMetadata()
+                }
+                hash.update(data: chunk)
+                remaining -= chunk.count
+            }
+            return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        }
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
@@ -277,10 +314,14 @@ struct CatalogIndexEvidence: Sendable {
             return mismatch("Index does not contain exactly the reviewed catalog's native identities and directories.")
         }
         let records = Dictionary(uniqueKeysWithValues: document.modules.map { ($0.directory, $0) })
+        let indexedRoot = index.deletingLastPathComponent()
         let modules = natives.map { native -> Module in
             let row = records[native.directory]!
             var issues: [String] = []
-            if row.id != native.id || row.entryDylib != "lib\(native.directory).dylib" {
+            // Only the reviewed association locates files; index fields are claims, not paths.
+            let entryDylib = "lib\(native.directory).dylib"
+            let package = indexedRoot.appendingPathComponent(native.directory, isDirectory: true)
+            if row.id != native.id || row.entryDylib != entryDylib {
                 issues.append("Identity or entryDylib differs from the catalog association.")
             }
             if native.verification?.binaryVerification != relativePath {
@@ -295,30 +336,36 @@ struct CatalogIndexEvidence: Sendable {
             } else {
                 issues.append("No current catalog binary hash to compare; historical evidence is not a substitute.")
             }
-            // Both paths are constructed exclusively from the reviewed catalog, never any index field.
-            for (label, path) in [("Source", "Modules/\(native.directory)/module.json"),
-                                  ("Indexed package", "build/ecosystem-modules/\(native.directory)/module.json")] {
+            let source = root.appendingPathComponent("Modules/\(native.directory)/module.json")
+            for (label, url) in [("Source", source), ("Indexed package", package.appendingPathComponent("module.json"))] {
                 do {
-                    let bytes = try metadata(root.appendingPathComponent(path), limit: 262_144)
+                    let bytes = try metadata(url, limit: 262_144)
                     let manifest = try decode(NativeCatalogPackage.Manifest.self, from: bytes)
                     let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
                     guard digest == row.manifestSHA256, manifest.schemaVersion == 1, manifest.abiVersion == 1,
-                          manifest.id == native.id, manifest.entryDylib == "lib\(native.directory).dylib",
+                          manifest.id == native.id, manifest.entryDylib == entryDylib,
                           manifest.license == "MPL-2.0", !manifest.version.isEmpty,
                           manifest.targets.map(\.bundleId) == row.targets else { throw InvalidMetadata() }
                 } catch {
                     issues.append("\(label) module.json is missing, linked, invalid or differs from the index/catalog.")
                 }
             }
+            do {
+                if try binaryDigest(package.appendingPathComponent(entryDylib)) != row.binarySHA256 {
+                    issues.append("Indexed binary SHA-256 differs from the index.")
+                }
+            } catch {
+                issues.append("Indexed binary is missing, empty, linked, unreadable or non-regular.")
+            }
             return Module(id: native.id, directory: native.directory,
-                          status: issues.isEmpty ? .metadataOnly : .mismatched,
-                          detail: issues.isEmpty ? "Catalog hash claims and both local manifests agree; no binary was checked." :
+                          status: issues.isEmpty ? .digestsMatch : .mismatched,
+                          detail: issues.isEmpty ? "Both manifests and the indexed binary match the catalog and index SHA-256 claims." :
                               issues.joined(separator: " "),
                           manifestSHA256: row.manifestSHA256, binarySHA256: row.binarySHA256)
         }
         let mismatches = modules.filter { $0.status == .mismatched }.count
-        return Self(status: mismatches == 0 ? .metadataOnly : .mismatched,
-                    detail: mismatches == 0 ? "\(modules.count) reviewed module records agree at metadata level only." :
+        return Self(status: mismatches == 0 ? .digestsMatch : .mismatched,
+                    detail: mismatches == 0 ? "\(modules.count) reviewed records match the local manifest and binary hashes." :
                         "\(mismatches) of \(modules.count) reviewed module records are inconsistent or lack comparison evidence.",
                     modules: modules)
     }

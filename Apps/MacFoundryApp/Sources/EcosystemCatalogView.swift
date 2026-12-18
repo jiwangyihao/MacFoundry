@@ -170,7 +170,7 @@ struct EcosystemCatalogView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(CatalogIndexEvidence.relativePath).font(.caption.monospaced())
                     Text(indexEvidence.detail)
-                    Text("Read-only claims, not a trust root. No binary, signature or running host is checked. This review never changes verification, installation eligibility, approval or enablement.")
+                    Text("Read-only file hash comparison, not a trust root. It does not verify signatures, runtime status or installation eligibility. Verification, approval and enablement are unchanged.")
                     ForEach(indexEvidence.modules) { module in
                         Divider()
                         Text("\(module.id) · \(module.status.rawValue)").fontWeight(.medium)

@@ -1,5 +1,5 @@
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
-"""Run the real Swift evidence model against inert JSON only; never build or load modules."""
+"""Run the Swift evidence model against JSON and non-executable data; never build or load modules."""
 import copy
 import ctypes.util
 import hashlib
@@ -33,9 +33,17 @@ class CatalogIndexEvidenceTests(unittest.TestCase):
             library = ctypes.util.find_library('crypto')
             if not library:
                 raise RuntimeError('Linux evidence checks require the system OpenSSL SHA256 library')
-            (build / 'sha256.h').write_text(
-                '#include <stddef.h>\n'
-                'unsigned char *SHA256(const unsigned char *, size_t, unsigned char *);\n')
+            (build / 'sha256.h').write_text('''#include <stddef.h>
+typedef struct evp_md_ctx_st EVP_MD_CTX;
+typedef struct evp_md_st EVP_MD;
+typedef struct engine_st ENGINE;
+EVP_MD_CTX *EVP_MD_CTX_new(void);
+void EVP_MD_CTX_free(EVP_MD_CTX *);
+const EVP_MD *EVP_sha256(void);
+int EVP_DigestInit_ex(EVP_MD_CTX *, const EVP_MD *, ENGINE *);
+int EVP_DigestUpdate(EVP_MD_CTX *, const void *, size_t);
+int EVP_DigestFinal_ex(EVP_MD_CTX *, unsigned char *, unsigned int *);
+''')
             (build / 'module.modulemap').write_text(
                 'module CatalogTestCrypto [system] { header "sha256.h" export * }\n')
             portable = build / 'CatalogModels.swift'
@@ -43,16 +51,28 @@ class CatalogIndexEvidenceTests(unittest.TestCase):
             adapter = build / 'SHA256.swift'
             adapter.write_text('''import Foundation
 import CatalogTestCrypto
-enum SHA256 {
-    static func hash(data: Data) -> [UInt8] {
-        var digest = [UInt8](repeating: 0, count: 32)
-        digest.withUnsafeMutableBufferPointer { output in
-            data.withUnsafeBytes { input in
-                _ = CatalogTestCrypto.SHA256(input.bindMemory(to: UInt8.self).baseAddress,
-                                            data.count, output.baseAddress)
-            }
+struct SHA256 {
+    private final class Context {
+        let pointer = EVP_MD_CTX_new()!
+        init() { precondition(EVP_DigestInit_ex(pointer, EVP_sha256(), nil) == 1) }
+        deinit { EVP_MD_CTX_free(pointer) }
+    }
+    private let context = Context()
+    mutating func update(data: Data) {
+        let result = data.withUnsafeBytes { input in
+            EVP_DigestUpdate(context.pointer, input.baseAddress, data.count)
         }
+        precondition(result == 1)
+    }
+    mutating func finalize() -> [UInt8] {
+        var digest = [UInt8](repeating: 0, count: 32)
+        precondition(EVP_DigestFinal_ex(context.pointer, &digest, nil) == 1)
         return digest
+    }
+    static func hash(data: Data) -> [UInt8] {
+        var hash = Self()
+        hash.update(data: data)
+        return hash.finalize()
     }
 }
 ''')
@@ -84,6 +104,9 @@ enum SHA256 {
             for path in self.manifests(directory):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
+            image = b'non-executable digest fixture: ' + directory.encode() + b'\n'
+            self.binary(directory).write_bytes(image)
+            native['verification']['binarySHA256'] = hashlib.sha256(image).hexdigest()
             self.index['modules'].append({
                 'id': native['id'], 'directory': directory, 'entryDylib': manifest['entryDylib'],
                 'manifestSHA256': hashlib.sha256(data).hexdigest(),
@@ -95,6 +118,10 @@ enum SHA256 {
         directory = directory or self.entries[0]['native']['directory']
         return (self.root / 'Modules' / directory / 'module.json',
                 self.index_path.parent / directory / 'module.json')
+
+    def binary(self, directory=None):
+        directory = directory or self.entries[0]['native']['directory']
+        return self.index_path.parent / directory / f'lib{directory}.dylib'
 
     def save(self, index=None):
         self.catalog_path.write_text(json.dumps(self.catalog))
@@ -137,17 +164,39 @@ enum SHA256 {
         self.assertEqual(result['status'], 'mismatch')
         return result
 
-    def test_matching_metadata_never_verifies_or_creates_binaries(self):
+    def one_mismatch(self, reason):
+        result = self.mismatch()
+        first, second = (entry['native']['id'] for entry in self.entries)
+        modules = {row['id']: row for row in result['modules']}
+        self.assertEqual({key: row['status'] for key, row in modules.items()},
+                         {first: 'mismatch', second: 'match'})
+        self.assertIn(reason, modules[first]['detail'])
+        self.assertEqual(modules[first]['binarySHA256'], self.index['modules'][0]['binarySHA256'])
+
+    def test_complete_index_matches_without_verification_or_installable_packages(self):
         result = self.review()
-        self.assertEqual(result['status'], 'metadata')
+        self.assertEqual(result['status'], 'match')
         self.assertEqual({row['id'] for row in result['modules']}, {row['native']['id'] for row in self.entries})
-        self.assertTrue(all(row['status'] == 'metadata' for row in result['modules']))
+        self.assertTrue(all(row['status'] == 'match' for row in result['modules']))
+        self.assertEqual({row['id'] for row in result['packages']}, {row['native']['id'] for row in self.entries})
+        self.assertTrue(all(row['sourceOnly'] for row in result['packages']))
+        for entry in self.entries:
+            self.assertFalse(self.binary(entry['native']['directory']).stat().st_mode & 0o111)
+
+    def test_matching_claims_cannot_replace_missing_files(self):
+        for entry in self.entries:
+            self.binary(entry['native']['directory']).unlink()
+        result = self.mismatch()
+        self.assertEqual([row['status'] for row in result['modules']], ['mismatch', 'mismatch'])
         self.assertTrue(all(row['sourceOnly'] for row in result['packages']))
         self.assertFalse(list(self.root.rglob('*.dylib')))
 
     def test_missing_index_is_distinct_and_not_generated(self):
         self.index_path.unlink()
-        self.assertEqual(self.review()['status'], 'missing')
+        result = self.review()
+        self.assertEqual(result['status'], 'missing')
+        self.assertEqual(result['modules'], [])
+        self.assertTrue(all(row['sourceOnly'] for row in result['packages']))
         self.assertFalse(self.index_path.exists())
 
     def test_repository_unavailable_and_non_file_roots(self):
@@ -206,12 +255,12 @@ enum SHA256 {
                     self.save(index)
                     self.mismatch()
 
-    def test_unknown_path_claims_do_not_redirect_manifest_reads(self):
+    def test_unknown_path_claims_do_not_redirect_file_reads(self):
         self.index['sourceRoot'] = '/outside'
         self.index['modules'][0].update(manifestPath='/outside/module.json', binaryPath='/outside/image',
                                         group='../../outside')
         self.save()
-        self.assertEqual(self.review()['status'], 'metadata')
+        self.assertEqual(self.review()['status'], 'match')
         self.manifests()[1].unlink()
         self.mismatch()
 
@@ -234,12 +283,58 @@ enum SHA256 {
         self.save(index)
         self.mismatch()
 
-    def test_metadata_only_does_not_even_open_indexed_binary(self):
-        if not hasattr(os, 'mkfifo'):
-            self.skipTest('requires inert FIFO support')
-        row = self.index['modules'][0]
-        os.mkfifo(self.index_path.parent / row['directory'] / row['entryDylib'])
-        self.assertEqual(self.review()['status'], 'metadata')
+    def test_missing_indexed_binary_cannot_use_an_alternate_path(self):
+        image = self.binary()
+        native = self.entries[0]['native']
+        other = self.root / 'build' / native['group'] / native['directory'] / image.name
+        other.parent.mkdir(parents=True)
+        image.rename(other)
+        self.index['modules'][0]['binaryPath'] = str(other)
+        self.save()
+        self.one_mismatch('Indexed binary is missing')
+
+    def test_one_substituted_file_preserves_other_results_and_index_claims(self):
+        self.binary().write_bytes(self.binary(self.entries[1]['native']['directory']).read_bytes())
+        self.one_mismatch('Indexed binary SHA-256 differs')
+
+    def test_full_digest_includes_the_last_chunk_and_rejects_empty_files(self):
+        for data in (b'x' * 262_144 + b'y', b''):
+            with self.subTest(size=len(data)):
+                self.binary().write_bytes(data)
+                digest = hashlib.sha256(data).hexdigest()
+                self.entries[0]['native']['verification']['binarySHA256'] = digest
+                self.index['modules'][0]['binarySHA256'] = digest
+                self.save()
+                if data:
+                    self.assertEqual(self.review()['status'], 'match')
+                    self.binary().write_bytes(data[:-1] + b'z')
+                    self.one_mismatch('Indexed binary SHA-256 differs')
+                else:
+                    self.one_mismatch('empty')
+
+    def test_indexed_binary_links_and_non_regular_files_fail_without_blocking(self):
+        image = self.binary()
+        original = image.with_suffix('.data')
+        image.rename(original)
+        for kind in ('symlink', 'dangling', 'hardlink', 'directory', 'fifo'):
+            with self.subTest(kind=kind):
+                if kind == 'symlink':
+                    image.symlink_to(original)
+                elif kind == 'dangling':
+                    image.symlink_to(self.root / 'absent')
+                elif kind == 'hardlink':
+                    os.link(original, image)
+                elif kind == 'directory':
+                    image.mkdir()
+                else:
+                    os.mkfifo(image)
+                try:
+                    self.one_mismatch('Indexed binary')
+                finally:
+                    if kind == 'directory':
+                        image.rmdir()
+                    else:
+                        image.unlink()
 
     def test_missing_or_drifted_source_and_package_manifests(self):
         for path in self.manifests():
@@ -275,10 +370,20 @@ enum SHA256 {
         binary = proof.pop('binarySHA256')
         proof['historicalFixture'] = {'manifestSHA256': proof['manifestSHA256'], 'binarySHA256': binary}
         self.save()
-        result = self.mismatch()
-        module = next(row for row in result['modules'] if row['id'] == self.entries[0]['native']['id'])
-        self.assertEqual(module['status'], 'mismatch')
-        self.assertIn('No current catalog binary hash', module['detail'])
+        self.one_mismatch('No current catalog binary hash')
+
+    def test_history_cannot_override_current_file_or_catalog_evidence(self):
+        proof = self.entries[0]['native']['verification']
+        old = b'non-executable historical fixture\n'
+        historical = hashlib.sha256(old).hexdigest()
+        proof['historicalFixture'] = {'manifestSHA256': proof['manifestSHA256'], 'binarySHA256': historical}
+        self.save()
+        self.assertEqual(self.review()['status'], 'match')
+        self.binary().write_bytes(old)
+        self.one_mismatch('Indexed binary SHA-256 differs')
+        self.index['modules'][0]['binarySHA256'] = historical
+        self.save()
+        self.one_mismatch('Binary hash claim differs from the catalog')
 
     def test_catalog_source_and_index_references_are_required(self):
         proof = self.entries[0]['native']['verification']
@@ -329,7 +434,7 @@ enum SHA256 {
         data = json.dumps(self.index).encode()
         data += b' ' * (1_048_576 - len(data))
         self.index_path.write_bytes(data)
-        self.assertEqual(self.review()['status'], 'metadata')
+        self.assertEqual(self.review()['status'], 'match')
         self.index_path.write_bytes(data + b' ')
         self.mismatch()
 
@@ -337,7 +442,7 @@ enum SHA256 {
         data = self.manifests()[0].read_bytes()
         data += b' ' * (262_144 - len(data))
         self.rebind_manifest(data)
-        self.assertEqual(self.review()['status'], 'metadata')
+        self.assertEqual(self.review()['status'], 'match')
         self.rebind_manifest(data + b' ')
         self.mismatch()
 

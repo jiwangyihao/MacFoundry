@@ -7,7 +7,7 @@ struct CatalogIndexEvidenceCheck {
         switch status {
         case .notProvided: return "missing"
         case .mismatched: return "mismatch"
-        case .metadataOnly: return "metadata"
+        case .digestsMatch: return "match"
         }
     }
 
