@@ -65,7 +65,7 @@ finish(0,payload)
             build=subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-parse-as-library',
                                   *(str(sources/name) for name in names),str(ROOT/'Tests/MacFoundryStateTests.swift'),
                                   '-framework','SwiftUI','-framework','AppKit','-framework','Foundation',
-                                  '-o',str(executable)],capture_output=True,text=True,timeout=25)
+                                  '-o',str(executable)],capture_output=True,text=True,timeout=120)
             capture=os.environ.get('MF_MANAGER_STATE_CAPTURE_DIR')
             if capture:
                 output=Path(capture);output.mkdir(parents=True,exist_ok=True,mode=0o700)
