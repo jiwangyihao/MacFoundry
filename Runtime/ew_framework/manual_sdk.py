@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
 import secrets
 import signal
 import subprocess
@@ -14,11 +15,11 @@ import sys
 import threading
 import time
 
-from .admission import ValidationError, sha256_file, validate_module_id, validate_sha256
+from .admission import ValidationError, sha256_file, validate_bundle_id, validate_module_id, validate_sha256
 from .ipc import ModuleIPCClient, ModuleIPCServer, atomic_write_json, default_ipc_socket_path, load_module_state, save_module_state
 from .manifest import capabilities_bitmask, load_manifest_file, validate_config
 
-# Only explicitly approved Apple GUI hosts. No caller-supplied scripts or App paths.
+# Legacy well-known Apple GUI hosts kept for reference compatibility only (no longer an allowlist).
 TARGET_APPS = {
     "com.apple.TextEdit": "/System/Applications/TextEdit.app",
     "com.apple.Preview": "/System/Applications/Preview.app",
@@ -28,19 +29,106 @@ TARGET_APPS = {
 GUI_CAPABILITIES = {"observe", "hook_window", "hook_layout", "hook_readonly", "config_ipc"}
 
 
+def _validate_app_and_executable_paths(app_path, executable_path):
+    if not isinstance(app_path, str) or not app_path or "\x00" in app_path:
+        raise ValidationError("Target App path must be a non-empty absolute .app path")
+    if not isinstance(executable_path, str) or not executable_path or "\x00" in executable_path:
+        raise ValidationError("Target executable path must be a non-empty absolute path inside the .app bundle")
+    app_raw = Path(app_path)
+    exe_raw = Path(executable_path)
+    if not app_raw.is_absolute() or ".." in app_raw.parts:
+        raise ValidationError(f"Invalid target App path: {app_path!r}")
+    if not exe_raw.is_absolute() or ".." in exe_raw.parts:
+        raise ValidationError(f"Invalid target executable path: {executable_path!r}")
+    norm_app = os.path.normpath(app_path)
+    norm_exe = os.path.normpath(executable_path)
+    app_p = Path(norm_app)
+    exe_p = Path(norm_exe)
+    if not norm_app.endswith(".app") or len(app_p.name) <= 4:
+        raise ValidationError(f"Target App path must end with .app: {norm_app!r}")
+    if norm_exe == norm_app:
+        raise ValidationError("Target executable path must be inside the .app bundle")
+    try:
+        exe_p.relative_to(app_p)
+    except ValueError as exc:
+        raise ValidationError(f"Target executable {norm_exe!r} is outside App bundle {norm_app!r}") from exc
+    if app_p.exists() and exe_p.exists():
+        try:
+            exe_p.resolve().relative_to(app_p.resolve())
+        except ValueError as exc:
+            raise ValidationError(f"Resolved target executable escapes App bundle {norm_app!r}") from exc
+    return norm_app, norm_exe
+
+
+def _verify_target_signature(target, app_path):
+    if target.startswith("com.apple."):
+        check = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
+             '=anchor apple and identifier "' + target + '"', app_path],
+            capture_output=True, text=True, timeout=8,
+        )
+        if check.returncode:
+            raise RuntimeError("Original target signature verification failed: " + check.stderr.strip())
+        return
+    check = subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", app_path],
+        capture_output=True, text=True, timeout=8,
+    )
+    if check.returncode:
+        raise RuntimeError("Target signature verification failed: " + check.stderr.strip())
+    app_p = Path(app_path)
+    info_plist = app_p / "Contents" / "Info.plist"
+    if info_plist.is_file():
+        try:
+            plist_data = plistlib.loads(info_plist.read_bytes())
+        except Exception as exc:
+            raise RuntimeError(f"Failed to read target Info.plist: {exc}") from exc
+        bundle_id = plist_data.get("CFBundleIdentifier") if isinstance(plist_data, dict) else None
+        if bundle_id != target:
+            raise RuntimeError(
+                f"Target CFBundleIdentifier mismatch: expected {target!r}, got {bundle_id!r}"
+            )
+        return
+    if app_p.exists():
+        raise RuntimeError(f"Target bundle missing Contents/Info.plist: {app_path}")
+    disp = subprocess.run(
+        ["/usr/bin/codesign", "--display", "--verbose=2", app_path],
+        capture_output=True, text=True, timeout=8,
+    )
+    if disp.returncode:
+        raise RuntimeError("Target signature display failed: " + disp.stderr.strip())
+    sig_id = None
+    for line in ((disp.stderr or "") + "\n" + (disp.stdout or "")).splitlines():
+        if line.startswith("Identifier="):
+            sig_id = line.split("=", 1)[1].strip()
+            break
+    if sig_id != target:
+        raise RuntimeError(f"Target signature identifier mismatch: expected {target!r}, got {sig_id!r}")
+
 def read_target_identity(target, pid, *, verify_signature=False):
-    if target not in TARGET_APPS or type(pid) is not int or pid <= 0:
+    target = validate_bundle_id(target)
+    if type(pid) is not int or pid <= 0:
         raise ValidationError("Select one supported target and a positive concrete PID")
     if sys.platform != "darwin":
         raise RuntimeError("Manual SDK sessions require macOS")
-    # Fixed public AppKit query for this PID, not enumeration or caller script text.
+    # Fixed public AppKit query for this PID via NSRunningApplication / NSWorkspace.
     script = '''ObjC.import('AppKit');
 const a=$.NSRunningApplication.runningApplicationWithProcessIdentifier(%d);
 if (!a || a.isNil()) { JSON.stringify({absent:true}); }
-else { const ld = a.launchDate;
-JSON.stringify({pid:Number(a.processIdentifier),bundleId:ObjC.unwrap(a.bundleIdentifier),
-appPath:ObjC.unwrap(a.bundleURL.path),executablePath:ObjC.unwrap(a.executableURL.path),
-processStart:(!ld || ld.isNil()) ? null : String(Number(ld.timeIntervalSince1970))}); }''' % pid
+else {
+const ld = a.launchDate;
+const bid = a.bundleIdentifier;
+const bundleId = (!bid || bid.isNil()) ? null : ObjC.unwrap(bid);
+const bUrl = a.bundleURL;
+const eUrl = a.executableURL;
+let appPath = (!bUrl || bUrl.isNil()) ? null : ObjC.unwrap(bUrl.path);
+if (!appPath && bundleId) {
+  const wsUrl = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(bundleId);
+  if (wsUrl && !wsUrl.isNil()) { appPath = ObjC.unwrap(wsUrl.path); }
+}
+const executablePath = (!eUrl || eUrl.isNil()) ? null : ObjC.unwrap(eUrl.path);
+JSON.stringify({pid:Number(a.processIdentifier),bundleId:bundleId,appPath:appPath,
+executablePath:executablePath,processStart:(!ld || ld.isNil()) ? null : String(Number(ld.timeIntervalSince1970))}); }''' % pid
     proc = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
                           capture_output=True, text=True, timeout=5)
     if proc.returncode:
@@ -57,23 +145,164 @@ processStart:(!ld || ld.isNil()) ? null : String(Number(ld.timeIntervalSince1970
         if lstart.returncode or not lstart.stdout.strip():
             return None
         identity["processStart"] = "ps:" + lstart.stdout.strip()
-    if (identity.get("bundleId") != target or identity.get("appPath") != TARGET_APPS[target]
+    if (identity.get("pid") != pid or identity.get("bundleId") != target
             or identity["uid"] != os.getuid() or not identity.get("processStart")):
-        raise ValidationError("PID does not identify the selected user's original target App")
+        raise ValidationError("PID does not identify the selected user's target App")
+    norm_app, norm_exe = _validate_app_and_executable_paths(
+        identity.get("appPath"), identity.get("executablePath")
+    )
+    identity["appPath"] = norm_app
+    identity["executablePath"] = norm_exe
     if verify_signature:
-        check = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
-                                '=anchor apple and identifier "' + target + '"', TARGET_APPS[target]],
-                               capture_output=True, text=True, timeout=8)
-        if check.returncode:
-            raise RuntimeError("Original target signature verification failed: " + check.stderr.strip())
+        _verify_target_signature(target, norm_app)
     return identity
 
 
-def supported_targets(manifest):
-    if manifest["license"] != "MPL-2.0" or not set(manifest["capabilities"]).issubset(GUI_CAPABILITIES):
-        return []
-    return [t["bundleId"] for t in manifest["targets"] if t["bundleId"] in TARGET_APPS]
+def discover_running_targets_batch(targets, *, verify_signature=False):
+    """Discover running same-UID macOS App instances for multiple bundleIds in one osascript + one ps call."""
+    clean_targets = []
+    seen = set()
+    for raw in (targets or ()):
+        valid = validate_bundle_id(raw)
+        if valid not in seen:
+            seen.add(valid)
+            clean_targets.append(valid)
+    grouped = {tid: [] for tid in clean_targets}
+    if not clean_targets or sys.platform != "darwin":
+        return grouped
+    script = '''ObjC.import('AppKit');
+const bids = %s;
+const out = [];
+for (let b = 0; b < bids.length; b++) {
+  const bid = bids[b];
+  const arr = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bid);
+  const n = arr ? Number(arr.count) : 0;
+  for (let i = 0; i < n; i++) {
+    const a = arr.objectAtIndex(i);
+    if (!a || a.isNil() || a.terminated) continue;
+    const ld = a.launchDate;
+    const bUrl = a.bundleURL;
+    const eUrl = a.executableURL;
+    let appPath = (!bUrl || bUrl.isNil()) ? null : ObjC.unwrap(bUrl.path);
+    if (!appPath) {
+      const wsUrl = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(bid);
+      if (wsUrl && !wsUrl.isNil()) { appPath = ObjC.unwrap(wsUrl.path); }
+    }
+    const executablePath = (!eUrl || eUrl.isNil()) ? null : ObjC.unwrap(eUrl.path);
+    const actualBid = a.bundleIdentifier;
+    out.push({pid:Number(a.processIdentifier),
+      bundleId:(!actualBid || actualBid.isNil()) ? null : ObjC.unwrap(actualBid),
+      appPath:appPath,executablePath:executablePath,
+      processStart:(!ld || ld.isNil()) ? null : String(Number(ld.timeIntervalSince1970))});
+  }
+}
+JSON.stringify(out);''' % json.dumps(clean_targets)
+    proc = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
+                          capture_output=True, text=True, timeout=5)
+    if proc.returncode or not proc.stdout.strip():
+        return grouped
+    try:
+        rows = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return grouped
+    if not isinstance(rows, list):
+        return grouped
+    candidates = []
+    candidate_pids = []
+    seen_pids = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        pid = row.get("pid")
+        bid = row.get("bundleId")
+        if type(pid) is not int or pid <= 0 or bid not in grouped:
+            continue
+        candidates.append(row)
+        if pid not in seen_pids:
+            seen_pids.add(pid)
+            candidate_pids.append(pid)
+    if not candidate_pids:
+        return grouped
+    ps_proc = subprocess.run(
+        ["/bin/ps", "-p", ",".join(str(p) for p in candidate_pids), "-o", "pid=,uid=,lstart="],
+        capture_output=True, text=True, timeout=3,
+    )
+    if ps_proc.returncode or not ps_proc.stdout.strip():
+        return grouped
+    ps_info = {}
+    for line in ps_proc.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 2)
+        if len(parts) < 2:
+            continue
+        try:
+            row_pid = int(parts[0])
+            row_uid = int(parts[1])
+        except ValueError:
+            continue
+        lstart = parts[2].strip() if len(parts) >= 3 else ""
+        ps_info[row_pid] = (row_uid, lstart)
+    my_uid = os.getuid()
+    for row in candidates:
+        pid = row["pid"]
+        bid = row["bundleId"]
+        info = ps_info.get(pid)
+        if info is None:
+            continue
+        proc_uid, lstart = info
+        if proc_uid != my_uid:
+            continue
+        row["uid"] = proc_uid
+        if not row.get("processStart"):
+            if not lstart:
+                continue
+            row["processStart"] = "ps:" + lstart
+        try:
+            norm_app, norm_exe = _validate_app_and_executable_paths(row.get("appPath"), row.get("executablePath"))
+            if verify_signature:
+                _verify_target_signature(bid, norm_app)
+        except (ValidationError, RuntimeError, OSError, subprocess.SubprocessError):
+            continue
+        row["appPath"] = norm_app
+        row["executablePath"] = norm_exe
+        grouped[bid].append(row)
+    for tid in clean_targets:
+        grouped[tid].sort(key=lambda item: (item["pid"], item["processStart"]))
+    return grouped
 
+
+def discover_running_targets(target, *, verify_signature=False):
+    """Discover all running same-UID macOS App instances matching an explicit bundleId."""
+    valid = validate_bundle_id(target)
+    return discover_running_targets_batch([valid], verify_signature=verify_signature)[valid]
+
+def supported_targets(manifest):
+    if not isinstance(manifest, dict):
+        return []
+    if manifest.get("license") != "MPL-2.0":
+        return []
+    caps = manifest.get("capabilities")
+    if not isinstance(caps, (list, tuple, set)) or not set(caps).issubset(GUI_CAPABILITIES):
+        return []
+    raw_targets = manifest.get("targets")
+    if not isinstance(raw_targets, (list, tuple)) or not raw_targets:
+        return []
+    resolved = []
+    seen = set()
+    for entry in raw_targets:
+        if not isinstance(entry, dict):
+            return []
+        bid = entry.get("bundleId")
+        try:
+            valid = validate_bundle_id(bid)
+        except ValidationError:
+            return []
+        if valid not in seen:
+            seen.add(valid)
+            resolved.append(valid)
+    return resolved
 
 class SDKSessionError(RuntimeError):
     def __init__(self, stage, message, receipt=None):
@@ -274,8 +503,7 @@ class ManualSDKSession:
 def start_manual_session(registry, repo_root, module_id, target, pid, expected_sha256, *, python_executable=None):
     if os.getuid() == 0:
         raise ValidationError("Run manual sessions as the ordinary logged-in user")
-    if target not in TARGET_APPS:
-        raise ValidationError("Unsupported explicit manual target")
+    target = validate_bundle_id(target)
     directory = registry.module_dir(module_id)
     manifest = load_manifest_file(directory / "module.json")
     if target not in supported_targets(manifest):
@@ -422,13 +650,17 @@ def main():
     for key in ("repo-root", "modules-dir", "store"):
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--module-id", required=True)
-    parser.add_argument("--target", choices=TARGET_APPS, required=True)
+    parser.add_argument("--target", required=True)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--process-start", required=True)
     parser.add_argument("--sha256", required=True)
     args = parser.parse_args()
     if os.getuid() == 0:
         parser.error("Ordinary logged-in user required")
+    try:
+        args.target = validate_bundle_id(args.target)
+    except ValidationError as exc:
+        parser.error(str(exc))
     return run_worker(args)
 
 

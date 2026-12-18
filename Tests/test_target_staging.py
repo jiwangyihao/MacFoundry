@@ -105,7 +105,8 @@ class TargetStagingTests(unittest.TestCase):
     def test_refuses_unapproved_source_or_invalid_scope_before_writing(self):
         for args in ({"module_id": "../escape"}, {"approved_sha256": "bad"},
                      {"approved_sha256": "0" * 64}, {"target_bundle_id": "../outside"},
-                     {"target_bundle_id": "com.apple.Safari"}):
+                     {"target_bundle_id": ""}, {"target_bundle_id": "*"},
+                     {"target_bundle_id": "com.apple.*"}, {"target_bundle_id": "com.apple.Safari"}):
             with self.subTest(args=args), self.assertRaises(ValidationError):
                 self.stage(**args)
         link = self.source.with_name("link.dylib")
@@ -237,6 +238,46 @@ class TargetStagingTests(unittest.TestCase):
         self.assertEqual(list(original.iterdir()), [])
         self.assertEqual([p.read_bytes() for p in outside.iterdir()], [b"unrelated"])
 
+
+    def test_dynamic_sandboxed_targets_quicktime_stickies_and_third_party_container(self):
+        # Known sandboxed targets QuickTimePlayerX and Stickies fail closed without container Data.
+        for bundle in ("com.apple.QuickTimePlayerX", "com.apple.Stickies"):
+            with self.subTest(missing_bundle=bundle), self.assertRaisesRegex(ValidationError, "Data directory"):
+                self.stage(target_bundle_id=bundle)
+            self.assertFalse((self.containers / bundle).exists())
+
+        # With real container Data dirs, QuickTimePlayerX, Stickies, and third-party sandboxed apps stage safely.
+        for bundle in ("com.apple.QuickTimePlayerX", "com.apple.Stickies", "com.example.SandboxedNote"):
+            with self.subTest(sandboxed_bundle=bundle):
+                data = self.containers / bundle / "Data"
+                data.mkdir(parents=True, exist_ok=True)
+                result = self.stage(target_bundle_id=bundle)
+                expected = data / self.relative
+                self.assertEqual(result["stagingScope"], "sandbox_container")
+                self.assertEqual(Path(result["stagedPath"]), expected)
+                self.assertEqual(expected.read_bytes(), self.payload)
+                self.assertEqual(result["stagedSha256"], self.digest)
+
+        # Symlinked third-party container fails closed (never falls back to Application Support).
+        support = self.home / "Library" / "Application Support"
+        support.mkdir(parents=True, exist_ok=True)
+        outside = self.home / "outside-link"
+        outside.mkdir()
+        (self.containers / "com.example.LinkedContainer").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ValidationError, "symlink"):
+            self.stage(target_bundle_id="com.example.LinkedContainer")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_dynamic_unsandboxed_third_party_uses_application_support(self):
+        support = self.home / "Library" / "Application Support"
+        support.mkdir(parents=True, exist_ok=True)
+        target = "com.example.UnsandboxedTool"
+        result = self.stage(target_bundle_id=target)
+        expected = support / "MacFoundry" / "Verification" / target / self.module_id / self.digest / self.source.name
+        self.assertEqual(result["stagingScope"], "application_support")
+        self.assertEqual(Path(result["stagedPath"]), expected)
+        self.assertEqual(expected.read_bytes(), self.payload)
+        self.assertFalse((self.containers / target).exists())
 
 if __name__ == "__main__":
     unittest.main()

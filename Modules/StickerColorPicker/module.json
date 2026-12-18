@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.sticker-color-picker",
+  "name": "MacFoundry StickerColorPicker",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libStickerColorPicker.dylib",
+  "targets": [
+    {"bundleId": "com.apple.Stickies", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "description": "Choose reversible background, text and caret colors for individual Stickies notes.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "preset": {"type": "string", "enum": ["none", "black", "orange", "slate", "custom"], "default": "black"},
+      "backgroundHex": {"type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9A-Fa-f]{6}$", "default": "#1E1E22"},
+      "textHex": {"type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9A-Fa-f]{6}$", "default": "#F5F5F7"},
+      "applyToNewWindows": {"type": "boolean", "default": true},
+      "addColorMenu": {"type": "boolean", "default": true}
+    }
+  },
+  "defaultConfig": {
+    "preset": "black",
+    "backgroundHex": "#1E1E22",
+    "textHex": "#F5F5F7",
+    "applyToNewWindows": true,
+    "addColorMenu": true
+  }
+}

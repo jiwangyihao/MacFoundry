@@ -307,7 +307,7 @@ class EwctlController:
         self._uid = uid_fn or os.getuid
         self.mgr = manager if manager is not None else LaunchAgentManager(self.cfg, uid_fn=self._uid)
         self.observer_sessions = observer_sessions if observer_sessions is not None else AppSessionManager(self.cfg)
-        self._modules_dir = Path(modules_dir) if modules_dir is not None else None
+        self._modules_dir = Path(modules_dir) if modules_dir is not None else self.cfg.modules_dir
         self.registry = (
             registry
             if registry is not None
@@ -1128,13 +1128,46 @@ class EwctlController:
         rt["runtimeSource"] = "daemon_status"
         return rt, is_active
 
+    def _apply_daemon_registry_module_status(self, module_id, base_rt, svc_status):
+        rt = dict(base_rt or {})
+        if module_id == BUILTIN_DOCK_MODULE_ID or not isinstance(svc_status, dict):
+            return rt
+        if rt.get("ipcConnected") is True and rt.get("runtimeSource") != "resident_daemon":
+            return rt
+        lc = svc_status.get("launchctl") or {}
+        dm = svc_status.get("daemon") or {}
+        reg_mods = dm.get("registryModules") or {}
+        entry = reg_mods.get(module_id)
+        if not (lc.get("loaded") and isinstance(entry, dict)):
+            return rt
+        instances = list(entry.get("instances") or [])
+        rt.update(
+            ipcConnected=True,
+            runtimeSource="resident_daemon",
+            state=str(entry.get("state") or rt.get("state") or "waiting_for_host"),
+            activeHooks=int(entry.get("activeHooks", 0)),
+            faultCount=int(entry.get("faultCount", 0)),
+            configVersion=entry.get("configVersion", rt.get("configVersion", 1)),
+            metrics=dict(entry.get("metrics") or {}),
+            instances=instances,
+            lastError=entry.get("lastError"),
+        )
+        if entry.get("lastError"):
+            rt["reason"] = entry["lastError"]
+        else:
+            rt.pop("reason", None)
+        if entry.get("hostPid") is not None:
+            rt["hostPid"] = entry["hostPid"]
+        if entry.get("targetBundleId") is not None:
+            rt["targetBundleId"] = entry["targetBundleId"]
+        return rt
+
     def _enriched_modules_list(self, svc_status=None):
         raw_modules = self.registry.list_modules()
         if not raw_modules:
             return []
-        has_builtin = any(item["id"] == BUILTIN_DOCK_MODULE_ID for item in raw_modules)
         st = svc_status
-        if has_builtin and st is None:
+        if st is None:
             try:
                 st = self.mgr.status()
             except OSError:
@@ -1150,11 +1183,13 @@ class EwctlController:
                     rt_dict["state"] = "active"
                 elif not is_active and rt_dict.get("state") == "active":
                     rt_dict["state"] = "disabled"
+            elif st is not None:
+                rt_dict = self._apply_daemon_registry_module_status(m["id"], rt_dict, st)
+                m["instances"] = list(rt_dict.get("instances") or [])
             m["runtimeDetails"] = rt_dict
             m["runtimeState"] = str(rt_dict.get("state") or "installed")
             enriched.append(m)
         return enriched
-
     def list_modules(self):
         modules = self._enriched_modules_list()
         return {
@@ -1234,6 +1269,15 @@ class EwctlController:
             res["runtimeState"] = rt_dict
             if is_active and res.get("approved"):
                 res["enabled"] = True
+        else:
+            try:
+                svc_st = self.mgr.status()
+            except OSError:
+                svc_st = None
+            if svc_st is not None:
+                rt_dict = self._apply_daemon_registry_module_status(module_id, res.get("runtimeState"), svc_st)
+                res["runtimeState"] = rt_dict
+                res["instances"] = list(rt_dict.get("instances") or [])
         return {
             "schemaVersion": 1,
             "command": "module-status",
@@ -1241,7 +1285,6 @@ class EwctlController:
             "exitCode": 0,
             **res,
         }
-
     def uninstall_module(self, module_id):
         res = self.registry.uninstall_module(module_id)
         return {
@@ -1699,6 +1742,7 @@ def _controller_from_args(args, manager=None, run_cmd_fn=None, platform_name=Non
         state_dir=args.state_dir,
         store_path=args.store,
         policy_path=args.policy_file,
+        modules_dir=getattr(args, "modules_dir", None),
         module_id=DEFAULT_PROBE_MODULE_ID,
         dylib_module_id=DEFAULT_DYLIB_MODULE_ID,
         target_bundle_id=DOCK_BUNDLE_ID,

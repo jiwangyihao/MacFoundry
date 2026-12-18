@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.qtx-auto-play-fullscreen",
+  "name": "MacFoundry QTX Auto Play Fullscreen",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libQTXAutoPlayFullscreen.dylib",
+  "targets": [
+    {"bundleId": "com.apple.QuickTimePlayerX", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "description": "Play a QuickTime movie on entering full screen and optionally pause it on exit.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "playOnEnterFullscreen": {
+        "type": "boolean", "default": true,
+        "description": "Play the movie when its window finishes entering full screen."
+      },
+      "pauseOnExitFullscreen": {
+        "type": "boolean", "default": false,
+        "description": "Pause playback when the window starts leaving full screen."
+      },
+      "onlyIfPaused": {
+        "type": "boolean", "default": true,
+        "description": "Leave an already playing movie alone on entry."
+      },
+      "onlyPauseIfAutoStarted": {
+        "type": "boolean", "default": true,
+        "description": "Only pause a player this module started in the same window."
+      }
+    }
+  },
+  "defaultConfig": {
+    "playOnEnterFullscreen": true,
+    "pauseOnExitFullscreen": false,
+    "onlyIfPaused": true,
+    "onlyPauseIfAutoStarted": true
+  }
+}

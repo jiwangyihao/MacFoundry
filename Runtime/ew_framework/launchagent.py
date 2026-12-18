@@ -21,7 +21,7 @@ from .engine import DOCK_BUNDLE_ID, default_repo_root, run_dock_health_binary, r
 from .policy import ZeroSlotPolicyStore
 from .probes import DOCK_ZERO_SLOT
 from .observer_identity import IdentityError, process_identity, same_identity
-
+from .registry import default_modules_dir
 DEFAULT_SERVICE_LABEL = "com.macfoundry.dock-watch"
 DEFAULT_PROBE_MODULE_ID = "dock-zero-slot-probe"
 DEFAULT_DYLIB_MODULE_ID = "dock-zero-slot-dylib"
@@ -115,6 +115,7 @@ class ServiceConfig:
     state_dir: Path = None
     store_path: Path = None
     policy_path: Path = None
+    modules_dir: Path = None
     module_id: str = DEFAULT_PROBE_MODULE_ID
     dylib_module_id: str = DEFAULT_DYLIB_MODULE_ID
     module_path: Path = None
@@ -132,6 +133,7 @@ class ServiceConfig:
         st_dir = Path(self.state_dir) if self.state_dir else default_state_dir()
         store = Path(self.store_path) if self.store_path else (st_dir / "admission.json")
         policy = Path(self.policy_path) if self.policy_path else (st_dir / "zero_slot_policy.json")
+        mods_dir = Path(self.modules_dir) if self.modules_dir else default_modules_dir()
         if self.module_path:
             mod_path = Path(self.module_path)
         else:
@@ -142,11 +144,11 @@ class ServiceConfig:
         return ServiceConfig(
             label=lbl, repo_root=root, python_executable=py, launch_agents_dir=la_dir,
             log_dir=lg_dir, state_dir=st_dir, store_path=store, policy_path=policy,
+            modules_dir=mods_dir,
             module_id=self.module_id, dylib_module_id=self.dylib_module_id,
             module_path=mod_path, dylib_path=dy_path, space_observer_path=obs_path,
             target_bundle_id=self.target_bundle_id, interval=self.interval,
         )
-
     @property
     def plist_path(self):
         return self.launch_agents_dir / f"{self.label}.plist"
@@ -174,6 +176,7 @@ def build_launchagent_plist(config):
         str(cfg.python_executable), "-m", "ew_framework", "watch",
         "--store", str(cfg.store_path),
         "--policy-file", str(cfg.policy_path),
+        "--modules-dir", str(cfg.modules_dir),
         "--repo-root", str(cfg.repo_root),
         "--module-id", cfg.module_id,
         "--target", cfg.target_bundle_id,
@@ -198,6 +201,8 @@ def build_launchagent_plist(config):
             "EW_STATE_PATH": str(cfg.store_path),
             "MF_POLICY_PATH": str(cfg.policy_path),
             "EW_POLICY_PATH": str(cfg.policy_path),
+            "MF_MODULES_DIR": str(cfg.modules_dir),
+            "EW_MODULES_DIR": str(cfg.modules_dir),
         },
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
@@ -206,7 +211,6 @@ def build_launchagent_plist(config):
         "StandardOutPath": str(cfg.stdout_log),
         "StandardErrorPath": str(cfg.stderr_log),
     }
-
 
 def parse_launchctl_print(returncode, stdout, stderr):
     if returncode != 0:
@@ -482,6 +486,7 @@ class LaunchAgentManager:
                 "nativeStatusAgeMs": native_age_ms,
                 "nativeStatusError": (daemon_st or {}).get("nativeStatusError"),
                 "counters": counters,
+                "registryModules": dict((daemon_st or {}).get("registryModules") or {}),
             },
             "admission": {
                 "storePath": admission_st["storePath"],
