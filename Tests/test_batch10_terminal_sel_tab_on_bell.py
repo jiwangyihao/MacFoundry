@@ -159,17 +159,33 @@ static Class terminalViewClass;
 - (BOOL)isMiniaturized { return _reportMiniaturized || [super isMiniaturized]; }
 @end
 
+@interface OffscreenPanel : NSPanel
+@end
+@implementation OffscreenPanel
+- (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen { (void)screen; return rect; }
+@end
+
+static NSPoint offscreenOrigin(BOOL withSheet) {
+    NSRect desktop = NSZeroRect;
+    for (NSScreen *screen in NSScreen.screens) desktop = NSUnionRect(desktop, screen.frame);
+    CGFloat inset = withSheet ? NSWidth(desktop) + 2048 : 1024;
+    return NSMakePoint(NSMaxX(desktop) + inset, NSMinY(desktop) + 100);
+}
+
 static void checkOffscreen(NSWindow *window) {
     CHECK(window.alphaValue == 0 && window.ignoresMouseEvents);
-    for (NSScreen *screen in NSScreen.screens) CHECK(!NSIntersectsRect(window.frame, screen.frame));
+    for (NSScreen *screen in NSScreen.screens) {
+        if (NSIntersectsRect(window.frame, screen.frame)) {
+            NSLog(@"%@ sheet=%d frame=%@ screen=%@", window.class, window.isSheet,
+                  NSStringFromRect(window.frame), NSStringFromRect(screen.frame));
+            exit(1);
+        }
+    }
 }
 
 static NSWindow *makeWindow(Class cls) {
-    NSRect rect = NSMakeRect(-30000, -30000, 480, 260);
-    for (NSScreen *screen in NSScreen.screens) {
-        rect.origin.x = MIN(rect.origin.x, NSMinX(screen.frame) - 1024);
-        rect.origin.y = MIN(rect.origin.y, NSMinY(screen.frame) - 1024);
-    }
+    NSRect rect = NSMakeRect(0, 0, 480, 260);
+    rect.origin = offscreenOrigin(NO);
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
         NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
     NSWindow *window = [[cls alloc] initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO];
@@ -186,6 +202,8 @@ static NSWindow *makeWindow(Class cls) {
 static OffscreenWindow *document(void) {
     OffscreenWindow *window = (OffscreenWindow *)makeWindow(OffscreenWindow.class);
     [window orderBack:nil];
+    // AppKit may reposition a titled window when first ordering it.
+    [window setFrameOrigin:offscreenOrigin(NO)];
     checkOffscreen(window);
     return window;
 }
@@ -377,7 +395,7 @@ int main(int argc, const char **argv) {
             CHECK(group.selectedWindow == a);
             b.reportMiniaturized = NO;
 
-            NSWindow *panel = makeWindow(NSPanel.class);
+            NSWindow *panel = makeWindow(OffscreenPanel.class);
             panel.level = NSNormalWindowLevel;
             bell(panel, YES);
             CHECK(!panel.visible);
@@ -387,6 +405,11 @@ int main(int argc, const char **argv) {
             single.level = NSNormalWindowLevel;
             OffscreenWindow *sheet = (OffscreenWindow *)makeWindow(OffscreenWindow.class);
             [a beginSheet:sheet completionHandler:nil];
+            // A sheet is constrained separately on attachment. Translate its
+            // parent far enough to carry both frames beyond every display.
+            [a setFrameOrigin:offscreenOrigin(YES)];
+            checkOffscreen(a);
+            checkOffscreen(sheet);
             CHECK(sheet.isSheet && sheet.sheetParent == a && a.attachedSheet == sheet);
             expectNoRaise(sheet);
             expectNoRaise(a);
