@@ -139,7 +139,7 @@ static void syncMenu(BOOL reconcileItems) {
         if (menu && !command) {
             // AppKit can cache the strings after the module image is unmapped.
             command = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:MENU_TITLE]
-                action:@selector(performClick:) keyEquivalent:[NSString stringWithUTF8String:""]];
+                action:NULL keyEquivalent:[NSString stringWithUTF8String:""]];
             command.identifier = [NSString stringWithUTF8String:MENU_ID];
             command.target = router;
             [menu addItem:command];
@@ -147,6 +147,9 @@ static void syncMenu(BOOL reconcileItems) {
     }
     if (command) {
         NSWindow *window = currentDocument();
+        // Automatic menu validation enables any target that responds to its action.
+        SEL action = window ? @selector(performClick:) : NULL;
+        if (command.action != action) command.action = action;
         NSControlStateValue state = window && [targets objectForKey:window] ? NSControlStateValueOn : NSControlStateValueOff;
         if (command.state != state) command.state = state;
         if (command.enabled != (window != nil)) command.enabled = window != nil;
@@ -162,6 +165,8 @@ static int refresh(NSWindow *changed) {
         return EW_OK;
     }
     applying = YES;
+    // A successful update of an unrelated window cannot clear a failed rollback.
+    if (runtimeError != EW_OK) changed = nil;
     int rc = EW_OK;
     do {
         dirty = NO;
@@ -226,19 +231,22 @@ static void windowChanged(NSNotification *note) {
     refresh(close ? nil : window);
 }
 
+static int hookImplementation(Class cls, SEL selector, IMP replacement, IMP *previous) {
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method) return EW_ERR_NOT_SUPPORTED;
+    while (class_getSuperclass(cls) && class_getInstanceMethod(class_getSuperclass(cls), selector) == method)
+        cls = class_getSuperclass(cls);
+    return hookClass(cls, selector, replacement, previous);
+}
+
 static int installModule(void) {
-    int rc = hookClass(NSWindow.class, @selector(orderWindow:relativeTo:), (IMP)orderWindow, &originalOrder);
-    if (!rc) rc = hookClass(NSApplication.class, @selector(setWindowsMenu:), (IMP)setWindowsMenu, &originalWindowsMenu);
-    Class owner = NSButton.class;
-    SEL click = @selector(performClick:);
-    while (class_getSuperclass(owner) &&
-           class_getInstanceMethod(owner, click) == class_getInstanceMethod(class_getSuperclass(owner), click))
-        owner = class_getSuperclass(owner);
-    if (!rc) rc = hookClass(owner, click, (IMP)performClick, &originalClick);
-    if (rc != EW_OK) {
-        revertHooks();
-        return rc;
-    }
+    int rc = canRevertHooks();
+    if (rc != EW_OK) return rc;
+    rc = hookClass(NSWindow.class, @selector(orderWindow:relativeTo:), (IMP)orderWindow, &originalOrder);
+    if (!rc) rc = hookImplementation(object_getClass(NSApp), @selector(setWindowsMenu:),
+                                     (IMP)setWindowsMenu, &originalWindowsMenu);
+    if (!rc) rc = hookImplementation(NSButton.class, @selector(performClick:), (IMP)performClick, &originalClick);
+    if (rc != EW_OK) return rc;
     router = [NSButton new];
     filterName = [NSString stringWithFormat:@MODULE_ID ".%@", NSUUID.UUID.UUIDString];
     targets = [NSMapTable weakToStrongObjectsMapTable];
@@ -309,6 +317,7 @@ static int updateConfiguration(const char *json, BOOL activating) {
     if (!configuration) return EW_ERR_NOT_INITIALIZED;
     if (applying || syncingMenu) return EW_ERR_RUNTIME;
     if (activating && moduleEnabled) return EW_ERR_ALREADY_ENABLED;
+    if (!activating && canRevertHooks() != EW_OK) return EW_ERR_RUNTIME;
     NSDictionary *next = configuration;
     if (json && *json) {
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
@@ -324,18 +333,26 @@ static int updateConfiguration(const char *json, BOOL activating) {
         next = merged;
     } else if (!activating) return EW_ERR_INVALID_ARG;
 
-    if (activating) {
-        int rc = installModule();
-        if (rc != EW_OK) return rc;
-    }
+    // Keep the old weak table intact until the entire mode change succeeds.
+    NSHashTable<NSWindow *> *previousExceptions = exceptions;
     NSDictionary *previous = configuration;
-    if (![next[@"invertAllWindows"] isEqual:previous[@"invertAllWindows"]]) [exceptions removeAllObjects];
-    configuration = next;
-    int rc = moduleEnabled ? refresh(nil) : EW_OK;
-    if (rc != EW_OK) {
-        configuration = previous;
-        int cleanup = stopModule();
-        if (cleanup != EW_OK) return cleanup;
+    int rc = activating ? installModule() : EW_OK;
+    if (rc == EW_OK) {
+        if (previousExceptions && ![next[@"invertAllWindows"] isEqual:previous[@"invertAllWindows"]])
+            exceptions = [NSHashTable weakObjectsHashTable];
+        configuration = next;
+        if (moduleEnabled) rc = refresh(nil);
+    }
+    if (rc == EW_OK) return EW_OK;
+
+    configuration = previous;
+    if (!activating) exceptions = previousExceptions;
+    // Only a failed activation owns a new installation. A live update must
+    // restore the old selection without tearing down the running module.
+    int rollback = activating ? stopModule() : refresh(nil);
+    if (rollback != EW_OK) {
+        runtimeError = rollback;
+        return rollback;
     }
     return rc;
 }
@@ -364,8 +381,8 @@ static int writeJSON(NSDictionary *object, char *out, size_t cap) {
 
 int ew_module_status_v1(char *out, size_t cap) {
     return onMain(^int{
-        NSString *state = !configuration ? @"uninitialized" : !moduleEnabled ? @"disabled" :
-            runtimeError == EW_OK ? @"enabled" : @"error";
+        NSString *state = !configuration ? @"uninitialized" : runtimeError != EW_OK ? @"error" :
+            moduleEnabled ? @"enabled" : @"disabled";
         NSMutableArray *windows = [NSMutableArray array];
         NSUInteger count = 0;
         for (NSWindow *window in NSApp.windows) {

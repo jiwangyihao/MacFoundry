@@ -88,7 +88,8 @@ class WindowInverterTests(unittest.TestCase):
                         "CFBundlePackageType": "APPL", "LSUIElement": True,
                     }))
                     subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-arch", arch, "-mmacosx-version-min=14.0",
-                                    "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "SDK/include", source,
+                                    "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "SDK/include",
+                                    "-I", ROOT / "Modules/NoShadows", source,
                                     "-framework", "AppKit", "-framework", "CoreImage", "-framework", "QuartzCore",
                                     "-o", exe], check=True)
                     subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", bundle.parent], check=True)
@@ -106,10 +107,40 @@ APPKIT_HOST = r"""
 #include <string.h>
 #include <unistd.h>
 #include <ew_module_sdk.h>
+#include "CooperativeHooks.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); } } while (0)
 #define LOAD(fn) __typeof__(&ew_module_##fn##_v1) fn = dlsym(image, "ew_module_" #fn "_v1"); CHECK(fn)
 static NSString *const title = @"Invert Window Colors";
+
+// The application inherits its Window menu setter from an intermediate class.
+@interface MenuApplication : NSApplication
+@end
+@implementation MenuApplication
+- (void)setWindowsMenu:(NSMenu *)menu {
+    if (self.windowsMenu != menu) [super setWindowsMenu:menu];
+}
+@end
+@interface FixtureApp : MenuApplication
+@end
+@implementation FixtureApp
+@end
+
+// A cooperating peer and an unrelated replacement above the chain. Both
+// forward real host calls, but only the peer participates in safe unlinking.
+static IMP previousMenu, displacedMenu, previousLayer, displacedLayer;
+static void peerMenu(NSApplication *app, SEL cmd, NSMenu *menu) {
+    ((void (*)(NSApplication *, SEL, NSMenu *))previousMenu)(app, cmd, menu);
+}
+static void externalMenu(NSApplication *app, SEL cmd, NSMenu *menu) {
+    ((void (*)(NSApplication *, SEL, NSMenu *))displacedMenu)(app, cmd, menu);
+}
+static void peerLayer(NSView *view, SEL cmd, BOOL value) {
+    ((void (*)(NSView *, SEL, BOOL))previousLayer)(view, cmd, value);
+}
+static void externalLayer(NSView *view, SEL cmd, BOOL value) {
+    ((void (*)(NSView *, SEL, BOOL))displacedLayer)(view, cmd, value);
+}
 
 // Prevent AppKit from pulling titled windows back onto a display when ordered.
 @interface OffscreenWindow : NSWindow
@@ -175,11 +206,15 @@ static NSWindow *document(void) {
     return show(makeWindow(OffscreenWindow.class, NSWindowStyleMaskTitled), NSNormalWindowLevel);
 }
 
-static NSDictionary *readStatus(__typeof__(&ew_module_status_v1) status, NSString *state, NSUInteger count, BOOL menu) {
+static NSDictionary *snapshot(__typeof__(&ew_module_status_v1) status) {
     char buf[16384];
     CHECK(status(buf, sizeof(buf)) == EW_OK);
     NSData *data = [NSData dataWithBytes:buf length:strlen(buf)];
-    NSDictionary *result = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+}
+
+static NSDictionary *readStatus(__typeof__(&ew_module_status_v1) status, NSString *state, NSUInteger count, BOOL menu) {
+    NSDictionary *result = snapshot(status);
     CHECK([result[@"state"] isEqual:state] && [result[@"lastError"] isEqual:@0]);
     if (![state isEqual:@"enabled"]) CHECK([result[@"activeHooks"] isEqual:@0]);
     NSDictionary *metrics = result[@"metrics"];
@@ -233,12 +268,13 @@ static NSMenuItem *singleCommand(NSMenu *menu) {
         CHECK(!result);
         result = item;
     }
-    CHECK(result && result.target && result.action);
+    CHECK(result && result.target);
     return result;
 }
 
 static void toggle(NSMenu *menu, BOOL expected) {
     NSMenuItem *item = singleCommand(menu);
+    CHECK(item.action == @selector(performClick:));
     CHECK(item.enabled && item.state == (expected ? NSControlStateValueOff : NSControlStateValueOn));
     [menu performActionForItemAtIndex:[menu indexOfItem:item]];
     CHECK(item.state == (expected ? NSControlStateValueOn : NSControlStateValueOff));
@@ -247,7 +283,8 @@ static void toggle(NSMenu *menu, BOOL expected) {
 int main(int argc, const char **argv) {
     @autoreleasepool {
         CHECK(argc == 3);
-        [NSApplication sharedApplication];
+        [FixtureApp sharedApplication];
+        CHECK([NSApp isKindOfClass:FixtureApp.class]);
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Window"];
@@ -256,6 +293,7 @@ int main(int argc, const char **argv) {
         NSMenuItem *conflict = [menu addItemWithTitle:title action:@selector(performClick:) keyEquivalent:@""];
         conflict.target = hostTarget;
         NSWindow *first = document();
+        first.contentView = [[TrackingView alloc] initWithFrame:first.contentView.bounds];
         NSWindow *panel = show(makeWindow(OffscreenPanel.class, NSWindowStyleMaskTitled), NSNormalWindowLevel);
         NSWindow *plain = show(makeWindow(OffscreenWindow.class, NSWindowStyleMaskBorderless), NSNormalWindowLevel);
         NSWindow *floating = show(makeWindow(OffscreenWindow.class, NSWindowStyleMaskTitled), NSFloatingWindowLevel);
@@ -295,7 +333,31 @@ int main(int argc, const char **argv) {
         CHECK(init(&ctx) == EW_OK && init(&ctx) == EW_ERR_ALREADY_INITIALIZED);
         CHECK(configure(NULL) == EW_ERR_INVALID_ARG && enable("{\"enabled\":1}") == EW_ERR_INVALID_ARG);
         readStatus(status, @"disabled", 0, NO);
+
+        SEL menuSetter = @selector(setWindowsMenu:), layerSetter = @selector(setWantsLayer:);
+        Method menuMethod = class_getInstanceMethod(MenuApplication.class, menuSetter);
+        Method baseMethod = class_getInstanceMethod(NSApplication.class, menuSetter);
+        Method layerMethod = class_getInstanceMethod(TrackingView.class, layerSetter);
+        Method orderMethod = class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:));
+        IMP originalMenu = method_getImplementation(menuMethod), originalBase = method_getImplementation(baseMethod);
+        IMP originalLayer = method_getImplementation(layerMethod), originalOrder = method_getImplementation(orderMethod);
+        CHECK(hookClass(MenuApplication.class, menuSetter, (IMP)peerMenu, &previousMenu) == EW_OK);
+        CHECK(hookClass(TrackingView.class, layerSetter, (IMP)peerLayer, &previousLayer) == EW_OK);
+        NSDictionary *defaults = snapshot(status)[@"configuration"];
+        // Fail during installation, then after installation on the first view.
+        displacedMenu = method_setImplementation(menuMethod, (IMP)externalMenu);
+        CHECK(enable("{\"addMenuItem\":false}") == EW_ERR_RUNTIME);
+        readStatus(status, @"disabled", 0, NO);
+        CHECK([snapshot(status)[@"configuration"] isEqual:defaults] && method_getImplementation(orderMethod) == originalOrder);
+        CHECK(method_setImplementation(menuMethod, displacedMenu) == (IMP)externalMenu);
+        displacedLayer = method_setImplementation(layerMethod, (IMP)externalLayer);
+        CHECK(enable("{\"includeTitlebar\":false}") == EW_ERR_RUNTIME);
+        readStatus(status, @"disabled", 0, NO);
+        CHECK([snapshot(status)[@"configuration"] isEqual:defaults] && method_getImplementation(menuMethod) == (IMP)peerMenu);
+        CHECK(!content.contentFilters.count && [frame.contentFilters isEqual:@[host]]);
+        CHECK(method_setImplementation(layerMethod, displacedLayer) == (IMP)externalLayer);
         CHECK(enable(NULL) == EW_OK && enable(NULL) == EW_ERR_ALREADY_ENABLED);
+        CHECK(method_getImplementation(menuMethod) != (IMP)peerMenu && method_getImplementation(baseMethod) == originalBase);
         CHECK(singleCommand(menu) == conflict && conflict.target == hostTarget);
         CHECK(frame.contentFilters.count == 2 && frame.contentFilters.firstObject == host);
         checkPixels(owned(frame));
@@ -317,20 +379,36 @@ int main(int argc, const char **argv) {
         [first endSheet:sheet];
         [sheet close]; [floating close]; [plain close]; [panel close];
         [menu removeItem:conflict];
+        [first orderWindow:NSWindowOut relativeTo:0];
+        CHECK(!first.visible && menu.autoenablesItems);
+        NSMenuItem *item = singleCommand(menu);
+        [menu update];
+        CHECK(!item.enabled && !item.action);
+        show(first, NSNormalWindowLevel);
         NSWindow *second = document();
         NSView *secondFrame = second.contentView.superview;
         owned(secondFrame);
         // Drive focus in the fixture without activating the application.
         [center postNotificationName:NSWindowDidBecomeMainNotification object:first];
         [center postNotificationName:NSWindowDidBecomeKeyNotification object:first];
-        NSMenuItem *item = singleCommand(menu);
-        CHECK(item != conflict && item.target != hostTarget);
+        [menu update];
+        CHECK(singleCommand(menu) == item && item != conflict && item.target != hostTarget);
+        CHECK(item.enabled && item.action == @selector(performClick:));
         toggle(menu, NO);
         CHECK([frame.contentFilters isEqual:@[host]] && frame.wantsLayer && frame.layerUsesCoreImageFilters);
         owned(secondFrame);
         metrics = readStatus(status, @"enabled", 1, YES);
         checkWindow(metrics, first, NO);
         checkWindow(metrics, second, YES);
+        NSDictionary *before = snapshot(status);
+        displacedMenu = method_setImplementation(menuMethod, (IMP)externalMenu);
+        CHECK(configure("{\"addMenuItem\":false}") == EW_ERR_RUNTIME);
+        CHECK([snapshot(status)[@"configuration"] isEqual:before[@"configuration"]]);
+        CHECK([snapshot(status)[@"activeHooks"] isEqual:before[@"activeHooks"]] && singleCommand(menu) == item);
+        metrics = readStatus(status, @"enabled", 1, YES);
+        checkWindow(metrics, first, NO);
+        checkWindow(metrics, second, YES);
+        CHECK(method_setImplementation(menuMethod, displacedMenu) == (IMP)externalMenu);
         CHECK(configure("{\"addMenuItem\":false}") == EW_OK);
         CHECK(!item.menu && !item.action && !item.target && ![menu itemWithTitle:title]);
         readStatus(status, @"enabled", 1, NO);
@@ -352,7 +430,40 @@ int main(int argc, const char **argv) {
         CHECK(!secondFrame.contentFilters.count);
         [center postNotificationName:NSWindowDidResignKeyNotification object:second];
         CHECK(singleCommand(menu).state == NSControlStateValueOn);
+
+        // The new target's setter is not yet in the module's chain. Fail only
+        // after the old frame was restored and the trial selection was reset.
+        const char *change = "{\"invertAllWindows\":true,\"includeTitlebar\":false,\"addMenuItem\":false}";
+        before = snapshot(status);
+        displacedLayer = method_setImplementation(layerMethod, (IMP)externalLayer);
+        CHECK(configure(change) == EW_ERR_RUNTIME);
+        CHECK([snapshot(status)[@"configuration"] isEqual:before[@"configuration"]]);
+        metrics = readStatus(status, @"enabled", 1, YES);
+        checkWindow(metrics, first, YES);
+        checkWindow(metrics, second, NO);
+        CHECK(frame.contentFilters.firstObject == added && !content.contentFilters.count);
+        owned(frame);
+
+        // With the first document hidden, content-only mode is viable. Showing
+        // it again now blocks both the trial and the old selection's rollback.
+        [first orderWindow:NSWindowOut relativeTo:0];
         CHECK(configure("{\"includeTitlebar\":false}") == EW_OK);
+        show(first, NSNormalWindowLevel);
+        before = snapshot(status);
+        CHECK(configure(change) == EW_ERR_RUNTIME);
+        [center postNotificationName:NSWindowDidUpdateNotification object:second];
+        NSDictionary *fault = snapshot(status);
+        CHECK([fault[@"state"] isEqual:@"error"] && [fault[@"lastError"] isEqual:@(EW_ERR_RUNTIME)]);
+        CHECK([fault[@"configuration"] isEqual:before[@"configuration"]] && [fault[@"activeHooks"] unsignedIntegerValue]);
+        CHECK(method_setImplementation(layerMethod, displacedLayer) == (IMP)externalLayer);
+        CHECK(configure(change) == EW_OK);
+        readStatus(status, @"enabled", 2, NO);
+        owned(content);
+        owned(second.contentView);
+        CHECK(configure("{\"invertAllWindows\":false,\"addMenuItem\":true}") == EW_OK);
+        [center postNotificationName:NSWindowDidBecomeMainNotification object:first];
+        [center postNotificationName:NSWindowDidBecomeKeyNotification object:first];
+        toggle(menu, YES);
         CHECK([frame.contentFilters isEqual:@[added]] && !second.contentView.contentFilters.count);
         owned(content);
         [first orderWindow:NSWindowOut relativeTo:0];
@@ -379,8 +490,17 @@ int main(int argc, const char **argv) {
         item = singleCommand(replacement);
         [replacement addItem:conflict];
         CHECK(singleCommand(replacement) == conflict && !item.target && !item.action);
+        displacedMenu = method_setImplementation(menuMethod, (IMP)externalMenu);
+        CHECK(disable() == EW_ERR_RUNTIME);
+        readStatus(status, @"enabled", 1, NO);
+        owned(content);
+        CHECK(method_setImplementation(menuMethod, displacedMenu) == (IMP)externalMenu);
         CHECK(disable() == EW_OK);
         readStatus(status, @"disabled", 0, NO);
+        CHECK(method_getImplementation(menuMethod) == (IMP)peerMenu && method_getImplementation(layerMethod) == (IMP)peerLayer);
+        CHECK(canRevertHooks() == EW_OK);
+        revertHooks();
+        CHECK(method_getImplementation(menuMethod) == originalMenu && method_getImplementation(layerMethod) == originalLayer);
         CHECK(singleCommand(replacement) == conflict && conflict.target == hostTarget);
         CHECK(!content.contentFilters.count && content.wantsLayer == backed);
         [replacement removeItem:conflict];
@@ -429,14 +549,23 @@ int main(int argc, const char **argv) {
         owned(live);
         readStatus(status, @"enabled", 3, YES);
         item = singleCommand(replacement);
+        displacedMenu = method_setImplementation(menuMethod, (IMP)externalMenu);
+        CHECK(unload() == EW_ERR_RUNTIME);
+        readStatus(status, @"enabled", 3, YES);
+        CHECK(singleCommand(replacement) == item && method_getImplementation(menuMethod) == (IMP)externalMenu);
+        owned(hot);
+        owned(live);
+        CHECK(method_setImplementation(menuMethod, displacedMenu) == (IMP)externalMenu);
         CHECK(unload() == EW_OK);
         readStatus(status, @"uninitialized", 0, NO);
+        CHECK(method_getImplementation(menuMethod) == originalMenu && method_getImplementation(baseMethod) == originalBase);
+        CHECK(method_getImplementation(orderMethod) == originalOrder && method_getImplementation(layerMethod) == originalLayer);
         CHECK(!item.menu && !item.action && !item.target && ![replacement itemWithTitle:title]);
         CHECK(dlclose(image) == 0);
         CHECK(!dlopen(argv[1], RTLD_NOLOAD | RTLD_NOW));
         [center postNotificationName:NSWindowDidUpdateNotification object:first];
         [replacement addItem:conflict];
-        CHECK(singleCommand(replacement) == conflict && conflict.target == hostTarget);
+        CHECK(singleCommand(replacement) == conflict && conflict.target == hostTarget && conflict.action == @selector(performClick:));
         CHECK([frame.contentFilters isEqual:@[added]] && frame.wantsLayer && frame.layerUsesCoreImageFilters);
         CHECK(!content.contentFilters.count && content.wantsLayer == backed && content.layerUsesCoreImageFilters == originalCI);
         CHECK(!hot.contentFilters.count && !hot.wantsLayer && !hot.layerUsesCoreImageFilters);
