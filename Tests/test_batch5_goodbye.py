@@ -30,7 +30,8 @@ class Goodbye(unittest.TestCase):
                          ("com.macfoundry.goodbye", "libGoodbye.dylib", 1, "MPL-2.0", "allow_coexist"))
         self.assertCountEqual(m["targets"], [{"bundleId": target, "minOsVersion": "14.0"}
                                              for target in ("com.apple.TextEdit", "com.apple.Preview", HOST)])
-        self.assertCountEqual(m["capabilities"], ["observe", "hook_window", "config_ipc"])
+        self.assertEqual(m["author"], "MacFoundry")
+        self.assertCountEqual(m["capabilities"], ["observe", "config_ipc"])
 
     def test_config_defaults_bounds_and_partial_updates(self):
         schema = self.module["configSchema"]
@@ -80,7 +81,7 @@ class Goodbye(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                     receipt = json.loads(result.stdout)
                     self.assertEqual(receipt["architecture"], arch)
-                    self.assertEqual(receipt["quitRequests"], 3)
+                    self.assertEqual(receipt["quitRequests"], 4)
                     self.assertIs(receipt["stillResident"], False)
                     print(result.stdout.strip())
 
@@ -89,6 +90,7 @@ HOST_SOURCE = r'''
 #import <AppKit/AppKit.h>
 #include <dlfcn.h>
 #include <ew_module_sdk.h>
+#include <string.h>
 #include <stdio.h>
 #include <unistd.h>
 
@@ -152,7 +154,9 @@ int main(int argc, const char **argv) {
         ctx.target_bundle_id = NSBundle.mainBundle.bundleIdentifier.UTF8String;
         ctx.granted_capabilities = 0;
         CHECK(init(&ctx) == EW_ERR_CAPABILITY_DENIED);
-        ctx.granted_capabilities = EW_CAP_OBSERVE | EW_CAP_HOOK_WINDOW | EW_CAP_CONFIG_IPC;
+        ctx.granted_capabilities = EW_CAP_OBSERVE | EW_CAP_CONFIG_IPC;
+        CHECK(descriptor()->capabilities == ctx.granted_capabilities);
+        CHECK(strcmp(descriptor()->author, "MacFoundry") == 0);
         CHECK(init(&ctx) == EW_OK);
         CHECK(enable("{\"delayMs\":-1}") == EW_ERR_INVALID_ARG);
         CHECK(enable("{\"delayMs\":5000}") == EW_OK);
@@ -164,6 +168,24 @@ int main(int argc, const char **argv) {
         CHECK([snapshot()[@"configuration"][@"delayMs"] integerValue] == 5000);
         CHECK([snapshot()[@"configuration"][@"enabledOnLastWindowClose"] boolValue]);
         CHECK(configure("{\"delayMs\":80}") == EW_OK);
+
+        NSWindow *minimized = show(NSWindow.class);
+        minimized.styleMask |= NSWindowStyleMaskMiniaturizable;
+        minimized.animationBehavior = NSWindowAnimationBehaviorNone;
+        [minimized miniaturize:nil];
+        settle();
+        CHECK(minimized.miniaturized);
+        [show(NSWindow.class) close];
+        CHECK(!pending());
+        settle();
+        CHECK(minimized.miniaturized && delegate.requests == 0);
+        CHECK(configure("{\"ignoreAuxiliaryPanels\":false}") == EW_OK);
+        [show(NSWindow.class) close];
+        settle();
+        CHECK(!pending() && minimized.miniaturized && delegate.requests == 0);
+        [minimized close];
+        CHECK(!pending());
+        CHECK(configure("{\"ignoreAuxiliaryPanels\":true}") == EW_OK);
 
         NSWindow *first = show(NSWindow.class), *last = show(NSWindow.class), *panel = show(NSPanel.class);
         CHECK([snapshot()[@"metrics"][@"visibleWindows"] integerValue] == 2);
@@ -186,30 +208,55 @@ int main(int argc, const char **argv) {
         settle();
         CHECK(delegate.requests == 1);
 
+        // A discard can leave both edit indicators set until will-close returns.
+        NSDocument *draft = [NSDocument new];
+        [NSDocumentController.sharedDocumentController addDocument:draft];
+        [draft updateChangeCount:NSChangeDone];
         NSWindow *dirty = show(NSWindow.class);
         dirty.documentEdited = YES;
         [dirty close];
-        CHECK(!pending());
+        CHECK(pending() && draft.documentEdited);
+        [draft updateChangeCount:NSChangeCleared];
+        [NSDocumentController.sharedDocumentController removeDocument:draft];
+        CHECK(!NSDocumentController.sharedDocumentController.hasEditedDocuments);
+        BOOL retainedEditFlag = dirty.documentEdited && [NSApp.windows containsObject:dirty];
+        settle();
+        CHECK(!pending() && delegate.requests == 2);
+        CHECK(!dirty.visible);
         dirty.documentEdited = NO;
-        NSDocument *draft = [NSDocument new];
+
+        // A different document that remains edited must veto the delayed request.
         [NSDocumentController.sharedDocumentController addDocument:draft];
         [show(NSWindow.class) close];
         CHECK(pending());
         [draft updateChangeCount:NSChangeDone];
         CHECK(draft.documentEdited);
         settle();
-        CHECK(delegate.requests == 1 && !pending());
+        CHECK(delegate.requests == 2 && !pending());
         [show(NSWindow.class) close];
-        CHECK(!pending());
-        CHECK(configure("{\"respectEditedDocuments\":false}") == EW_OK);
-        [show(NSWindow.class) close];
-        CHECK(pending()); // Opt-out admits the close even with an edited document.
-        // AppKit reviews unsaved documents before asking the delegate. Clear only
-        // the fixture draft before expiry so this test never opens a save panel.
+        CHECK(pending());
+        settle();
+        CHECK(delegate.requests == 2 && !pending());
         [draft updateChangeCount:NSChangeCleared];
         [NSDocumentController.sharedDocumentController removeDocument:draft];
+
+        // An auxiliary window is ignored for counting, not for edit protection.
+        panel = show(NSPanel.class);
+        panel.documentEdited = YES;
+        [show(NSWindow.class) close];
+        CHECK(!pending());
+        panel.documentEdited = NO;
+        [show(NSWindow.class) close];
+        CHECK(pending());
+        panel.documentEdited = YES;
         settle();
-        CHECK(delegate.requests == 2);
+        CHECK(!pending() && delegate.requests == 2);
+        CHECK(configure("{\"respectEditedDocuments\":false}") == EW_OK);
+        [show(NSWindow.class) close];
+        settle();
+        CHECK(delegate.requests == 3);
+        panel.documentEdited = NO;
+        [panel close];
 
         CHECK(configure("{\"ignoreAuxiliaryPanels\":false,\"respectEditedDocuments\":true}") == EW_OK);
         panel = show(NSPanel.class);
@@ -219,9 +266,9 @@ int main(int argc, const char **argv) {
         CHECK(!pending());
         CHECK(configure("{\"ignoreAuxiliaryPanels\":true,\"delayMs\":0}") == EW_OK);
         [show(NSWindow.class) close];
-        CHECK(delegate.requests == 2);
-        settle();
         CHECK(delegate.requests == 3);
+        settle();
+        CHECK(delegate.requests == 4);
 
         CHECK(configure("{\"delayMs\":80}") == EW_OK);
         [show(NSWindow.class) close];
@@ -230,7 +277,7 @@ int main(int argc, const char **argv) {
         CHECK(!pending() && [snapshot()[@"metrics"][@"observerCount"] integerValue] == 0);
         [show(NSWindow.class) close];
         settle();
-        CHECK(delegate.requests == 3);
+        CHECK(delegate.requests == 4);
         CHECK(configure("{\"enabledOnLastWindowClose\":true}") == EW_OK);
         [show(NSWindow.class) close];
         CHECK(pending());
@@ -238,7 +285,7 @@ int main(int argc, const char **argv) {
         CHECK([snapshot()[@"state"] isEqual:@"disabled"]);
         [show(NSWindow.class) close];
         settle();
-        CHECK(delegate.requests == 3);
+        CHECK(delegate.requests == 4);
         CHECK(enable(NULL) == EW_OK);
         [show(NSWindow.class) close];
         CHECK(pending());
@@ -249,8 +296,9 @@ int main(int argc, const char **argv) {
         CHECK(!resident);
         [show(NSWindow.class) close];
         settle();
-        CHECK(delegate.requests == 3);
+        CHECK(delegate.requests == 4);
         NSData *receipt = [NSJSONSerialization dataWithJSONObject:@{@"architecture":identity[@"architecture"],
+            @"retainedEditFlagAfterDiscard":@(retainedEditFlag),
             @"quitRequests":@(delegate.requests), @"stillResident":@(resident)} options:0 error:NULL];
         fwrite(receipt.bytes, 1, receipt.length, stdout);
         return 0;

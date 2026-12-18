@@ -3,6 +3,7 @@
   "id": "com.macfoundry.goodbye",
   "name": "MacFoundry Goodbye",
   "version": "1.0.0",
+  "author": "MacFoundry",
   "license": "MPL-2.0",
   "abiVersion": 1,
   "entryDylib": "libGoodbye.dylib",
@@ -11,7 +12,7 @@
     {"bundleId": "com.apple.Preview", "minOsVersion": "14.0"},
     {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
   ],
-  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "capabilities": ["observe", "config_ipc"],
   "conflictPolicy": "allow_coexist",
   "description": "Opt in to a normal AppKit quit request after the last visible document window closes.",
   "configSchema": {

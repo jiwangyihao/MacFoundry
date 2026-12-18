@@ -11,13 +11,14 @@
 
 #define MODULE_ID "com.macfoundry.goodbye"
 EW_DEFINE_MODULE_V1(MODULE_ID, "1.0.0", "MacFoundry", "MPL-2.0", "com.apple.TextEdit",
-    EW_CAP_OBSERVE | EW_CAP_HOOK_WINDOW | EW_CAP_CONFIG_IPC,
+    EW_CAP_OBSERVE | EW_CAP_CONFIG_IPC,
     "Request normal AppKit termination after the last visible document window closes")
 
 static NSDictionary *configuration;
 static BOOL enabled, requestingTermination;
 static NSMutableArray *observers;
 static CFRunLoopTimerRef pending;
+static __weak NSWindow *pendingWindow;
 static NSUInteger requests;
 
 // The host can unload immediately after a successful return. Never queue lifecycle work.
@@ -30,23 +31,28 @@ static int onMain(int (^work)(void)) {
 
 static BOOL standardWindow(NSWindow *window) {
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
-    return window.visible && !window.miniaturized && (window.styleMask & style) == style &&
+    return (window.styleMask & style) == style &&
            ![window isKindOfClass:NSPanel.class] && window.level == NSNormalWindowLevel &&
            !window.parentWindow && !window.sheetParent;
 }
 
-static BOOL blocksQuit(NSWindow *window) {
-    if ([configuration[@"ignoreAuxiliaryPanels"] boolValue]) return standardWindow(window);
-    return window.visible && !window.miniaturized;
+static BOOL visibleStandardWindow(NSWindow *window) {
+    return window.visible && !window.miniaturized && standardWindow(window);
 }
 
-// A will-close window can still be in NSApp.windows. At expiry there is no exception.
-static BOOL canRequestQuit(NSWindow *closing) {
+static BOOL blocksQuit(NSWindow *window) {
+    if (!window.visible && !window.miniaturized) return NO;
+    return ![configuration[@"ignoreAuxiliaryPanels"] boolValue] || standardWindow(window);
+}
+
+// A retained, closed window may remain in NSApp.windows with a stale edit flag.
+// Ignore its flag, but count it again if it reopens before the timer fires.
+static BOOL canRequestQuit(NSWindow *closing, BOOL afterClose) {
     BOOL protect = [configuration[@"respectEditedDocuments"] boolValue];
-    if (protect && (closing.documentEdited || NSDocumentController.sharedDocumentController.hasEditedDocuments))
-        return NO;
+    if (afterClose && protect && NSDocumentController.sharedDocumentController.hasEditedDocuments) return NO;
     for (NSWindow *window in NSApp.windows) {
-        if (window != closing && (blocksQuit(window) || (protect && window.documentEdited))) return NO;
+        if ((afterClose || window != closing) && blocksQuit(window)) return NO;
+        if (protect && window != closing && window.documentEdited) return NO;
     }
     return YES;
 }
@@ -56,13 +62,15 @@ static void cancelPending(void) {
     CFRunLoopTimerInvalidate(pending);
     CFRelease(pending);
     pending = NULL;
+    pendingWindow = nil;
 }
 
 static void timerFired(CFRunLoopTimerRef timer, void *context) {
     (void)context;
     if (timer != pending) return;
+    NSWindow *closed = pendingWindow;
     cancelPending();
-    if (!canRequestQuit(nil)) return;
+    if (!canRequestQuit(closed, YES)) return;
     // AppKit can run a nested event loop and the host can veto this request.
     requestingTermination = YES;
     ++requests;
@@ -74,9 +82,10 @@ static void windowEvent(NSNotification *notification) {
     if (!pthread_main_np() || !observers || requestingTermination) return;
     NSWindow *window = notification.object;
     if ([notification.name isEqualToString:NSWindowWillCloseNotification]) {
-        if (!standardWindow(window)) return;
+        if (!visibleStandardWindow(window)) return;
         cancelPending();
-        if (!canRequestQuit(window)) return;
+        if (!canRequestQuit(window, NO)) return;
+        pendingWindow = window;
         // Even zero delay must allow -close to finish before inspecting the window list.
         CFTimeInterval delay = [configuration[@"delayMs"] doubleValue] / 1000.0;
         pending = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + delay, 0, 0, 0, timerFired, NULL);
@@ -96,7 +105,8 @@ static void startWatching(void) {
     observers = [NSMutableArray array];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[NSWindowWillCloseNotification, NSWindowDidBecomeKeyNotification,
-                            NSWindowDidBecomeMainNotification, NSWindowDidDeminiaturizeNotification,
+                            NSWindowDidBecomeMainNotification, NSWindowDidMiniaturizeNotification,
+                            NSWindowDidDeminiaturizeNotification,
                             NSWindowDidChangeOcclusionStateNotification, NSWindowDidUpdateNotification]) {
         [observers addObject:[center addObserverForName:name object:nil queue:nil
             usingBlock:^(NSNotification *note) { windowEvent(note); }]];
@@ -195,7 +205,7 @@ int ew_module_status_v1(char *out, size_t cap) {
     return onMain(^int{
         NSString *state = !configuration ? @"uninitialized" : enabled ? @"enabled" : @"disabled";
         NSUInteger visible = 0;
-        for (NSWindow *window in NSApp.windows) if (standardWindow(window)) ++visible;
+        for (NSWindow *window in NSApp.windows) if (visibleStandardWindow(window)) ++visible;
         return writeJSON(@{@"state":state, @"configuration":configuration ?: @{}, @"activeHooks":@0,
             @"faultCount":@0, @"metrics":@{@"visibleWindows":@(visible), @"pending":@(pending != NULL),
                 @"observerCount":@(observers.count), @"effectCount":@(requests)}}, out, cap);
