@@ -505,7 +505,7 @@ class RuntimeVersionResolutionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.build = tempfile.TemporaryDirectory(prefix="mf-resolve-build-")
         cls.addClassCleanup(cls.build.cleanup)
-        build = Path(cls.build.name)
+        build = Path(cls.build.name).resolve()
         # The model/UI-dependent half is irrelevant to resolution. Compile the unchanged
         # Foundation bridge prefix, including runEwctl, and the real selftest printer.
         bridge = (APP_DIR / "Sources/EwctlBridge.swift").read_text(encoding="utf-8")
@@ -536,7 +536,7 @@ exit(runResolveSelfTest(bridge: bridge))
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="mf-runtime-version-")
         self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name)
+        self.base = Path(tmp.name).resolve()
         self.home = self.base / "home"
         self.home.mkdir()
         self.bundle = self.base / "Applications/MacFoundry.app"
@@ -582,13 +582,30 @@ exit(runResolveSelfTest(bridge: bridge))
         self.assertEqual(run["commandLine"], ["doctor"])
         return result
 
+    def test_bundle_and_home_aliases_use_physical_runtime_root(self):
+        cli = self.make_runtime(self.runtime)
+        home_alias = self.base / "home-alias"
+        home_alias.symlink_to(self.home, target_is_directory=True)
+        result = self.resolve(HOME=str(home_alias))
+        self.assertTrue(result["ok"])
+        self.assertEqual(Path(result["cliPath"]).resolve(), cli.resolve())
+        self.assertEqual(Path(result["repoRoot"]).resolve(), self.runtime.resolve())
+        embedded = self.bundle / "Contents/Resources/runtime"
+        self.make_runtime(embedded, None)
+        bundle_alias = self.base / "bundle-alias.app"
+        bundle_alias.symlink_to(self.bundle, target_is_directory=True)
+        result = self.resolve(bundle=bundle_alias)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["runtimeStatus"], "embedded")
+        self.assertEqual(Path(result["repoRoot"]).resolve(), embedded.resolve())
+
     def test_matching_standard_runtime_and_cli_priority(self):
         self.make_runtime(self.runtime, name="ewctl")
         cli = self.make_runtime(self.runtime)
         result = self.resolve()
         self.assertTrue(result["ok"])
-        self.assertEqual(result["cliPath"], str(cli))
-        self.assertEqual(result["repoRoot"], str(self.runtime))
+        self.assertEqual(Path(result["cliPath"]).resolve(), cli.resolve())
+        self.assertEqual(Path(result["repoRoot"]).resolve(), self.runtime.resolve())
         self.assertEqual(result["appVersion"], "2.0.0")
         self.assertEqual(result["runtimeVersion"], "2.0.0")
         self.assertEqual(result["runtimeStatus"], "matched")
@@ -603,7 +620,7 @@ exit(runResolveSelfTest(bridge: bridge))
             with self.subTest(version=version):
                 self.make_runtime(self.runtime, version)
                 result = self.assert_refused("version-mismatch")
-                self.assertEqual(result["repoRoot"], str(self.runtime))
+                self.assertEqual(Path(result["repoRoot"]).resolve(), self.runtime.resolve())
                 self.assertEqual(result["runtimeVersion"], version.decode())
                 self.assertIn(version.decode(), result["runtimeReason"])
                 self.assertIn("2.0.0", result["runtimeReason"])
@@ -621,7 +638,8 @@ exit(runResolveSelfTest(bridge: bridge))
                     version_file.write_bytes(value)
                 result = self.assert_refused("runtime-version-missing")
                 self.assertEqual(result["runtimeVersion"], "")
-                self.assertIn(str(self.runtime), result["runtimeReason"])
+                self.assertIn(result["repoRoot"], result["runtimeReason"])
+                self.assertEqual(Path(result["repoRoot"]).resolve(), self.runtime.resolve())
 
     def test_actual_symlink_target_version_not_decoy_root(self):
         old_cli = self.make_runtime(self.base / "old-runtime", b"1.0.0")
@@ -629,7 +647,7 @@ exit(runResolveSelfTest(bridge: bridge))
         decoy_cli.unlink()
         decoy_cli.symlink_to(old_cli)
         result = self.assert_refused("version-mismatch")
-        self.assertEqual(result["repoRoot"], str(old_cli.parent.parent))
+        self.assertEqual(Path(result["repoRoot"]).resolve(), old_cli.parent.parent.resolve())
         self.assertEqual(result["runtimeVersion"], "1.0.0")
         result = self.assert_refused("version-mismatch", MF_CLI_PATH=str(old_cli), MF_REPO_ROOT=str(self.runtime))
         self.assertEqual(result["runtimeVersion"], "1.0.0")
@@ -641,13 +659,13 @@ exit(runResolveSelfTest(bridge: bridge))
         shim.symlink_to(cli)
         result = self.resolve()
         self.assertTrue(result["ok"])
-        self.assertEqual(result["repoRoot"], str(cli.parent.parent))
+        self.assertEqual(Path(result["repoRoot"]).resolve(), cli.parent.parent.resolve())
         self.assertEqual(result["runtimeStatus"], "matched")
         embedded = self.bundle / "Contents/Resources/runtime"
         embedded_cli = self.make_runtime(embedded, None)
         result = self.resolve()
         self.assertTrue(result["ok"])
-        self.assertEqual(result["cliPath"], str(embedded_cli))
+        self.assertEqual(Path(result["cliPath"]).resolve(), embedded_cli.resolve())
         self.assertEqual(result["runtimeStatus"], "embedded")
 
     def test_no_cli_and_executable_directory_not_accepted(self):
@@ -665,7 +683,7 @@ exit(runResolveSelfTest(bridge: bridge))
                 result = self.resolve(EW_REPO_ROOT=str(root), **{key: str(self.base / "isolated")})
                 self.assertTrue(result["ok"])
                 self.assertTrue(result["isolated"])
-                self.assertEqual(result["cliPath"], str(cli))
+                self.assertEqual(Path(result["cliPath"]).resolve(), cli.resolve())
                 self.assertEqual(result["runtimeStatus"], "isolated")
         (root / "VERSION").unlink()
         result = self.resolve(MF_REPO_ROOT=str(root), MF_STATE_PATH=str(self.base / "state.json"))

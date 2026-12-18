@@ -79,10 +79,12 @@ final class EwctlBridge: @unchecked Sendable {
     static func resolvePaths(environment: [String: String], bundleURL: URL) -> RuntimeResolution {
         let fm = FileManager.default
         let home = homeDir(in: environment, fm: fm)
-        let bundle = bundleURL.standardizedFileURL
+        let bundle = bundleURL.resolvingSymlinksInPath().standardizedFileURL
+        let isAppBundle = bundleURL.pathExtension.lowercased() == "app"
         let bundledRuntime = bundle.appendingPathComponent("Contents/Resources/runtime")
         let expectedVersion = appVersion(at: bundle)
         let isolated = isIsolatedEnvironment(environment)
+        let recoveryAdvice = "请手动核对 App 与外置 runtime 来自同一版本的完整发行包，然后重新打开 App；此处不会安装、升级或运行 CLI。"
 
         func selected(_ cli: URL, root: URL) -> RuntimeResolution {
             // The wrapper loads code beside the dereferenced Scripts directory, not a different
@@ -98,10 +100,10 @@ final class EwctlBridge: @unchecked Sendable {
             if isolated {
                 status = "isolated"
                 error = nil
-            } else if bundle.pathExtension.lowercased() != "app" {
+            } else if !isAppBundle {
                 status = "development"
                 error = nil
-            } else if actualRoot == bundledRuntime {
+            } else if actualRoot.path == bundledRuntime.path {
                 status = "embedded"
                 error = nil
             } else if expectedVersion == nil {
@@ -118,7 +120,8 @@ final class EwctlBridge: @unchecked Sendable {
                 error = nil
             }
             return RuntimeResolution(cli: error == nil ? cli : nil, repoRoot: actualRoot,
-                                     appVersion: expectedVersion, runtimeVersion: actualVersion, status: status, error: error)
+                                     appVersion: expectedVersion, runtimeVersion: actualVersion, status: status,
+                                     error: error.map { $0 + " " + recoveryAdvice })
         }
         if let explicitCli = envValue(["MF_CLI_PATH", "EW_CLI_PATH"], in: environment) {
             let url = URL(fileURLWithPath: explicitCli)
@@ -185,7 +188,7 @@ final class EwctlBridge: @unchecked Sendable {
         let fallbackRoot = envValue(["MF_REPO_ROOT", "EW_REPO_ROOT"], in: environment).map { URL(fileURLWithPath: $0) }
         return RuntimeResolution(cli: nil, repoRoot: fallbackRoot, appVersion: expectedVersion,
                                  runtimeVersion: nil, status: "cli-not-found",
-                                 error: "CLI not found / 未找到 CLI (checked Scripts/macfoundry and Scripts/ewctl, embedded and external runtime paths). App version=\(expectedVersion ?? "<unknown>"); no runnable runtime was selected; no CLI was run.")
+                                 error: "CLI not found / 未找到 CLI (checked Scripts/macfoundry and Scripts/ewctl, embedded and external runtime paths). App version=\(expectedVersion ?? "<unknown>"); no runnable runtime was selected; no CLI was run. " + recoveryAdvice)
     }
 
     private static func resolveRepoRoot(explicit: String?, fallbackFromCli cli: URL, home: URL, fm: FileManager) -> URL {

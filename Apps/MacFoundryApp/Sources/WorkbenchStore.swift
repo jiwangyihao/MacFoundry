@@ -116,6 +116,14 @@ final class WorkbenchStore: ObservableObject {
     }
 
     private func performRefresh(_ parts: RefreshParts, silent: Bool) async {
+        if let reason = bridge.resolution.error {
+            failedParts.formUnion(parts)
+            isStale = true
+            badgeState = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: safeModeTriggered, isStale: true)
+            banner = BannerNotice(severity: .warning, title: "Runtime unavailable / 运行时不可用", detail: reason)
+            onStateChanged?()
+            return
+        }
         var failures: RefreshParts = []
         var errors: [String] = []
         if parts.contains(.status) {
