@@ -30,6 +30,7 @@ class ZestyWinTests(unittest.TestCase):
         self.assertEqual(package["entryDylib"], "libZestyWin.dylib")
         self.assertEqual(package["abiVersion"], 1)
         self.assertEqual(package["license"], "MPL-2.0")
+        self.assertEqual(package["author"], "MacFoundry")
         self.assertEqual(package["conflictPolicy"], "allow_coexist")
         self.assertCountEqual(package["capabilities"], ["observe", "hook_window", "config_ipc"])
         self.assertCountEqual([(t["bundleId"], t["minOsVersion"]) for t in package["targets"]],
@@ -83,8 +84,21 @@ FIXTURE = r'''
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 #define LOAD(name) __typeof__(&ew_module_##name##_v1) name = dlsym(image, "ew_module_" #name "_v1"); CHECK(name)
 
-static NSWindow *document(BOOL opaque, NSColor *color) {
-    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(-8192, -8192, 380, 240)
+// NSWindow normally resolves a nil reset to a default color. Exercise a host that exposes nil.
+@interface NullableBackgroundWindow : NSWindow {
+    BOOL _resetColor;
+}
+@end
+@implementation NullableBackgroundWindow
+- (NSColor *)backgroundColor { return _resetColor ? nil : [super backgroundColor]; }
+- (void)setBackgroundColor:(NSColor *)color {
+    [super setBackgroundColor:color];
+    _resetColor = color == nil;
+}
+@end
+
+static NSWindow *document(Class windowClass, BOOL opaque, NSColor *color) {
+    NSWindow *w = [[windowClass alloc] initWithContentRect:NSMakeRect(-8192, -8192, 380, 240)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     w.releasedWhenClosed = NO;
     w.backgroundColor = color;
@@ -98,7 +112,7 @@ int main(int argc, const char *argv[]) {
         CHECK(argc == 2);
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        NSWindow *w = document(YES, NSColor.whiteColor);
+        NSWindow *w = document(NSWindow.class, YES, NSColor.whiteColor);
         NSView *content = w.contentView;
         NSVisualEffectView *existing = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, 40, 20)];
         [content addSubview:existing];
@@ -111,7 +125,10 @@ int main(int argc, const char *argv[]) {
         text.backgroundColor = NSColor.greenColor;
         text.drawsBackground = NO;
         NSArray *initial = content.subviews;
-        NSWindow *second = document(NO, NSColor.blueColor);
+        NSWindow *second = document(NSWindow.class, NO, NSColor.blueColor);
+        NSWindow *reset = document(NullableBackgroundWindow.class, NO, NSColor.whiteColor);
+        reset.backgroundColor = nil;
+        CHECK(reset.visible && !reset.backgroundColor && !reset.opaque);
         NSTextView *other = [[NSTextView alloc] initWithFrame:second.contentView.bounds];
         [second.contentView addSubview:other];
         other.backgroundColor = NSColor.orangeColor;
@@ -129,6 +146,7 @@ int main(int argc, const char *argv[]) {
             LOAD(descriptor); LOAD(init); LOAD(enable); LOAD(configure); LOAD(disable); LOAD(unload);
             const ew_module_manifest_v1_t *desc = descriptor();
             CHECK(desc->abi_version == 1 && !strcmp(desc->module_id, "com.macfoundry.zesty-win"));
+            CHECK(!strcmp(desc->author, "MacFoundry"));
             ew_host_context_v1_t ctx = {1, sizeof(ctx), getpid(), getuid(), NSBundle.mainBundle.bundleIdentifier.UTF8String,
                 NSBundle.mainBundle.executablePath.fileSystemRepresentation, desc->capabilities};
             CHECK(init(&ctx) == EW_OK);
@@ -139,6 +157,9 @@ int main(int argc, const char *argv[]) {
             CHECK(effect.material == NSVisualEffectMaterialHUDWindow && effect.state == NSVisualEffectStateActive);
             CHECK(effect.blendingMode == NSVisualEffectBlendingModeBehindWindow && NSEqualRects(effect.frame, content.bounds));
             CHECK(!w.opaque && [w.backgroundColor isEqual:NSColor.clearColor]);
+            CHECK([reset.backgroundColor isEqual:NSColor.clearColor]);
+            reset.opaque = YES;
+            CHECK(!reset.opaque);
             CHECK(!scroll.drawsBackground && !text.drawsBackground && !other.drawsBackground);
             CHECK([scroll.backgroundColor isEqual:NSColor.clearColor] && [text.backgroundColor isEqual:NSColor.clearColor]);
             [w setContentSize:NSMakeSize(510, 310)];
@@ -148,8 +169,11 @@ int main(int argc, const char *argv[]) {
             CHECK(effect.blendingMode == NSVisualEffectBlendingModeWithinWindow && content.subviews.firstObject == effect);
             CHECK(configure("{\"material\":\"bad\"}") == EW_ERR_INVALID_ARG);
             CHECK(configure("{\"enabled\":false,\"blendingMode\":\"bad\"}") == EW_ERR_INVALID_ARG);
-            CHECK(configure("{\"state\":\"bad\"}") == EW_ERR_INVALID_ARG);
+            CHECK(configure("{\"material\":\"popover\",\"blendingMode\":\"behindWindow\",\"state\":\"bad\"}") == EW_ERR_INVALID_ARG);
             CHECK(configure("{\"enabled\":0}") == EW_ERR_INVALID_ARG);
+            [w orderBack:nil];
+            CHECK(effect.material == NSVisualEffectMaterialSidebar && effect.state == NSVisualEffectStateInactive);
+            CHECK(effect.blendingMode == NSVisualEffectBlendingModeWithinWindow && !reset.opaque);
             CHECK(configure("{\"transparentContentBackground\":false}") == EW_OK && BACKGROUNDS);
             CHECK(effect.material == NSVisualEffectMaterialSidebar && effect.superview == content && !w.opaque);
             CHECK(other.drawsBackground && [other.backgroundColor isEqual:NSColor.orangeColor]);
@@ -159,18 +183,28 @@ int main(int argc, const char *argv[]) {
             CHECK(other.drawsBackground && [other.backgroundColor isEqual:NSColor.orangeColor]);
             CHECK(second.contentView.subviews.count == 1 && second.contentView.subviews.firstObject == other);
             CHECK(configure("{\"enabled\":false}") == EW_OK && RESTORED && !effect.superview);
+            CHECK(reset.opaque && !reset.backgroundColor);
             CHECK(configure("{\"enabled\":true,\"material\":\"popover\"}") == EW_OK && !scroll.drawsBackground);
             CHECK([(NSVisualEffectView *)content.subviews.firstObject material] == NSVisualEffectMaterialPopover);
+            CHECK(!reset.opaque);
+            reset.opaque = NO; // Same as the forced value, but supersedes the previous YES request.
             CHECK(disable() == EW_OK && RESTORED);
+            CHECK(!reset.opaque && !reset.backgroundColor);
             CHECK(enable("{\"material\":\"headerView\",\"state\":\"followsWindowActiveState\"}") == EW_OK);
             effect = (NSVisualEffectView *)content.subviews.firstObject;
             CHECK(effect.material == NSVisualEffectMaterialHeaderView && effect.state == NSVisualEffectStateFollowsWindowActiveState);
             CHECK(configure("{\"material\":\"underWindowBackground\"}") == EW_OK);
             CHECK(effect.material == NSVisualEffectMaterialUnderWindowBackground);
+            reset.opaque = YES;
+            CHECK(!reset.opaque);
             CHECK(unload() == EW_OK && RESTORED);
+            CHECK(reset.opaque && !reset.backgroundColor);
         }
         CHECK(dlclose(image) == 0);
         CHECK(dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD) == NULL);
+        reset.opaque = NO;
+        CHECK(!reset.opaque && !reset.backgroundColor);
+        [reset close];
         [w orderBack:nil];
         CHECK(RESTORED);
         [w close];

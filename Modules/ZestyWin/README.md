@@ -21,8 +21,8 @@ and approve the exact build for the intended target in MacFoundry. All changes a
 | `state` | `active` | `followsWindowActiveState`, `active`, `inactive` |
 | `transparentContentBackground` | `true` | Temporarily clear standard scroll and text view backgrounds. Turn off to restore them without removing the effect. |
 
-Disabling or unloading removes only ZestyWin's effects and restores the saved window
-opacity, colors and individual background drawing flags. Run
+Disabling or unloading removes only ZestyWin's effects, restores the saved colors and
+background drawing flags, and applies the host's latest window opacity request. Run
 `python3 -m unittest Tests.test_batch5_zestywin -v` from the repository root for
 manifest checks and, on Apple silicon, an AppKit lifecycle test in an owned fixture.
 The fixture is not evidence of compatibility with a particular stock app.

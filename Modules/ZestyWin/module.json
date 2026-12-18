@@ -4,6 +4,7 @@
   "name": "MacFoundry ZestyWin",
   "version": "1.0.0",
   "license": "MPL-2.0",
+  "author": "MacFoundry",
   "abiVersion": 1,
   "entryDylib": "libZestyWin.dylib",
   "targets": [
