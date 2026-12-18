@@ -11,16 +11,24 @@ struct CLIExecutionResult: Sendable {
     let commandLine: [String]
 }
 
-final class EwctlBridge: @unchecked Sendable {
-    let cliPath: URL?
+struct RuntimeResolution: Sendable {
+    let cli: URL?
     let repoRoot: URL?
+    let appVersion: String?
+    let runtimeVersion: String?
+    let status: String
+    let error: String?
+}
+
+final class EwctlBridge: @unchecked Sendable {
+    let resolution: RuntimeResolution
+    var cliPath: URL? { resolution.cli }
+    var repoRoot: URL? { resolution.repoRoot }
     let environment: [String: String]
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment, bundleURL: URL = Bundle.main.bundleURL) {
         self.environment = environment
-        let resolved = EwctlBridge.resolvePaths(environment: environment, bundleURL: bundleURL)
-        self.cliPath = resolved.cli
-        self.repoRoot = resolved.repoRoot
+        self.resolution = EwctlBridge.resolvePaths(environment: environment, bundleURL: bundleURL)
     }
 
     private static func envValue(_ keys: [String], in env: [String: String]) -> String? {
@@ -32,6 +40,10 @@ final class EwctlBridge: @unchecked Sendable {
         return nil
     }
 
+    private static func isIsolatedEnvironment(_ env: [String: String]) -> Bool {
+        envValue(["MF_STATE_PATH", "EW_STATE_PATH", "MF_POLICY_PATH", "EW_POLICY_PATH", "MF_MODULES_DIR", "EW_MODULES_DIR"], in: env) != nil
+    }
+
     private static func homeDir(in env: [String: String], fm: FileManager) -> URL {
         if let raw = env["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
             return URL(fileURLWithPath: raw)
@@ -39,45 +51,99 @@ final class EwctlBridge: @unchecked Sendable {
         return fm.homeDirectoryForCurrentUser
     }
 
+    private static func isExecutableFile(_ url: URL, fm: FileManager) -> Bool {
+        let target = url.resolvingSymlinksInPath()
+        return (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            && fm.isExecutableFile(atPath: target.path)
+    }
+
+    private static func appVersion(at bundle: URL) -> String? {
+        guard let data = try? Data(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let info = plist as? [String: Any],
+              let raw = info["CFBundleShortVersionString"] as? String else { return nil }
+        let version = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return version.isEmpty ? nil : version
+    }
+
     private static func findCliUnder(root: URL, fm: FileManager) -> URL? {
         for rel in ["Scripts/macfoundry", "Scripts/ewctl"] {
             let cand = root.appendingPathComponent(rel)
-            if fm.isExecutableFile(atPath: cand.path) {
+            if isExecutableFile(cand, fm: fm) {
                 return cand
             }
         }
         return nil
     }
 
-    static func resolvePaths(environment: [String: String], bundleURL: URL) -> (cli: URL?, repoRoot: URL?) {
+    static func resolvePaths(environment: [String: String], bundleURL: URL) -> RuntimeResolution {
         let fm = FileManager.default
         let home = homeDir(in: environment, fm: fm)
+        let bundle = bundleURL.standardizedFileURL
+        let bundledRuntime = bundle.appendingPathComponent("Contents/Resources/runtime")
+        let expectedVersion = appVersion(at: bundle)
+        let isolated = isIsolatedEnvironment(environment)
 
+        func selected(_ cli: URL, root: URL) -> RuntimeResolution {
+            // The wrapper loads code beside the dereferenced Scripts directory, not a different
+            // MF_REPO_ROOT's VERSION. Preserve explicit root overrides only in isolated tests.
+            let scripts = cli.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent()
+            let actualRoot = !isolated && scripts.lastPathComponent == "Scripts"
+                ? scripts.deletingLastPathComponent() : root.resolvingSymlinksInPath().standardizedFileURL
+            let raw = try? String(contentsOf: actualRoot.appendingPathComponent("VERSION"), encoding: .utf8)
+            let version = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let actualVersion = version.flatMap { $0.isEmpty ? nil : $0 }
+            let status: String
+            let error: String?
+            if isolated {
+                status = "isolated"
+                error = nil
+            } else if bundle.pathExtension.lowercased() != "app" {
+                status = "development"
+                error = nil
+            } else if actualRoot == bundledRuntime {
+                status = "embedded"
+                error = nil
+            } else if expectedVersion == nil {
+                status = "app-version-missing"
+                error = "Runtime refused / 拒用外置运行时: app CFBundleShortVersionString is missing, empty or unreadable; runtime VERSION=\(actualVersion ?? "<missing or unreadable>") at \(actualRoot.path). Cannot verify compatibility; no CLI was run."
+            } else if actualVersion == nil {
+                status = "runtime-version-missing"
+                error = "Runtime refused / 拒用外置运行时: app version=\(expectedVersion!); runtime VERSION is missing, empty or unreadable at \(actualRoot.path). Cannot verify compatibility; no CLI was run."
+            } else if actualVersion != expectedVersion {
+                status = "version-mismatch"
+                error = "Runtime refused / 拒用外置运行时: app version=\(expectedVersion!); runtime VERSION=\(actualVersion!) at \(actualRoot.path). Versions do not match; no CLI was run."
+            } else {
+                status = "matched"
+                error = nil
+            }
+            return RuntimeResolution(cli: error == nil ? cli : nil, repoRoot: actualRoot,
+                                     appVersion: expectedVersion, runtimeVersion: actualVersion, status: status, error: error)
+        }
         if let explicitCli = envValue(["MF_CLI_PATH", "EW_CLI_PATH"], in: environment) {
             let url = URL(fileURLWithPath: explicitCli)
-            if fm.isExecutableFile(atPath: url.path) {
+            if isExecutableFile(url, fm: fm) {
                 let root = resolveRepoRoot(explicit: envValue(["MF_REPO_ROOT", "EW_REPO_ROOT"], in: environment), fallbackFromCli: url, home: home, fm: fm)
-                return (url, root)
+                return selected(url, root: root)
             }
         }
 
         if let explicitRoot = envValue(["MF_REPO_ROOT", "EW_REPO_ROOT"], in: environment) {
             let rootUrl = URL(fileURLWithPath: explicitRoot)
             if let found = findCliUnder(root: rootUrl, fm: fm) {
-                return (found, rootUrl)
+                return selected(found, root: rootUrl)
             }
         }
 
         // (a) Embedded runtime inside MacFoundry.app/Contents/Resources/runtime
-        let bundledRuntime = bundleURL.standardizedFileURL.appendingPathComponent("Contents/Resources/runtime")
         if let found = findCliUnder(root: bundledRuntime, fm: fm) {
-            return (found, bundledRuntime)
+            return selected(found, root: bundledRuntime)
         }
 
         var cursor = bundleURL.standardizedFileURL.deletingLastPathComponent()
         for _ in 0..<8 {
             if let found = findCliUnder(root: cursor, fm: fm) {
-                return (found, cursor)
+                return selected(found, root: cursor)
             }
             let parent = cursor.deletingLastPathComponent()
             if parent.path == cursor.path { break }
@@ -87,7 +153,7 @@ final class EwctlBridge: @unchecked Sendable {
         var cwd = URL(fileURLWithPath: fm.currentDirectoryPath).standardizedFileURL
         for _ in 0..<6 {
             if let found = findCliUnder(root: cwd, fm: fm) {
-                return (found, cwd)
+                return selected(found, root: cwd)
             }
             let parent = cwd.deletingLastPathComponent()
             if parent.path == cwd.path { break }
@@ -97,7 +163,7 @@ final class EwctlBridge: @unchecked Sendable {
         // (b) Standard user production runtime: ~/.local/share/MacFoundry/runtime/Scripts/macfoundry
         let stdRuntime = home.appendingPathComponent(".local/share/MacFoundry/runtime")
         if let found = findCliUnder(root: stdRuntime, fm: fm) {
-            return (found, stdRuntime)
+            return selected(found, root: stdRuntime)
         }
 
         // (c) Standard installed CLI shims / Homebrew symlinks (dereferenced to real runtime root)
@@ -110,14 +176,16 @@ final class EwctlBridge: @unchecked Sendable {
             URL(fileURLWithPath: "/usr/local/bin/ewctl"),
         ]
         for cand in binCandidates {
-            if fm.isExecutableFile(atPath: cand.path) {
+            if isExecutableFile(cand, fm: fm) {
                 let root = resolveRepoRoot(explicit: envValue(["MF_REPO_ROOT", "EW_REPO_ROOT"], in: environment), fallbackFromCli: cand, home: home, fm: fm)
-                return (cand, root)
+                return selected(cand, root: root)
             }
         }
 
         let fallbackRoot = envValue(["MF_REPO_ROOT", "EW_REPO_ROOT"], in: environment).map { URL(fileURLWithPath: $0) }
-        return (nil, fallbackRoot)
+        return RuntimeResolution(cli: nil, repoRoot: fallbackRoot, appVersion: expectedVersion,
+                                 runtimeVersion: nil, status: "cli-not-found",
+                                 error: "CLI not found / 未找到 CLI (checked Scripts/macfoundry and Scripts/ewctl, embedded and external runtime paths). App version=\(expectedVersion ?? "<unknown>"); no runnable runtime was selected; no CLI was run.")
     }
 
     private static func resolveRepoRoot(explicit: String?, fallbackFromCli cli: URL, home: URL, fm: FileManager) -> URL {
@@ -182,7 +250,7 @@ final class EwctlBridge: @unchecked Sendable {
     }
 
     var isIsolatedStateMode: Bool {
-        EwctlBridge.envValue(["MF_STATE_PATH", "EW_STATE_PATH", "MF_POLICY_PATH", "EW_POLICY_PATH", "MF_MODULES_DIR", "EW_MODULES_DIR"], in: environment) != nil
+        EwctlBridge.isIsolatedEnvironment(environment)
     }
 
     private func isolationFlags() -> [String] {
@@ -225,7 +293,7 @@ final class EwctlBridge: @unchecked Sendable {
             return CLIExecutionResult(
                 exitCode: 127,
                 stdout: "",
-                stderr: "CLI not found (checked Scripts/macfoundry and Scripts/ewctl). Set MF_CLI_PATH or MF_REPO_ROOT.",
+                stderr: resolution.error ?? "CLI not found.",
                 commandLine: subcommand
             )
         }

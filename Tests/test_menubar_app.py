@@ -307,6 +307,7 @@ FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: resul
 
             env_ew = {k: v for k, v in os.environ.items() if not k.startswith(("MF_", "EW_"))}
             env_ew["EW_REPO_ROOT"] = str(fake_repo)
+            env_ew["EW_STATE_PATH"] = str(Path(tmp) / "state.json")
             r_ew = subprocess.run([str(exe), "--selftest-resolve"], capture_output=True, text=True, env=env_ew, timeout=15)
             self.assertEqual(r_ew.returncode, 0, r_ew.stderr)
             self.assertEqual(json.loads(r_ew.stdout)["cliName"], "ewctl")
@@ -315,6 +316,7 @@ FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: resul
             mf_stub.chmod(mf_stub.stat().st_mode | stat.S_IXUSR)
             env_mf = {k: v for k, v in os.environ.items() if not k.startswith(("MF_", "EW_"))}
             env_mf["MF_REPO_ROOT"] = str(fake_repo)
+            env_mf["MF_STATE_PATH"] = str(Path(tmp) / "state.json")
             r_mf = subprocess.run([str(exe), "--selftest-resolve"], capture_output=True, text=True, env=env_mf, timeout=15)
             self.assertEqual(r_mf.returncode, 0, r_mf.stderr)
             self.assertEqual(json.loads(r_mf.stdout)["cliName"], "macfoundry")
@@ -329,6 +331,9 @@ FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: resul
             std_cli = std_scripts / "macfoundry"
             std_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             std_cli.chmod(std_cli.stat().st_mode | stat.S_IXUSR)
+            with (APP_DIR / "Resources/Info.plist").open("rb") as handle:
+                app_version = plistlib.load(handle)["CFBundleShortVersionString"]
+            (std_runtime / "VERSION").write_text(app_version + "\n", encoding="utf-8")
             clean_env = {"HOME": str(standalone_home), "PATH": "/usr/bin:/bin"}
             isolated_app = Path(tmp) / "isolated-apps" / "MacFoundry.app"
             isolated_app.parent.mkdir(parents=True)
@@ -490,6 +495,197 @@ FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: resul
             bad_file.write_text("{not valid json", encoding="utf-8")
             p3 = subprocess.run([str(exe), "--selftest-parse", str(bad_file)], capture_output=True, text=True, timeout=15)
             self.assertNotEqual(p3.returncode, 0)
+
+
+@unittest.skipUnless(shutil.which("swiftc"), "requires a local Swift Foundation compiler")
+class RuntimeVersionResolutionTests(unittest.TestCase):
+    """Run the production resolver/selftest with inert files, never the repository CLI."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build = tempfile.TemporaryDirectory(prefix="mf-resolve-build-")
+        cls.addClassCleanup(cls.build.cleanup)
+        build = Path(cls.build.name)
+        # The model/UI-dependent half is irrelevant to resolution. Compile the unchanged
+        # Foundation bridge prefix, including runEwctl, and the real selftest printer.
+        bridge = (APP_DIR / "Sources/EwctlBridge.swift").read_text(encoding="utf-8")
+        (build / "EwctlBridge.swift").write_text(bridge.split("    func fetchDoctor()", 1)[0] + "}\n", encoding="utf-8")
+        main = (APP_DIR / "Sources/main.swift").read_text(encoding="utf-8")
+        printer = "private func runResolveSelfTest(" + main.split("private func runResolveSelfTest(", 1)[1].split("\nprivate func runParserSelfTest(", 1)[0]
+        (build / "main.swift").write_text("import Foundation\n" + printer + r'''
+let environment = try JSONDecoder().decode([String: String].self, from: FileHandle.standardInput.readDataToEndOfFile())
+let bridge = EwctlBridge(environment: environment, bundleURL: URL(fileURLWithPath: CommandLine.arguments[1]))
+if CommandLine.arguments.contains("--run-cli") {
+    Task {
+        let result = await bridge.runEwctl(subcommand: ["doctor"])
+        let output: [String: Any] = ["exitCode": result.exitCode, "stdout": result.stdout,
+                                     "stderr": result.stderr, "commandLine": result.commandLine]
+        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: output))
+        exit(0)
+    }
+    dispatchMain()
+}
+exit(runResolveSelfTest(bridge: bridge))
+''', encoding="utf-8")
+        cls.exe = build / "resolve"
+        compiled = subprocess.run(["swiftc", "-swift-version", "5", build / "EwctlBridge.swift", build / "main.swift", "-o", cls.exe],
+                                  capture_output=True, text=True, timeout=30)
+        if compiled.returncode:
+            raise AssertionError(compiled.stdout + compiled.stderr)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mf-runtime-version-")
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.bundle = self.base / "Applications/MacFoundry.app"
+        (self.bundle / "Contents").mkdir(parents=True)
+        self.info = self.bundle / "Contents/Info.plist"
+        self.info.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "2.0.0", "CFBundleVersion": "777"}))
+        self.runtime = self.home / ".local/share/MacFoundry/runtime"
+
+    def make_runtime(self, root, version=b"2.0.0\n", name="macfoundry"):
+        scripts = root / "Scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        cli = scripts / name
+        # If a rejection regresses, this exits 86 without writing files or changing state.
+        cli.write_text("#!/bin/sh\nexit 86\n", encoding="utf-8")
+        cli.chmod(0o700)
+        if version is not None:
+            (root / "VERSION").write_bytes(version)
+        return cli
+
+    def resolve(self, *, run_cli=False, bundle=None, cwd=None, **overrides):
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "MF_NO_ACTIVATE": "1", **overrides}
+        args = [self.exe, bundle or self.bundle]
+        if run_cli:
+            args.append("--run-cli")
+        result = subprocess.run(args, input=json.dumps(env), cwd=cwd or self.base,
+                                capture_output=True, text=True, timeout=5)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        data = json.loads(result.stdout)
+        if not run_cli:
+            self.assertEqual(result.returncode, 0 if data["ok"] else 1)
+        return data
+
+    def assert_refused(self, status, **options):
+        result = self.resolve(**options)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["cliPath"], "")
+        self.assertEqual(result["runtimeStatus"], status)
+        self.assertIn("no CLI was run", result["runtimeReason"])
+        run = self.resolve(run_cli=True, **options)
+        self.assertEqual(run["exitCode"], 127)  # Executing the fixture would return 86.
+        self.assertEqual(run["stdout"], "")
+        self.assertEqual(run["stderr"], result["runtimeReason"])
+        self.assertEqual(run["commandLine"], ["doctor"])
+        return result
+
+    def test_matching_standard_runtime_and_cli_priority(self):
+        self.make_runtime(self.runtime, name="ewctl")
+        cli = self.make_runtime(self.runtime)
+        result = self.resolve()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["cliPath"], str(cli))
+        self.assertEqual(result["repoRoot"], str(self.runtime))
+        self.assertEqual(result["appVersion"], "2.0.0")
+        self.assertEqual(result["runtimeVersion"], "2.0.0")
+        self.assertEqual(result["runtimeStatus"], "matched")
+        self.assertEqual(result["runtimeReason"], "")
+
+    def test_mismatch_never_executes_or_falls_back(self):
+        fallback = self.make_runtime(self.base / "matching-fallback")
+        shim = self.home / ".local/bin/macfoundry"
+        shim.parent.mkdir(parents=True)
+        shim.symlink_to(fallback)
+        for version in (b"1.0.0", b"3.0.0", b"not-a-version"):
+            with self.subTest(version=version):
+                self.make_runtime(self.runtime, version)
+                result = self.assert_refused("version-mismatch")
+                self.assertEqual(result["repoRoot"], str(self.runtime))
+                self.assertEqual(result["runtimeVersion"], version.decode())
+                self.assertIn(version.decode(), result["runtimeReason"])
+                self.assertIn("2.0.0", result["runtimeReason"])
+
+    def test_missing_empty_unreadable_and_directory_version_refused(self):
+        self.make_runtime(self.runtime, None)
+        version_file = self.runtime / "VERSION"
+        for value in (None, b"", b" \n", b"\xff", "directory"):
+            with self.subTest(value=value):
+                if version_file.exists():
+                    version_file.unlink()
+                if value == "directory":
+                    version_file.mkdir()
+                elif value is not None:
+                    version_file.write_bytes(value)
+                result = self.assert_refused("runtime-version-missing")
+                self.assertEqual(result["runtimeVersion"], "")
+                self.assertIn(str(self.runtime), result["runtimeReason"])
+
+    def test_actual_symlink_target_version_not_decoy_root(self):
+        old_cli = self.make_runtime(self.base / "old-runtime", b"1.0.0")
+        decoy_cli = self.make_runtime(self.runtime)
+        decoy_cli.unlink()
+        decoy_cli.symlink_to(old_cli)
+        result = self.assert_refused("version-mismatch")
+        self.assertEqual(result["repoRoot"], str(old_cli.parent.parent))
+        self.assertEqual(result["runtimeVersion"], "1.0.0")
+        result = self.assert_refused("version-mismatch", MF_CLI_PATH=str(old_cli), MF_REPO_ROOT=str(self.runtime))
+        self.assertEqual(result["runtimeVersion"], "1.0.0")
+
+    def test_installed_symlink_and_embedded_layouts(self):
+        cli = self.make_runtime(self.base / "alternate", name="ewctl")
+        shim = self.home / ".local/bin/ewctl"
+        shim.parent.mkdir(parents=True)
+        shim.symlink_to(cli)
+        result = self.resolve()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["repoRoot"], str(cli.parent.parent))
+        self.assertEqual(result["runtimeStatus"], "matched")
+        embedded = self.bundle / "Contents/Resources/runtime"
+        embedded_cli = self.make_runtime(embedded, None)
+        result = self.resolve()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["cliPath"], str(embedded_cli))
+        self.assertEqual(result["runtimeStatus"], "embedded")
+
+    def test_no_cli_and_executable_directory_not_accepted(self):
+        self.assert_refused("cli-not-found")
+        directory = self.runtime / "Scripts/macfoundry"
+        directory.mkdir(parents=True)
+        (self.runtime / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        self.assert_refused("cli-not-found")
+
+    def test_explicit_isolated_legacy_development_remains_usable(self):
+        root = self.base / "development"
+        cli = self.make_runtime(root, b"1.0.0", name="ewctl")
+        for key in ("MF_STATE_PATH", "EW_STATE_PATH", "MF_POLICY_PATH", "EW_POLICY_PATH", "MF_MODULES_DIR", "EW_MODULES_DIR"):
+            with self.subTest(key=key):
+                result = self.resolve(EW_REPO_ROOT=str(root), **{key: str(self.base / "isolated")})
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["isolated"])
+                self.assertEqual(result["cliPath"], str(cli))
+                self.assertEqual(result["runtimeStatus"], "isolated")
+        (root / "VERSION").unlink()
+        result = self.resolve(MF_REPO_ROOT=str(root), MF_STATE_PATH=str(self.base / "state.json"))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["runtimeVersion"], "")
+        result = self.resolve(bundle=self.base / "command-line-build", MF_REPO_ROOT=str(root))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["runtimeStatus"], "development")
+
+    def test_missing_or_broken_app_version_refused(self):
+        self.make_runtime(self.runtime)
+        for contents in (None, b"broken plist", plistlib.dumps({"CFBundleShortVersionString": " "}),
+                         plistlib.dumps({"CFBundleVersion": "2.0.0"})):
+            with self.subTest(contents=contents):
+                self.info.unlink(missing_ok=True)
+                if contents is not None:
+                    self.info.write_bytes(contents)
+                result = self.assert_refused("app-version-missing")
+                self.assertEqual(result["runtimeVersion"], "2.0.0")
+                self.assertEqual(result["appVersion"], "")
 
 
 if __name__ == "__main__":

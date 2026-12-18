@@ -10,20 +10,23 @@ private func printUsage() {
       --smoke-tab <tab>             Tab to render in smoke mode: environment | modules | ecosystem | activity
       --smoke-hold-seconds <sec>    Keep live non-activating window open N seconds for external AX checks
       --selftest-parse <json_path>  Offline Codable/bridge parser self-test against a JSON fixture (no GUI)
-      --selftest-resolve            Print resolved CLI and repo paths for current MF_*/EW_* environment (no GUI)
+      --selftest-resolve            Print CLI/root paths, app/runtime versions and refusal reason (no GUI or CLI execution)
       --help, -h                    Show this help text
     """
     print(text)
 }
 
-private func runResolveSelfTest() -> Int32 {
-    let bridge = EwctlBridge()
+private func runResolveSelfTest(bridge: EwctlBridge = EwctlBridge()) -> Int32 {
     let outObj: [String: Any] = [
         "ok": bridge.cliPath != nil,
         "cliPath": bridge.cliPath?.path ?? "",
         "cliName": bridge.cliPath?.lastPathComponent ?? "",
         "repoRoot": bridge.repoRoot?.path ?? "",
         "isolated": bridge.isIsolatedStateMode,
+        "appVersion": bridge.resolution.appVersion ?? "",
+        "runtimeVersion": bridge.resolution.runtimeVersion ?? "",
+        "runtimeStatus": bridge.resolution.status,
+        "runtimeReason": bridge.resolution.error ?? "",
     ]
     if let data = try? JSONSerialization.data(withJSONObject: outObj, options: [.sortedKeys]) {
         FileHandle.standardOutput.write(data)
@@ -152,7 +155,11 @@ if let path = selfTestPath {
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
-    let delegate = WorkbenchAppDelegate(smokeOptions: smokeOptions)
+    let store = WorkbenchStore()
+    if let reason = store.bridge.resolution.error {
+        store.banner = BannerNotice(severity: .warning, title: "Runtime unavailable / 运行时不可用", detail: reason)
+    }
+    let delegate = WorkbenchAppDelegate(smokeOptions: smokeOptions, store: store)
     app.delegate = delegate
     withExtendedLifetime(delegate) {
         app.run()
