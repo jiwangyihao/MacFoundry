@@ -13,6 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "Runtime"), str(ROOT)]
 from ew_framework.manifest import ManifestValidationError, load_manifest_file, validate_config
+from Tests.test_sdk_v1_hooks import _can_execute_arm64e
 
 HOST = "com.macfoundry.ecosystem.batch2-fixture"
 DEFAULTS = {"enabledOnLastWindowClose": True, "delayMs": 250,
@@ -77,6 +78,9 @@ class Goodbye(unittest.TestCase):
                     image = root / f"Goodbye-{arch}.dylib"
                     run("lipo", package / self.module["entryDylib"], "-thin", arch, "-output", image)
                     run("codesign", "--verify", "--strict", image)
+                    if arch == "arm64e" and not _can_execute_arm64e():
+                        print("Goodbye: arm64e built and verified; host disallows arm64e execution")
+                        continue
                     result = subprocess.run([binary, image], text=True, capture_output=True, timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                     receipt = json.loads(result.stdout)

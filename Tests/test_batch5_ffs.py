@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "Runtime"), str(ROOT)]
 from ew_framework.manifest import (ManifestValidationError, check_manifest_conflicts,
                                    load_manifest_file, validate_config)
+from Tests.test_sdk_v1_hooks import _can_execute_arm64e
 from Verification.Batch2Modules.run import ARCHES, build_package
 
 HOST = "com.macfoundry.ecosystem.batch2-fixture"
@@ -78,6 +79,9 @@ class FFS(unittest.TestCase):
                         "-mmacosx-version-min=14.0", "-I", ROOT / "SDK/include", "-framework", "AppKit",
                         "-x", "objective-c", "-", "-o", binary], input=APPKIT, text=True, check=True)
         subprocess.run(["codesign", "-fs", "-", "--timestamp=none", app], check=True)
+        if arch == "arm64e" and not _can_execute_arm64e():
+            print("FFS: arm64e built and verified; host disallows arm64e execution")
+            return
         subprocess.run([binary, image], check=True, timeout=15)
 
 

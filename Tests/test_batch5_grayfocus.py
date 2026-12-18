@@ -11,8 +11,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "Runtime"))
+sys.path[:0] = [str(ROOT / "Runtime"), str(ROOT)]
 from ew_framework.manifest import ManifestValidationError, load_manifest_file, validate_config
+from Tests.test_sdk_v1_hooks import _can_execute_arm64e
 
 MODULE = ROOT / "Modules/GrayFocus"
 HOST = "com.macfoundry.ecosystem.batch2-fixture"
@@ -73,6 +74,9 @@ class GrayFocusTests(unittest.TestCase):
                     subprocess.run(["xcrun", "clang", "-arch", arch, "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
                                     "-I", ROOT / "SDK/include", source, "-framework", "AppKit",
                                     "-framework", "CoreImage", "-o", exe], check=True)
+                    if arch == "arm64e" and not _can_execute_arm64e():
+                        print("GrayFocus: arm64e built and verified; host disallows arm64e execution")
+                        continue
                     subprocess.run([exe, thin], check=True, timeout=20)
 
 
