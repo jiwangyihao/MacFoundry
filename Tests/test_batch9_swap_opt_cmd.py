@@ -95,6 +95,7 @@ class SwapOptCmdTests(unittest.TestCase):
 
 APPKIT_HOST = r'''
 #import <AppKit/AppKit.h>
+#include <IOKit/hidsystem/ev_keymap.h>
 #include <dlfcn.h>
 #include <ew_module_sdk.h>
 #include <string.h>
@@ -104,31 +105,39 @@ APPKIT_HOST = r'''
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); } } while (0)
 #define LOAD(fn) __typeof__(&ew_module_##fn##_v1) fn = dlsym(image, "ew_module_" #fn "_v1"); CHECK(fn)
 
+static NSEvent *received;
+static NSUInteger deliveries;
+
 // Give the fixture a local input focus without ordering a window or taking focus from the user.
 @interface SwapFixtureApplication : NSApplication
 @property(nonatomic, weak) NSWindow *inputWindow;
 @end
 @implementation SwapFixtureApplication
 - (NSWindow *)keyWindow { return _inputWindow ?: [super keyWindow]; }
-@end
-
-static IMP appOriginal, peerPrevious, foreignPrevious;
-static NSEvent *received;
-static NSUInteger deliveries;
-static __typeof__(&ew_module_unload_v1) unloadDuringDispatch;
-
-// The last consumer records the event instead of executing synthetic shortcuts.
-static void captureEvent(NSApplication *app, SEL selector, NSEvent *event) {
-    CHECK(app == NSApp && selector == @selector(sendEvent:));
+// Consume shortcuts here without calling super, as a Terminal subclass can do.
+- (void)sendEvent:(NSEvent *)event {
     ++deliveries;
     received = event;
+}
+@end
+
+// The cooperative chain belongs to the defining class, not this inheriting leaf.
+@interface SwapFixtureLeaf : SwapFixtureApplication @end
+@implementation SwapFixtureLeaf @end
+
+static IMP appOriginal, peerPrevious, foreignPrevious;
+typedef void (*EventSender)(NSApplication *, SEL, NSEvent *);
+static __typeof__(&ew_module_unload_v1) unloadDuringDispatch;
+
+static void predecessorEvent(NSApplication *app, SEL selector, NSEvent *event) {
+    CHECK(app == NSApp && selector == @selector(sendEvent:));
     if (unloadDuringDispatch) {
         CHECK(unloadDuringDispatch() == EW_ERR_RUNTIME);
         unloadDuringDispatch = NULL;
     }
+    ((EventSender)appOriginal)(app, selector, event);
 }
 
-typedef void (*EventSender)(NSApplication *, SEL, NSEvent *);
 static void foreignEvent(NSApplication *app, SEL selector, NSEvent *event) {
     ((EventSender)foreignPrevious)(app, selector, event);
 }
@@ -139,16 +148,22 @@ static void peerEvent(NSApplication *app, SEL selector, NSEvent *event) {
 static const NSEventModifierFlags opt = NSEventModifierFlagOption, cmd = NSEventModifierFlagCommand;
 static const NSEventType down = NSEventTypeKeyDown, up = NSEventTypeKeyUp, change = NSEventTypeFlagsChanged;
 
-static NSEvent *key(NSEventType type, NSEventModifierFlags flags, unsigned short code, NSString *text) {
+static NSEvent *keyInWindow(NSWindow *window, NSEventType type, NSEventModifierFlags flags,
+                            unsigned short code, NSString *text, NSString *plain) {
     NSEvent *event = [NSEvent keyEventWithType:type location:NSMakePoint(23, 17) modifierFlags:flags
-        timestamp:1234.5 windowNumber:NSApp.keyWindow.windowNumber context:nil
-        characters:text charactersIgnoringModifiers:text.lowercaseString isARepeat:type == down keyCode:code];
+        timestamp:1234.5 windowNumber:window.windowNumber context:nil
+        characters:text charactersIgnoringModifiers:plain isARepeat:type == down keyCode:code];
     CHECK(event && event.modifierFlags == flags);
     return event;
 }
 
-#define EXPECT(event, flags) expectEvent(__LINE__, event, flags)
-static void expectEvent(int line, NSEvent *event, NSEventModifierFlags expected) {
+static NSEvent *key(NSEventType type, NSEventModifierFlags flags, unsigned short code, NSString *text) {
+    return keyInWindow(NSApp.keyWindow, type, flags, code, text, text);
+}
+
+#define EXPECT(event, flags) expectEvent(__LINE__, event, flags, nil)
+#define EXPECT_TEXT(event, flags, text) expectEvent(__LINE__, event, flags, text)
+static void expectEvent(int line, NSEvent *event, NSEventModifierFlags expected, NSString *expectedText) {
     NSEventModifierFlags before = event.modifierFlags;
     deliveries = 0;
     received = nil;
@@ -167,7 +182,7 @@ static void expectEvent(int line, NSEvent *event, NSEventModifierFlags expected)
     if (event.type == down || event.type == up || event.type == change) CHECK(received.keyCode == event.keyCode);
     if (event.type == down || event.type == up) {
         CHECK(received.isARepeat == event.isARepeat);
-        CHECK([received.characters isEqual:event.characters]);
+        CHECK([received.characters isEqual:expectedText ?: event.characters]);
         CHECK([received.charactersIgnoringModifiers isEqual:event.charactersIgnoringModifiers]);
     }
 }
@@ -188,7 +203,7 @@ static NSDictionary *snapshot(__typeof__(&ew_module_status_v1) status, NSString 
 
 static void testEvents(void) {
     NSEventModifierFlags rest = NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagCapsLock |
-        NSEventModifierFlagFunction | NSEventModifierFlagNumericPad;
+        NSEventModifierFlagFunction | NSEventModifierFlagNumericPad | NX_DEVICELSHIFTKEYMASK;
     NSEventType types[] = {down, up, change};
     for (size_t i = 0; i < 3; ++i) {
         NSEventType type = types[i];
@@ -198,6 +213,13 @@ static void testEvents(void) {
         EXPECT(key(type, cmd | rest, type == change ? 55 : code, text), opt | rest);
         EXPECT(key(type, cmd | opt | rest, code, text), cmd | opt | rest);
         EXPECT(key(type, rest, code, text), rest);
+        EXPECT(key(type, opt | NX_DEVICELALTKEYMASK | rest, code, text), cmd | NX_DEVICELCMDKEYMASK | rest);
+        EXPECT(key(type, cmd | NX_DEVICELCMDKEYMASK, type == change ? 55 : code, text), opt | NX_DEVICELALTKEYMASK);
+        EXPECT(key(type, opt | NX_DEVICERALTKEYMASK, type == change ? 61 : code, text), cmd | NX_DEVICERCMDKEYMASK);
+        EXPECT(key(type, cmd | NX_DEVICERCMDKEYMASK | rest, type == change ? 54 : code, text),
+               opt | NX_DEVICERALTKEYMASK | rest);
+        NSEventModifierFlags both = cmd | opt | NX_DEVICELALTKEYMASK | NX_DEVICERCMDKEYMASK;
+        EXPECT(key(type, both, code, text), both);
     }
     EXPECT([NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:cmd
         timestamp:567.25 windowNumber:NSApp.keyWindow.windowNumber context:nil subtype:0 data1:0 data2:0], cmd);
@@ -207,10 +229,27 @@ static void testEvents(void) {
         EXPECT(key(types[i], cmd, 46, @"m"), cmd);
         EXPECT(key(types[i], cmd, 48, @"\t"), cmd);
         EXPECT(key(types[i], opt, 12, @"q"), cmd);
+        NSEvent *optionF = keyInWindow(NSApp.keyWindow, types[i], opt, 3, @"ƒ", @"f");
+        EXPECT_TEXT(optionF, cmd, @"f");
+        CHECK([optionF.characters isEqual:@"ƒ"]);
+        EXPECT_TEXT(keyInWindow(NSApp.keyWindow, types[i], opt, 14, @"", @"e"), cmd, @"e");
+        EXPECT(keyInWindow(NSApp.keyWindow, types[i], opt, 3, @"ƒ", @""), cmd);
+        EXPECT(keyInWindow(NSApp.keyWindow, types[i], cmd, 3, @"ƒ", @"f"), opt);
     }
     EXPECT(key(down, cmd, 12, @""), cmd);
     EXPECT(key(down, cmd, 0, @"q"), cmd);
     EXPECT(key(down, cmd, 12, @"a"), opt);
+}
+
+static NSWindow *offscreenWindow(void) {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 320, 160)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    window.alphaValue = 0;
+    window.ignoresMouseEvents = YES;
+    window.contentView = [[NSTextView alloc] initWithFrame:window.contentView.bounds];
+    CHECK(!window.visible && window.alphaValue == 0 && window.ignoresMouseEvents);
+    return window;
 }
 
 static void testSettings(__typeof__(&ew_module_configure_v1) configure, NSTextView *input) {
@@ -230,6 +269,14 @@ static void testSettings(__typeof__(&ew_module_configure_v1) configure, NSTextVi
     [input setMarkedText:@"拼" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
     CHECK(NSApp.keyWindow.firstResponder == input && [input conformsToProtocol:@protocol(NSTextInputClient)]);
     CHECK(input.hasMarkedText);
+    NSWindow *other = offscreenWindow();
+    NSTextView *otherInput = (NSTextView *)other.contentView;
+    CHECK([other makeFirstResponder:otherInput]);
+    NSEvent *targeted = keyInWindow(other, down, opt, 3, @"ƒ", @"f");
+    NSEvent *windowless = keyInWindow(nil, up, opt, 0, @"a", @"a");
+    CHECK(targeted.window == other && other != NSApp.keyWindow && !windowless.window);
+    EXPECT_TEXT(targeted, cmd, @"f");
+    EXPECT(windowless, opt);
     EXPECT(key(down, cmd, 0, @"a"), cmd);
     EXPECT(key(up, opt, 0, @"a"), opt);
     EXPECT(key(change, opt, 58, @""), opt);
@@ -240,24 +287,28 @@ static void testSettings(__typeof__(&ew_module_configure_v1) configure, NSTextVi
     [input unmarkText];
     CHECK(!input.hasMarkedText);
     EXPECT(key(down, cmd, 0, @"a"), opt);
+    [otherInput setMarkedText:@"音" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+    CHECK(other.firstResponder == otherInput && otherInput.hasMarkedText && !input.hasMarkedText);
+    EXPECT(targeted, opt);
+    EXPECT(windowless, cmd);
+    [otherInput unmarkText];
+    EXPECT_TEXT(targeted, cmd, @"f");
+    [other close];
 }
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
         CHECK(argc == 3 && getenv("MF_NO_ACTIVATE") && !strcmp(getenv("MF_NO_ACTIVATE"), "1"));
-        SwapFixtureApplication *app = [SwapFixtureApplication sharedApplication];
+        SwapFixtureApplication *app = [SwapFixtureLeaf sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 320, 160)
-            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
-        window.releasedWhenClosed = NO;
-        window.alphaValue = 0;
-        window.ignoresMouseEvents = YES;
-        NSTextView *input = [[NSTextView alloc] initWithFrame:window.contentView.bounds];
-        window.contentView = input;
+        NSWindow *window = offscreenWindow();
+        NSTextView *input = (NSTextView *)window.contentView;
         app.inputWindow = window;
-        CHECK(!window.visible && window.alphaValue == 0 && window.ignoresMouseEvents);
-        Method method = class_getInstanceMethod(NSApplication.class, @selector(sendEvent:));
-        CHECK(hookClass(NSApplication.class, @selector(sendEvent:), (IMP)captureEvent, &appOriginal) == EW_OK);
+        Class owner = SwapFixtureApplication.class;
+        Method method = class_getInstanceMethod(owner, @selector(sendEvent:));
+        Method baseMethod = class_getInstanceMethod(NSApplication.class, @selector(sendEvent:));
+        IMP baseOriginal = method_getImplementation(baseMethod);
+        CHECK(hookClass(owner, @selector(sendEvent:), (IMP)predecessorEvent, &appOriginal) == EW_OK);
         void *image = dlopen(argv[1], RTLD_LOCAL | RTLD_NOW);
         if (!image) fprintf(stderr, "%s\n", dlerror());
         CHECK(image);
@@ -283,8 +334,9 @@ int main(int argc, const char **argv) {
             ctx.granted_capabilities = desc->capabilities;
             CHECK(init(&ctx) == EW_OK);
             CHECK(enable("{\"swapKeyEvents\":1}") == EW_ERR_INVALID_ARG);
-            CHECK(method_getImplementation(method) == (IMP)captureEvent);
+            CHECK(method_getImplementation(method) == (IMP)predecessorEvent);
             CHECK(enable(NULL) == EW_OK);
+            CHECK(method_getImplementation(baseMethod) == baseOriginal);
             CHECK(enable(NULL) == EW_ERR_ALREADY_ENABLED);
             NSDictionary *defaults = snapshot(status, @"enabled", 1);
             const char *bad[] = {NULL, "", "[]", "{", "{\"swapKeyEvents\":0}", "{\"swapFlagsChanged\":1}",
@@ -302,7 +354,7 @@ int main(int argc, const char **argv) {
             unloadDuringDispatch = unload;
             EXPECT(key(down, opt, 0, @"a"), cmd);
             EXPECT(key(down, opt, 0, @"a"), opt);
-            CHECK(disable() == EW_OK && method_getImplementation(method) == (IMP)captureEvent);
+            CHECK(disable() == EW_OK && method_getImplementation(method) == (IMP)predecessorEvent);
             CHECK(configure("{\"swapFlagsChanged\":false}") == EW_OK);
             CHECK(enable("{\"swapKeyEvents\":true}") == EW_OK);
             EXPECT(key(change, cmd, 55, @""), cmd);
@@ -320,15 +372,15 @@ int main(int argc, const char **argv) {
                 EXPECT(key(up, cmd, 0, @"a"), cmd);
                 EXPECT(key(change, cmd, 55, @""), cmd);
                 CHECK(method_setImplementation(method, foreignPrevious) == (IMP)foreignEvent);
-                CHECK(stopModule() == EW_OK && method_getImplementation(method) == (IMP)captureEvent);
+                CHECK(stopModule() == EW_OK && method_getImplementation(method) == (IMP)predecessorEvent);
                 snapshot(status, attempt ? @"uninitialized" : @"disabled", 0);
                 if (attempt) CHECK(init(&ctx) == EW_OK);
                 CHECK(enable(NULL) == EW_OK);
             }
             // A cooperating successor must be rewired around the disappearing image.
-            CHECK(hookClass(NSApplication.class, @selector(sendEvent:), (IMP)peerEvent, &peerPrevious) == EW_OK);
+            CHECK(hookClass(owner, @selector(sendEvent:), (IMP)peerEvent, &peerPrevious) == EW_OK);
             EXPECT(key(down, opt, 0, @"a"), cmd);
-            CHECK(unload() == EW_OK && peerPrevious == (IMP)captureEvent);
+            CHECK(unload() == EW_OK && peerPrevious == (IMP)predecessorEvent);
         }
         CHECK(dlclose(image) == 0);
         CHECK(dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD) == NULL);
@@ -340,8 +392,9 @@ int main(int argc, const char **argv) {
         CHECK(!window.visible);
         app.inputWindow = nil;
         [window close];
-        printf("SwapOptCmd %s: keyDown/keyUp/flagsChanged, both/neither, Cmd+Q/H/M/Tab, IME marked text, "
-               "config, blocked disable/unload retry and cooperative removal passed; stillResident=false\n", argv[2]);
+        printf("SwapOptCmd %s: subclass sendEvent:, keyDown/keyUp/flagsChanged, left/right masks, both/neither, "
+               "Option glyphs/dead keys, Cmd+Q/H/M/Tab, targeted and windowless IME, config, "
+               "blocked disable/unload retry and cooperative removal passed; stillResident=false\n", argv[2]);
     }
     return 0;
 }

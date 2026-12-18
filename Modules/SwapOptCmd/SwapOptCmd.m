@@ -4,6 +4,7 @@
 
 #import <AppKit/AppKit.h>
 #include <Carbon/Carbon.h>
+#include <IOKit/hidsystem/ev_keymap.h>
 #include <dlfcn.h>
 #include <ew_module_sdk.h>
 #include <pthread.h>
@@ -28,9 +29,21 @@ static IMP previousSendEvent;
 static NSUInteger dispatchDepth;
 static int lastError;
 
-static BOOL protectedShortcut(NSEvent *event) {
+static Class implementationClass(id object, SEL selector) {
+    Class cls = object_getClass(object);
+    Method method = class_getInstanceMethod(cls, selector);
+    while (class_getSuperclass(cls) && method == class_getInstanceMethod(class_getSuperclass(cls), selector))
+        cls = class_getSuperclass(cls);
+    return cls;
+}
+
+static NSEventModifierFlags swapPair(NSEventModifierFlags flags, NSEventModifierFlags a, NSEventModifierFlags b) {
+    NSEventModifierFlags set = flags & (a | b);
+    return set == a || set == b ? flags ^ (a | b) : flags;
+}
+
+static BOOL protectedShortcut(NSString *key, unsigned short code) {
     // Prefer the current layout over the physical ANSI positions.
-    NSString *key = event.charactersIgnoringModifiers;
     if (key.length == 1) {
         switch ([key characterAtIndex:0]) {
             case 'q': case 'Q': case 'h': case 'H': case 'm': case 'M': case '\t':
@@ -38,8 +51,7 @@ static BOOL protectedShortcut(NSEvent *event) {
             default: return NO;
         }
     }
-    return event.keyCode == kVK_ANSI_Q || event.keyCode == kVK_ANSI_H ||
-           event.keyCode == kVK_ANSI_M || event.keyCode == kVK_Tab;
+    return code == kVK_ANSI_Q || code == kVK_ANSI_H || code == kVK_ANSI_M || code == kVK_Tab;
 }
 
 static NSEvent *mappedEvent(NSApplication *app, NSEvent *event) {
@@ -51,22 +63,27 @@ static NSEvent *mappedEvent(NSApplication *app, NSEvent *event) {
         return event;
     }
 
-    const NSEventModifierFlags pair = NSEventModifierFlagOption | NSEventModifierFlagCommand;
     NSEventModifierFlags flags = event.modifierFlags;
-    if (!(flags & pair) || (flags & pair) == pair) return event;
+    NSEventModifierFlags swapped = swapPair(flags, NSEventModifierFlagOption, NSEventModifierFlagCommand);
+    if (swapped == flags) return event;
+    // FlagsChanged has a key code but no character or repeat accessors.
+    NSString *plain = modifierChange ? NSString.string : event.charactersIgnoringModifiers;
     if (!modifierChange && active.preserveSystemShortcuts && (flags & NSEventModifierFlagCommand) &&
-        protectedShortcut(event)) return event;
+        protectedShortcut(plain, event.keyCode)) return event;
     if (active.bypassWhenIMEComposing) {
-        NSResponder *responder = app.keyWindow.firstResponder;
+        NSResponder *responder = (event.window ?: app.keyWindow).firstResponder;
         if ([responder conformsToProtocol:@protocol(NSTextInputClient)] &&
             [(id<NSTextInputClient>)responder hasMarkedText]) return event;
     }
 
-    // FlagsChanged has a key code but no character or repeat accessors.
-    return [NSEvent keyEventWithType:type location:event.locationInWindow modifierFlags:flags ^ pair
+    swapped = swapPair(swapped, NX_DEVICELALTKEYMASK, NX_DEVICELCMDKEYMASK);
+    swapped = swapPair(swapped, NX_DEVICERALTKEYMASK, NX_DEVICERCMDKEYMASK);
+    // A translated Command shortcut must not carry the Option glyph or dead key.
+    NSString *characters = plain;
+    if (!modifierChange && ((flags & NSEventModifierFlagCommand) || !plain.length)) characters = event.characters;
+    return [NSEvent keyEventWithType:type location:event.locationInWindow modifierFlags:swapped
         timestamp:event.timestamp windowNumber:event.windowNumber context:nil
-        characters:modifierChange ? NSString.string : event.characters
-        charactersIgnoringModifiers:modifierChange ? NSString.string : event.charactersIgnoringModifiers
+        characters:characters charactersIgnoringModifiers:plain
         isARepeat:!modifierChange && event.isARepeat keyCode:event.keyCode] ?: event;
 }
 
@@ -132,7 +149,8 @@ static int configure(const char *json, BOOL activate) {
     } else if (!activate) return EW_ERR_INVALID_ARG;
 
     if (activate) {
-        int rc = hookClass(NSApplication.class, @selector(sendEvent:), (IMP)swapSendEvent, &previousSendEvent);
+        Class owner = implementationClass(NSApp, @selector(sendEvent:));
+        int rc = hookClass(owner, @selector(sendEvent:), (IMP)swapSendEvent, &previousSendEvent);
         if (rc != EW_OK) return rc;
     }
     configuration = next;

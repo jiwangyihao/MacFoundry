@@ -13,10 +13,14 @@ system-wide or change Terminal profiles.
 | `swapKeyEvents` | `true` | Exchange Option and Command on key down and key up, including repeats. |
 | `swapFlagsChanged` | `true` | Exchange the flags on modifier changes, without changing the physical key code. |
 | `preserveSystemShortcuts` | `true` | Pass Command-Q, Command-H, Command-M and Command-Tab through unchanged. |
-| `bypassWhenIMEComposing` | `true` | Leave events alone while the key window’s text input client has marked text, including IME and dead-key composition. |
+| `bypassWhenIMEComposing` | `true` | Leave events alone while the destination window’s text input client has marked text. Events without a window use the key window. |
 
 With both modifiers down or neither down, the original event passes through.
-Other modifiers, characters, timestamps, window numbers and key codes are retained.
+Otherwise the swap keeps left and right modifiers on their original sides and
+preserves other flags, timestamps, window numbers and key codes. Option-F, for
+example, sends Command-F rather than Command-ƒ when the keyboard layout supplies
+`f` as the base character. Command-to-Option keeps the original characters.
+
 For example, `{"swapFlagsChanged":false}` limits the swap to key events without
 changing the other settings. Updates accept only the listed JSON booleans;
 an unknown key or invalid value rejects the entire update.
