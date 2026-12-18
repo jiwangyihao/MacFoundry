@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.blur-focus",
+  "name": "MacFoundry BlurFocus",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libBlurFocus.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "description": "Blur unfocused document windows with Core Image and restore sharp content on focus.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "blurUnfocused": {
+        "type": "boolean",
+        "default": true
+      },
+      "blurRadius": {
+        "type": "number",
+        "default": 4.0,
+        "minimum": 0.0,
+        "maximum": 20.0
+      },
+      "includeTitlebar": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  },
+  "defaultConfig": {
+    "blurUnfocused": true,
+    "blurRadius": 4.0,
+    "includeTitlebar": true
+  }
+}
