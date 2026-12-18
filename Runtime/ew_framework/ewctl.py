@@ -23,7 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from .admission import AdmissionStore, StoreCorruptionError, ValidationError, sha256_file
+from .admission import AdmissionStore, StoreCorruptionError, ValidationError, approval_key, sha256_file
 from .app_observer_session import AppSessionManager, SessionError
 from .observer_identity import IdentityError
 from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, default_repo_root, environment_debugging_ready
@@ -741,6 +741,7 @@ class EwctlController:
             st = load_module_state(state_path, BUILTIN_DOCK_MODULE_ID)
             st["enabled"] = bool(enabled)
             st["state"] = state_str
+            st.pop("unloadPending", None)
             st["activeHooks"] = 1 if (enabled and state_str == "active") else 0
             if isinstance(service_status, dict):
                 dm = service_status.get("daemon") or {}
@@ -1071,22 +1072,50 @@ class EwctlController:
             **res,
         }
 
+    def _request_dock_off(self, note, *, revoke=False):
+        if self.cfg.target_bundle_id != DOCK_BUNDLE_ID:
+            raise ValidationError("Dock Zero-Slot requires the Dock target")
+        # The shared watch rechecks these two bindings on each reconcile. The
+        # installed module approval is separate and survives a plain toggle.
+        store = AdmissionStore(self.cfg.store_path)
+        try:
+            approvals = store.load_raw()["approvals"]
+            for mid in (self.cfg.module_id, self.cfg.dylib_module_id):
+                entry = approvals.get(approval_key(mid, DOCK_BUNDLE_ID))
+                if entry and entry["status"] == "approved":
+                    result = store.revoke_module(mid, target_bundle_id=DOCK_BUNDLE_ID, note=note)
+                    if not result["revokedCount"]:
+                        raise RuntimeError(f"Failed to revoke Dock admission for {mid}")
+
+            res = self.registry.revoke_module(
+                BUILTIN_DOCK_MODULE_ID, target_bundle_id=DOCK_BUNDLE_ID, note=note
+            ) if revoke else {}
+            # Neither a saved intent nor a cached daemon snapshot acknowledges native unload.
+            directory = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID)
+            if directory.is_dir():
+                path = directory / "state.json"
+                state = load_module_state(path, BUILTIN_DOCK_MODULE_ID)
+                if state.get("enabled") or not state.get("unloadPending") or state["state"] != "disable_requested":
+                    state.update(enabled=False, state="disable_requested", unloadPending=True)
+                    save_module_state(path, state)
+        except OSError as exc:
+            raise RuntimeError(f"Could not disable Dock Zero-Slot: {exc}") from exc
+        return {**res, "enabled": False, "state": "disable_requested", "unloadPending": True,
+                "deliveredVia": "admission", "serviceStopped": False}
+
     def revoke_module(self, module_id, target_bundle_id=None, note=None):
-        res = self.registry.revoke_module(module_id, target_bundle_id=target_bundle_id, note=note)
-        service_stopped = None
         if module_id == BUILTIN_DOCK_MODULE_ID:
-            store = AdmissionStore(self.cfg.store_path)
-            store.revoke_module(self.cfg.module_id, all_targets=True, note=note or "revoke builtin dock-zero-slot")
-            store.revoke_module(self.cfg.dylib_module_id, all_targets=True, note=note or "revoke builtin dock-zero-slot")
-            stop_res = self.mgr.stop(wait_stop=10.0)
-            service_stopped = bool(stop_res.get("stopped"))
-            self._sync_builtin_dock_state(enabled=False, state_str="disabled")
+            if target_bundle_id not in (None, DOCK_BUNDLE_ID):
+                raise ValidationError(f"Dock Zero-Slot does not target {target_bundle_id!r}")
+            res = self._request_dock_off(note or "revoke builtin dock-zero-slot", revoke=True)
+        else:
+            res = self.registry.revoke_module(module_id, target_bundle_id=target_bundle_id, note=note)
         return {
             "schemaVersion": 1,
             "command": "revoke",
             "revokedAtUTC": _utc_now(),
             "exitCode": 0 if res["revokedCount"] > 0 else 1,
-            "serviceStopped": service_stopped,
+            "serviceStopped": None,
             **res,
         }
 
@@ -1099,10 +1128,15 @@ class EwctlController:
         age = dm.get("nativeStatusAgeMs")
         native_confirmed = (native.get("state") == "enabled" and dm.get("nativeStatusPid") == dm.get("watchedDockPid")
                             and type(age) in (int, float) and 0 <= age <= NATIVE_STATUS_MAX_AGE_MS and not dm.get("nativeStatusError"))
-        is_active = bool(lc.get("loaded") and ad.get("env_opt_in") and dm.get("windowStreamReady") is True and native_confirmed)
         rt = dict(base_rt or {})
-        rt["state"] = "active" if is_active else ("enabled" if rt.get("enabled") else "disabled")
-        rt["enabled"] = is_active or bool(rt.get("enabled"))
+        pending = rt.get("unloadPending") is True
+        is_active = bool(not pending and lc.get("loaded") and ad.get("env_opt_in")
+                         and dm.get("windowStreamReady") is True and native_confirmed)
+        if pending:
+            rt.update(enabled=False, state="disable_requested", reason="Dock admission revoked; native unload unconfirmed")
+        else:
+            rt["state"] = "active" if is_active else ("enabled" if rt.get("enabled") else "disabled")
+            rt["enabled"] = is_active or bool(rt.get("enabled"))
         rt["activeHooks"] = int(native.get("activeHooks", 0)) if native_confirmed else 0
         rt["launchctlLoaded"] = bool(lc.get("loaded"))
         rt["launchctlPid"] = lc.get("pid")
@@ -1176,7 +1210,7 @@ class EwctlController:
         for item in raw_modules:
             m = dict(item)
             rt_dict = dict(m.get("runtimeState") or {}) if isinstance(m.get("runtimeState"), dict) else {"state": str(m.get("runtimeState") or "installed")}
-            if m["id"] == BUILTIN_DOCK_MODULE_ID and st is not None:
+            if m["id"] == BUILTIN_DOCK_MODULE_ID and (st is not None or rt_dict.get("unloadPending")):
                 rt_dict, is_active = self._build_dock_runtime_details(st, rt_dict)
                 if is_active and m.get("approved"):
                     m["enabled"] = True
@@ -1224,18 +1258,13 @@ class EwctlController:
                     "service": en_res,
                     "exitCode": 0 if ok else int(en_res.get("exitCode", 1)),
                 }
-            dis_res = self.disable(note=f"toggle-module {module_id} --off")
-            ok = bool(dis_res.get("disabled"))
             return {
                 "schemaVersion": 1,
                 "command": "toggle-module",
                 "updatedAtUTC": _utc_now(),
                 "id": module_id,
-                "enabled": False,
-                "state": "disabled",
-                "deliveredVia": "launchagent",
-                "service": dis_res,
-                "exitCode": 0 if ok else int(dis_res.get("exitCode", 1)),
+                "exitCode": 0,
+                **self._request_dock_off(f"toggle-module {module_id} --off"),
             }
         res = self.registry.toggle_module(module_id, enabled=enabled)
         return {
@@ -1512,7 +1541,8 @@ def format_human(payload):
     if cmd == "revoke":
         lines.append(
             f"MacFoundry Revoke — id={payload.get('id')} revokedCount={payload.get('revokedCount')} "
-            f"disabledAfterRevoke={payload.get('disabledAfterRevoke')}"
+            + (f"state={payload['state']}" if payload.get("unloadPending") else
+               f"disabledAfterRevoke={payload.get('disabledAfterRevoke')}")
         )
         return "\n".join(lines)
     if cmd == "list-modules":

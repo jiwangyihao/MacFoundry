@@ -1136,6 +1136,17 @@ class MultiTargetResidentRuntimeTests(unittest.TestCase):
         self.assertEqual(ms["runtimeState"]["state"], "active")
         self.assertEqual(ms["instances"][0]["pid"], 6100)
 
+        # A Dock-only toggle must reach the admission check without stopping the shared watch.
+        off = ctrl.toggle_module(BUILTIN_DOCK_MODULE_ID, enabled=False)
+        self.assertTrue(off["unloadPending"])
+        denied = daemon.reconcile_once()
+        self.assertEqual(denied["action"], "unloaded_denied")
+        self.assertEqual(self.dock_backend.unloads, [(719, "admission_denied:module_revoked")])
+        self.assertEqual(denied["registryModules"][qt_mid]["state"], "active")
+        self.assertEqual(daemon.reconcile_once()["action"], "denied")
+        self.assertEqual(self.dock_backend.loads, [719])
+        self.assertEqual(len(self.sdk_backend.handles), 1)
+
         # Dead residentDaemon PID fails closed in ModuleRegistry.
         daemon.shutdown(reason="done")
         state_file = self.registry.module_dir(qt_mid) / "state.json"

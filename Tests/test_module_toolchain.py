@@ -753,15 +753,117 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                         self.assertEqual(module["runtimeDetails"]["activeHooks"], int(active))
             cfg.status_path.write_text(original_status)
 
-            t_off = ctrl.toggle_module(BUILTIN_DOCK_MODULE_ID, enabled=False)
-            self.assertEqual(t_off["exitCode"], 0)
-            self.assertFalse(loaded["on"])
-            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "disabled")
+            store = AdmissionStore(cfg.store_path)
+            other = "com.example.Other"
+            for mid in (cfg.module_id, cfg.dylib_module_id, BUILTIN_DOCK_MODULE_ID):
+                store.approve_module(mid, other, code_sha256="a" * 64)
+            store.approve_module("org.example.unrelated", cfg.target_bundle_id, code_sha256="b" * 64)
+            before = store.load_raw()
+            policy = cfg.policy_path.read_bytes()
+            observer_calls = list(ctrl.observer_sessions.calls)
+
+            def check_scope(revoke):
+                after = store.load_raw()
+                for key in ("env_opt_in", "env_note", "env_updated_at"):
+                    self.assertEqual(after[key], before[key])
+                self.assertEqual(cfg.policy_path.read_bytes(), policy)
+                self.assertTrue(loaded["on"])
+                self.assertEqual(ctrl.observer_sessions.calls, observer_calls)
+                for key, entry in before["approvals"].items():
+                    if entry["target_bundle_id"] == other or entry["module_id"] == "org.example.unrelated":
+                        self.assertEqual(after["approvals"][key], entry)
+                    elif entry["module_id"] == BUILTIN_DOCK_MODULE_ID and not revoke:
+                        self.assertEqual(after["approvals"][key], entry)
+                    else:
+                        self.assertEqual(after["approvals"][key]["status"], "revoked")
+
+            with self.assertRaises(ValidationError):
+                ctrl.revoke_module(BUILTIN_DOCK_MODULE_ID, target_bundle_id=other)
+            self.assertEqual(store.load_raw(), before)
+            for _ in range(2):
+                t_off = ctrl.toggle_module(BUILTIN_DOCK_MODULE_ID, enabled=False)
+                self.assertEqual(t_off["exitCode"], 0)
+                self.assertFalse(t_off["enabled"])
+                self.assertFalse(t_off["serviceStopped"])
+                self.assertEqual(t_off["state"], "disable_requested")
+                check_scope(revoke=False)
+
+            # Neither a still-active report nor an old negative snapshot is an unload receipt.
+            service = mgr.status()
+            for active in (True, False):
+                service["daemon"].update(loaded=active, windowStreamReady=active,
+                                         nativeStatusAgeMs=0 if active else 60000,
+                                         nativeStatus={"state": "enabled" if active else "disabled", "activeHooks": int(active)})
+                with self.subTest(active=active), patch.object(mgr, "status", return_value=service):
+                    item = ctrl.list_modules()["modules"][0]
+                    self.assertFalse(item["enabled"])
+                    self.assertEqual(item["runtimeState"], "disable_requested")
+                    details = ctrl.module_status(BUILTIN_DOCK_MODULE_ID)["runtimeState"]
+                    self.assertTrue(details["unloadPending"])
+                    self.assertEqual(details["activeHooks"], int(active))
+                    status = ctrl.status()
+                    self.assertFalse(status["admission"]["probeAllowed"])
+                    self.assertFalse(status["admission"]["dylibAllowed"])
+                    self.assertEqual(status["modules"]["activeIds"], [])
+                    self.assertEqual(status["modules"]["dockZeroSlot"]["runtimeState"], "disable_requested")
 
             t_on = ctrl.toggle_module(BUILTIN_DOCK_MODULE_ID, enabled=True)
             self.assertEqual(t_on["exitCode"], 0)
             self.assertTrue(loaded["on"])
             self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "enabled")
+
+            before = store.load_raw()
+            observer_calls = list(ctrl.observer_sessions.calls)
+            for target in (cfg.target_bundle_id, None):
+                revoked = ctrl.revoke_module(BUILTIN_DOCK_MODULE_ID, target_bundle_id=target)
+                self.assertEqual(revoked["exitCode"], 0)
+                self.assertFalse(revoked["serviceStopped"])
+                self.assertTrue(revoked["unloadPending"])
+                check_scope(revoke=True)
+                module = ctrl.module_status(BUILTIN_DOCK_MODULE_ID)
+                self.assertFalse(module["enabled"])
+                self.assertFalse(module["approved"])
+                self.assertEqual(module["runtimeState"]["state"], "disable_requested")
+            with self.assertRaises(ValidationError):
+                ctrl.toggle_module(BUILTIN_DOCK_MODULE_ID, enabled=True)
+
+            self.assertTrue(ctrl.disable(wait_stop=1.0)["disabled"])
+            self.assertFalse(store.status()["env_opt_in"])
+            self.assertFalse(loaded["on"])
+            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "disabled")
+
+    def test_dock_off_and_revoke_fail_without_global_fallback(self):
+        from ew_framework.ewctl import BUILTIN_DOCK_MODULE_ID
+
+        for args in (["toggle-module", BUILTIN_DOCK_MODULE_ID, "--off"], ["revoke", BUILTIN_DOCK_MODULE_ID]):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as td:
+                factory, path, modules = self._controller_factory(Path(td), self._make_fake_runner())
+                ctrl = factory(None)
+                store = AdmissionStore(path)
+                store.env_enable(note="owner")
+                for mid in (ctrl.cfg.module_id, ctrl.cfg.dylib_module_id, BUILTIN_DOCK_MODULE_ID):
+                    store.approve_module(mid, ctrl.cfg.target_bundle_id, code_sha256="a" * 64)
+                directory = modules / BUILTIN_DOCK_MODULE_ID
+                directory.mkdir(parents=True)
+                state = dict(default_module_state(BUILTIN_DOCK_MODULE_ID), enabled=True, state="active")
+                state_path = directory / "state.json"
+                state_path.write_text(json.dumps(state))
+                original = store.load_raw()
+                with patch.object(AdmissionStore, "_save_atomic", side_effect=PermissionError("admission read-only")), \
+                     patch.object(ctrl.mgr, "stop", side_effect=AssertionError("global stop")):
+                    rc, out, _ = _run_ewctl_json(args + ["--json"], controller_factory=lambda _: ctrl)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("admission read-only", out["error"])
+                self.assertEqual(store.load_raw(), original)
+                self.assertEqual(json.loads(state_path.read_text()), state)
+
+                state_path.write_text("not JSON")
+                rc, out, _ = _run_ewctl_json(args + ["--json"], controller_factory=lambda _: ctrl)
+                self.assertEqual(rc, 4, out)
+                self.assertTrue(store.status()["env_opt_in"])
+                for mid in (ctrl.cfg.module_id, ctrl.cfg.dylib_module_id):
+                    self.assertEqual(store.evaluate(mid, ctrl.cfg.target_bundle_id, code_sha256="a" * 64).code,
+                                     "module_revoked")
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Real arm64e clang/codesign toolchain verification runs on macOS")
