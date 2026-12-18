@@ -288,7 +288,13 @@ int main(int argc, const char **argv) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Window"];
+        NSMenu *root = [[NSMenu alloc] initWithTitle:@"WindowInverterHost"];
+        [root addItemWithTitle:@"Host" action:NULL keyEquivalent:@""].submenu = [[NSMenu alloc] initWithTitle:@"Host"];
+        NSMenuItem *windowRoot = [root addItemWithTitle:@"Window" action:NULL keyEquivalent:@""];
+        windowRoot.submenu = menu;
+        NSApp.mainMenu = root;
         NSApp.windowsMenu = menu;
+        CHECK(NSApp.windowsMenu == menu && !NSApp.isActive);
         NSButton *hostTarget = [NSButton new];
         NSMenuItem *conflict = [menu addItemWithTitle:title action:@selector(performClick:) keyEquivalent:@""];
         conflict.target = hostTarget;
@@ -483,7 +489,9 @@ int main(int argc, const char **argv) {
         NSMenuItem *other = [replacement addItemWithTitle:@"Host item" action:@selector(performClick:) keyEquivalent:@""];
         other.target = hostTarget;
         other.identifier = item.identifier;
+        windowRoot.submenu = replacement;
         NSApp.windowsMenu = replacement;
+        CHECK(NSApp.windowsMenu == replacement && windowRoot.submenu == replacement);
         CHECK(!item.menu && !item.action && !item.target && ![replacement itemWithTitle:title]);
         CHECK(other.menu == replacement && other.target == hostTarget);
         [replacement removeItem:other];

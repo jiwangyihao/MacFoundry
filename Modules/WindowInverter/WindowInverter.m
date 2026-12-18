@@ -26,7 +26,7 @@ static BOOL moduleEnabled, applying, dirty, syncingMenu;
 static int runtimeError;
 static IMP originalOrder, originalWindowsMenu, originalClick;
 static NSMutableArray *observers;
-static __weak NSWindow *keyWindow, *mainWindow;
+static __weak NSWindow *focusKeyWindow, *focusMainWindow;
 static NSMenuItem *command;
 static NSButton *router;
 static NSString *filterName;
@@ -112,8 +112,8 @@ static int updateWindow(NSWindow *window) {
 }
 
 static NSWindow *currentDocument(void) {
-    if (isDocument(keyWindow)) return keyWindow;
-    return isDocument(mainWindow) ? mainWindow : nil;
+    if (isDocument(focusKeyWindow)) return focusKeyWindow;
+    return isDocument(focusMainWindow) ? focusMainWindow : nil;
 }
 
 static void removeCommand(void) {
@@ -219,10 +219,10 @@ static void windowChanged(NSNotification *note) {
     NSWindow *window = note.object;
     NSString *name = note.name;
     BOOL close = [name isEqualToString:NSWindowWillCloseNotification];
-    if ([name isEqualToString:NSWindowDidBecomeKeyNotification]) keyWindow = window;
-    if ([name isEqualToString:NSWindowDidBecomeMainNotification]) mainWindow = window;
-    if (keyWindow == window && (close || [name isEqualToString:NSWindowDidResignKeyNotification])) keyWindow = nil;
-    if (mainWindow == window && (close || [name isEqualToString:NSWindowDidResignMainNotification])) mainWindow = nil;
+    if ([name isEqualToString:NSWindowDidBecomeKeyNotification]) focusKeyWindow = window;
+    if ([name isEqualToString:NSWindowDidBecomeMainNotification]) focusMainWindow = window;
+    if (focusKeyWindow == window && (close || [name isEqualToString:NSWindowDidResignKeyNotification])) focusKeyWindow = nil;
+    if (focusMainWindow == window && (close || [name isEqualToString:NSWindowDidResignMainNotification])) focusMainWindow = nil;
     if (close) {
         [exceptions removeObject:window];
         if (!closing) closing = [NSMutableSet set];
@@ -251,8 +251,8 @@ static int installModule(void) {
     filterName = [NSString stringWithFormat:@MODULE_ID ".%@", NSUUID.UUID.UUIDString];
     targets = [NSMapTable weakToStrongObjectsMapTable];
     exceptions = [NSHashTable weakObjectsHashTable];
-    keyWindow = NSApp.keyWindow;
-    mainWindow = NSApp.mainWindow;
+    focusKeyWindow = NSApp.keyWindow;
+    focusMainWindow = NSApp.mainWindow;
     observers = [NSMutableArray array];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
@@ -287,8 +287,8 @@ static int stopModule(void) {
     targets = nil;
     exceptions = nil;
     closing = nil;
-    keyWindow = nil;
-    mainWindow = nil;
+    focusKeyWindow = nil;
+    focusMainWindow = nil;
     filterName = nil;
     applying = NO;
     runtimeError = EW_OK;
