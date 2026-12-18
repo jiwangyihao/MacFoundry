@@ -53,6 +53,8 @@ jobs:
           python3 -m unittest discover -s Tests -p test_manual_sdk.py -v
           python3 -m unittest discover -s Tests -p test_target_staging.py -v
           python3 -m unittest discover -s Tests -p test_ecosystem_catalog.py -v
+          python3 Verification/CatalogManager/generate.py --check
+          python3 -m unittest discover -s Tests -p test_catalog_generation.py -v
           python3 -m unittest discover -s Tests -p test_module_runtime_truth.py -v
           python3 -m unittest discover -s Tests -p test_batch2_modules.py -v
           python3 -m unittest discover -s Tests -p test_batch3_modules.py -v
@@ -81,7 +83,7 @@ jobs:
       - name: Check the hosted and trusted release boundaries
         run: |
           python3 -m pip install PyYAML==6.0.2
-          python3 Scripts/check_release_catalog.py
+          python3 Scripts/check_release_catalog.py --source-only
           python3 -m unittest -v Tests.test_release_catalog Tests.test_release_workflows
 
       - name: Verify macfoundry CLI and ewctl compatibility symlink
@@ -104,7 +106,8 @@ jobs:
         run: |
           make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer
           make manager-app-unsigned
-          python3 Scripts/check_release_catalog.py --app build/manager-app/unsigned/MacFoundry.app
+          python3 Scripts/check_release_catalog.py --source-only
+          cmp Apps/MacFoundryApp/Resources/EcosystemCatalog.json build/manager-app/unsigned/MacFoundry.app/Contents/Resources/EcosystemCatalog.json
           make -C Modules/DockZeroSlot verify
           make -C Modules/WindowEnhancer verify
 

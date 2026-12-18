@@ -64,7 +64,9 @@ To build the Manager, select an existing valid code-signing identity in `CODESIG
 
 `make manager-app-unsigned` builds `build/manager-app/unsigned/MacFoundry.app` without a certificate. Tag pushes and **Unsigned release validation** on GitHub-hosted macOS produce only `unsigned-validation` workflow artifacts, never a release or Homebrew formula.
 
-The **Publish signed release** workflow requires a protected `main`, a matching tag, a protected `macfoundry-signing` environment and a dedicated `self-hosted, macOS, ARM64, macfoundry-signing` runner. For a local release, build and verify the signed manager on a trusted Mac, then use `Scripts/package_release.py` with `--include-app build/manager-app/MacFoundry.app`. Check the archives, formula and signature before publishing. Never distribute hosted unsigned validation artifacts as releases.
+**Catalog review:** Run `python3 Verification/CatalogManager/generate.py --check` from the checkout. A clean result is silent; drift returns a nonzero exit code and lists only the differences. Omit `--check` to regenerate the Manager resource from the reviewed history, native associations and local manifests. Regeneration does not certify any binary.
+
+**Release verification:** `python3 Scripts/check_release_catalog.py --source-only` is for development without build output. The default check requires the complete build index. **Publish signed release** requires a protected `main`, a matching tag, the `macfoundry-signing` environment and a dedicated signing runner. It rejects missing or stale indexes and checks the Manager, unpacked archive and read-only mounted DMG before publication. Unsigned validation artifacts are not releases.
 
 `make -f Apps/MacFoundryApp/Makefile verify-sign` only verifies an existing bundle and its designated requirement. It does not build, select a signing identity, or sign; a missing bundle fails. Repeating `make manager-app` with unchanged contents and the same actual certificate does not sign again, including when that certificate is selected by an equivalent name instead of its fingerprint.
 

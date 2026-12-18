@@ -64,7 +64,9 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 
 `make manager-app-unsigned` 无需证书，产物位于 `build/manager-app/unsigned/MacFoundry.app`。推送版本标签或手动运行 **Unsigned release validation** 时，GitHub 托管 macOS 只上传标有 `unsigned-validation` 的工作流校验件，不发布 Release、不生成 Homebrew 配方。
 
-**Publish signed release** 工作流要求受保护的 `main`、指向同一提交的标签、受保护的 `macfoundry-signing` 环境和专属 `self-hosted, macOS, ARM64, macfoundry-signing` runner。也可在可信 Mac 上本地构建并验证签名，再用 `Scripts/package_release.py` 的 `--include-app build/manager-app/MacFoundry.app` 打包。发布前检查归档、配方与签名，不将托管环境的未签名校验件作为正式版分发。
+**目录审查**：在仓库根目录执行 `python3 Verification/CatalogManager/generate.py --check`。一致时无输出；不一致时只列差异并返回非零退出码。去掉 `--check` 可根据已审核的历史快照、原生模块关联和本地清单重新生成 Manager 目录。再生目录不代表二进制已经通过验证。
+
+**发布校验**：`python3 Scripts/check_release_catalog.py --source-only` 仅用于没有构建产物的开发检查。默认校验要求完整的构建索引。**Publish signed release** 要求受保护的 `main`、指向同一提交的标签、`macfoundry-signing` 环境和专属签名 runner。索引缺失或陈旧时停止发布，发布前核对 Manager、解包后的归档和只读挂载的 DMG。未签名校验件不是正式版。
 
 `make -f Apps/MacFoundryApp/Makefile verify-sign` 仅只读验证已有包及真实指定要求，不构建、不选择签名身份、不签署，缺包明确失败。产物内容和实际证书未变时，重复 `make manager-app` 不会重新签署；用同一证书的名字或指纹选择，也不会误判成身份变化。
 
