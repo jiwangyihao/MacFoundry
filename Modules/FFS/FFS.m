@@ -14,6 +14,7 @@ static void mfClaimBits(id, SEL, SEL, NSUInteger, NSUInteger) __attribute__((unu
 typedef BOOL (*SendAction)(NSApplication *, SEL, SEL, id, id);
 static IMP previousSendAction;
 static NSMapTable<NSWindow *, NSButton *> *zoomButtons;
+static BOOL dispatching;
 
 static NSDictionary *moduleDefaults(void) {
     return @{@"zoomOnGreenButton": @YES, @"optionClickEntersFullscreen": @YES};
@@ -22,11 +23,13 @@ static NSDictionary *moduleDefaults(void) {
 // Track the control, not a copy of its action. AppKit remains free to change
 // the target, action or collection behavior while the module is enabled.
 static NSButton *trackButton(NSWindow *window) {
+    if (!window || [window isKindOfClass:NSPanel.class]) return nil;
+    NSButton *cached = [zoomButtons objectForKey:window];
+    if (cached.window == window) return cached;
+
     NSButton *button = [window standardWindowButton:NSWindowZoomButton];
-    if (button != [zoomButtons objectForKey:window]) {
-        if (button) [zoomButtons setObject:button forKey:window];
-        else [zoomButtons removeObjectForKey:window];
-    }
+    if (button) [zoomButtons setObject:button forKey:window];
+    else if (cached) [zoomButtons removeObjectForKey:window];
     return button;
 }
 
@@ -35,23 +38,37 @@ static int moduleApply(NSWindow *window) {
     return EW_OK;
 }
 
-static BOOL sendAction(NSApplication *app, SEL cmd, SEL action, id target, id sender) {
-    if (pthread_main_np() && moduleEnabled && [sender isKindOfClass:NSButton.class] &&
-        [configuration[@"zoomOnGreenButton"] boolValue]) {
-        NSWindow *window = ((NSButton *)sender).window;
-        if (window && !(window.styleMask & NSWindowStyleMaskFullScreen)) {
-            // A new window can receive performClick: before its first order or update.
-            NSButton *green = [zoomButtons objectForKey:window] ?: trackButton(window);
-            if (sender == green) {
-                if ((app.currentEvent.modifierFlags & NSEventModifierFlagOption) &&
-                    [configuration[@"optionClickEntersFullscreen"] boolValue])
-                    [window toggleFullScreen:sender];
-                else
-                    [window zoom:sender];
-                return YES;
-            }
-        }
+static BOOL handleClick(NSApplication *app, NSButton *sender) {
+    NSWindow *window = sender.window;
+    if (sender != trackButton(window)) return NO;
+    NSWindowStyleMask style = window.styleMask;
+    if (style & NSWindowStyleMaskFullScreen) return NO;
+
+    NSEvent *event = app.currentEvent;
+    NSEventModifierFlags flags = event ? event.modifierFlags : NSEvent.modifierFlags;
+    BOOL fullScreen = (flags & NSEventModifierFlagOption) && [configuration[@"optionClickEntersFullscreen"] boolValue];
+    if (fullScreen) {
+        NSWindowCollectionBehavior behavior = window.collectionBehavior;
+        if (!(style & NSWindowStyleMaskResizable) || (behavior & NSWindowCollectionBehaviorFullScreenNone) ||
+            !(behavior & NSWindowCollectionBehaviorFullScreenPrimary)) return NO;
     }
+
+    // A host override may send the very same button action back through NSApp.
+    dispatching = YES;
+    @try {
+        if (fullScreen) [window toggleFullScreen:sender];
+        else [window zoom:sender];
+    } @finally {
+        dispatching = NO;
+    }
+    return YES;
+}
+
+static BOOL sendAction(NSApplication *app, SEL cmd, SEL action, id target, id sender) {
+    // Tiling commands and explicit menu actions can share the green sender.
+    if (pthread_main_np() && moduleEnabled && !dispatching && [sender isKindOfClass:NSButton.class] &&
+        action && action == ((NSButton *)sender).action && target == ((NSButton *)sender).target &&
+        [configuration[@"zoomOnGreenButton"] boolValue] && handleClick(app, sender)) return YES;
     return ((SendAction)previousSendAction)(app, cmd, action, target, sender);
 }
 
