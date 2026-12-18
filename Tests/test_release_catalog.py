@@ -199,6 +199,15 @@ class ReleaseCatalogTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.check()
 
+    def test_missing_index_cannot_downgrade_partial_output_to_source_only(self):
+        self.add_index()
+        self.index.unlink()
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, 'index.json'):
+            self.check()
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.index.exists())
+
     def test_malformed_or_linked_index_is_not_treated_as_absent(self):
         self.add_index()
         for contents in ('{', '[]', '{"schemaVersion": 2, "modules": []}',

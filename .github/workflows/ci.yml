@@ -68,6 +68,7 @@ jobs:
           python3 -m unittest discover -s Tests -p test_batch7_menufela.py -v
           python3 -m unittest discover -s Tests -p test_batch7_traffic_lights_disabler.py -v
           python3 -m unittest discover -s Tests -p test_batch7_window_inverter.py -v
+          python3 -m unittest discover -s Tests -p test_real_host_batch7.py -v
           python3 -m unittest discover -s Tests -p test_real_host_menu.py -v
           python3 -m unittest discover -s Tests -p test_real_host_window_match.py -v
           python3 -m unittest discover -s Tests -p test_real_host_spaces.py -v
@@ -80,7 +81,8 @@ jobs:
       - name: Check the hosted and trusted release boundaries
         run: |
           python3 -m pip install PyYAML==6.0.2
-          python3 -m unittest -v Tests.test_release_workflows
+          python3 Scripts/check_release_catalog.py
+          python3 -m unittest -v Tests.test_release_catalog Tests.test_release_workflows
 
       - name: Verify macfoundry CLI and ewctl compatibility symlink
         run: |
@@ -102,6 +104,7 @@ jobs:
         run: |
           make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer
           make manager-app-unsigned
+          python3 Scripts/check_release_catalog.py --app build/manager-app/unsigned/MacFoundry.app
           make -C Modules/DockZeroSlot verify
           make -C Modules/WindowEnhancer verify
 

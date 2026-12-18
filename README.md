@@ -13,11 +13,11 @@
 </p>
 
 <p>
-  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry’s Modules view showing approval coverage for a multi-target module." width="820" />
+  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry’s Ecosystem view showing historical projects and local source manifests." width="820" />
 </p>
 
 <p>
-  <sub>Per-target approval in <strong>Isolated State Mode</strong>.</sub>
+  <sub>Development build in <strong>Isolated State Mode</strong>. A matching source manifest does not verify a binary or a running app.</sub>
 </p>
 
 </div>
@@ -29,6 +29,7 @@
 - **Batch 6 modules:** [BlurFocus](Modules/BlurFocus) blurs unfocused document windows. [ScrollbarsOnTheLeft](Modules/ScrollbarsOnTheLeft) moves vertical scroll bars to the left without changing text direction. [NoTitleBarTerminal](Modules/NoTitleBarTerminal) hides Terminal’s title bar while keeping native tabs.
 - **Batch 7 modules:** [Menufela](Modules/Menufela) controls menu bar and Dock visibility per app. [Traffic Lights Disabler](Modules/TrafficLightsDisabler) disables individual window buttons without hiding them. [WindowInverter](Modules/WindowInverter) inverts colors in one or all document windows.
 - **Screenshot checks:** [Verification/ScreenshotDiff/assert_diff.py](Verification/ScreenshotDiff/assert_diff.py) compares existing PNGs or checks that an effect appears and then disappears on unload.
+- **Batch 7 evidence:** `python3 Verification/RealHostAcceptance/run.py batch7 ROOT com.apple.TextEdit` reads an existing run without opening an app. Append `Menufela`, `TrafficLightsDisabler`, or `WindowInverter` to select one package. Preview is also supported. Missing evidence or a lifecycle-only result returns a nonzero exit code.
 
 > **System requirements:** Apple Silicon, macOS 14 or later. The offline SDK checks need no changes to System Integrity Protection (SIP) or Authenticated Root. System-host modules may require a less restrictive SIP configuration than the macOS default. A declared target is not proof of compatibility.
 
@@ -40,6 +41,8 @@
 root="$HOME/.local/share/MacFoundry"
 mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.7.0/CLI-SDK" "$root/runtime"
 ```
+
+Dragging the app alone does not replace an existing external runtime. The Manager in this source tree refuses an external CLI if its version is missing or different. Use `MacFoundry.app/Contents/MacOS/MacFoundry --selftest-resolve` to inspect the selected paths and versions without running the CLI.
 
 **Homebrew**
 

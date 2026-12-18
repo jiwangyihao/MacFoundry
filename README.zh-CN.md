@@ -13,11 +13,11 @@
 </p>
 
 <p>
-  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry 模块页显示多目标插件的逐目标准入情况。" width="820" />
+  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry 生态目录页展示历史项目和本地源码清单。" width="820" />
 </p>
 
 <p>
-  <sub>隔离状态模式（<strong>Isolated State Mode</strong>）下的逐目标准入。</sub>
+  <sub>开发版的隔离状态模式（<strong>Isolated State Mode</strong>）。源码清单匹配不等于已验证二进制或真实应用效果。</sub>
 </p>
 
 </div>
@@ -29,6 +29,7 @@
 - **第六批模块（Batch 6）**：[BlurFocus](Modules/BlurFocus) 模糊失焦的文档窗口；[ScrollbarsOnTheLeft](Modules/ScrollbarsOnTheLeft) 将垂直滚动条移到左侧，不改变文字方向；[NoTitleBarTerminal](Modules/NoTitleBarTerminal) 隐藏「终端」标题栏，保留原生标签页。
 - **第七批模块（Batch 7）**：[Menufela](Modules/Menufela) 按应用控制菜单栏与 Dock 的显隐；[Traffic Lights Disabler](Modules/TrafficLightsDisabler) 可分别禁用窗口按钮而不隐藏它们；[WindowInverter](Modules/WindowInverter) 可对单个或全部文档窗口反色。
 - **截图校验**：[Verification/ScreenshotDiff/assert_diff.py](Verification/ScreenshotDiff/assert_diff.py) 可比较已有 PNG，也可用三张图检查效果是否生效、卸载后是否恢复。
+- **第七批验收记录**：`python3 Verification/RealHostAcceptance/run.py batch7 ROOT com.apple.TextEdit` 只读检查已有运行目录，不启动应用。末尾可加 `Menufela`、`TrafficLightsDisabler` 或 `WindowInverter` 单选模块；也支持「预览」。缺失证据或仅能证明生命周期时返回非零退出码。
 
 > **系统要求：** Apple Silicon Mac，macOS 14 或更高版本。离线 SDK 自检无需更改 SIP 或 Authenticated Root。部分系统宿主模块需要比 macOS 默认值更宽松的 SIP 配置。声明目标不等于已验证兼容。
 
@@ -40,6 +41,8 @@
 root="$HOME/.local/share/MacFoundry"
 mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.7.0/CLI-SDK" "$root/runtime"
 ```
+
+只拖入 App 不会替换已有的外置运行时。当前源码版管理器会拒用版本缺失或不匹配的外置 CLI。执行 `MacFoundry.app/Contents/MacOS/MacFoundry --selftest-resolve` 可查看所选路径和版本，不会运行 CLI。
 
 **Homebrew**
 

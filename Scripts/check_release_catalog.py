@@ -109,7 +109,9 @@ def _catalog_modules(document, sources):
 
 def _check_index(repo, sources, natives):
     index_path = repo / INDEX
-    if not index_path.exists() and not index_path.is_symlink():
+    # A source checkout may have no build output. Once the output directory
+    # exists, a missing index is a partial build, not a source-only release.
+    if not index_path.parent.exists() and not index_path.parent.is_symlink():
         return False
     index = _document(_regular_file(index_path).read_bytes())
     rows = index.get('modules')
