@@ -44,7 +44,7 @@ SOURCES := \
 	$(APP_DIR)/Sources/AppDelegate.swift \
 	$(APP_DIR)/Sources/main.swift
 
-.PHONY: all app unsigned _bundle verify-sign check-signing-identity clean
+.PHONY: all app unsigned _bundle verify-sign check-signing-identity clean FORCE_CATALOG
 all: app
 
 app:
@@ -63,9 +63,13 @@ $(APP_PLIST) $(UNSIGNED_CONTENTS)/Info.plist: $(APP_DIR)/Resources/Info.plist
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
-$(APP_CATALOG) $(UNSIGNED_CONTENTS)/Resources/EcosystemCatalog.json: $(APP_DIR)/Resources/EcosystemCatalog.json
+# Content, not mtime, decides whether an existing bundle resource is current.
+# This runs only while assembling a bundle, never from read-only verification.
+$(APP_CATALOG) $(UNSIGNED_CONTENTS)/Resources/EcosystemCatalog.json: $(APP_DIR)/Resources/EcosystemCatalog.json FORCE_CATALOG
 	@mkdir -p "$(@D)"
-	cp "$<" "$@"
+	@cmp -s "$<" "$@" || cp "$<" "$@"
+
+FORCE_CATALOG:
 
 # Finder looks for sidebar templates in the containing app's icon, not in the appex.
 $(APP_CONTENTS)/Resources/MacFoundry.icns $(UNSIGNED_CONTENTS)/Resources/MacFoundry.icns: $(ICONSET) $(wildcard $(ICONSET)/*.png)
