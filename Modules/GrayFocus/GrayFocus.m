@@ -12,12 +12,13 @@ static int validateGrayFocus(NSDictionary *config);
 #define MODULE_VALIDATE validateGrayFocus
 #include "../MEMiniMe/Batch2Module.h"
 
-// Keep the exact view even if a host replaces its content view. Non-owned
-// filters are always read live; only the original nil/empty distinction is saved.
+// Each record holds the exact view, whether it had a filter array and its
+// original Core Image mode. The host's actual filters are always read live.
 static NSMapTable<NSWindow *, NSArray *> *filtered;
 static NSString *filterName;
 static NSMutableArray *observers;
-static BOOL appActive;
+static BOOL appActive, focusDirty;
+static NSMutableSet<NSWindow *> *pendingClose;
 static __weak NSWindow *focusKeyWindow, *focusMainWindow;
 
 static NSDictionary *moduleDefaults(void) {
@@ -50,13 +51,16 @@ static void restoreWindow(NSWindow *window) {
         NSArray *restored = remaining.count || [record[1] boolValue] ? remaining : nil;
         view.contentFilters = restored;
     }
+    BOOL originalCI = [record[2] boolValue];
+    if (view.layerUsesCoreImageFilters != originalCI) view.layerUsesCoreImageFilters = originalCI;
     mfReleaseProperty(view, @selector(wantsLayer));
     [filtered removeObjectForKey:window];
 }
 
-static int moduleApply(NSWindow *window) {
+static int updateFilter(NSWindow *window) {
+    NSNumber *saturation = configuration[@"saturation"];
     NSView *view = nil;
-    if ([configuration[@"desaturateUnfocused"] boolValue] && window.visible &&
+    if (saturation.doubleValue < 1 && [configuration[@"desaturateUnfocused"] boolValue] && window.visible &&
         ![window isKindOfClass:NSPanel.class] && !(appActive && (window == focusKeyWindow || window == focusMainWindow))) {
         view = window.contentView;
         if ([configuration[@"includeTitlebar"] boolValue]) view = view.superview ?: view;
@@ -69,13 +73,16 @@ static int moduleApply(NSWindow *window) {
     if (previous != view || ![mfProperties objectForKey:view].count) {
         int rc = mfEnsureBooleanSetter(view, @selector(wantsLayer), @selector(setWantsLayer:));
         if (rc != EW_OK) return rc;
-        if (previous != view) [filtered setObject:@[view, @(view.contentFilters != nil)] forKey:window];
+        if (previous != view) {
+            // Setting contentFilters can implicitly enable Core Image on a backed view.
+            [filtered setObject:@[view, @(view.contentFilters != nil), @(view.layerUsesCoreImageFilters)]
+                         forKey:window];
+        }
         mfClaimBits(view, @selector(wantsLayer), @selector(setWantsLayer:), 0, 1);
     }
 
     NSArray<CIFilter *> *live = view.contentFilters;
     NSUInteger index = filterIndex(live);
-    NSNumber *saturation = configuration[@"saturation"];
     if (index != NSNotFound && [[live[index] valueForKey:kCIInputSaturationKey] isEqual:saturation])
         return EW_OK;
 
@@ -91,24 +98,60 @@ static int moduleApply(NSWindow *window) {
     return EW_OK;
 }
 
+// Batch2 holds the applying guard across both full passes and individual
+// window orders. Drain synchronous host notifications after the setter unwinds,
+// before returning to either caller. No queued work can outlive the image.
+static int reconcileWindow(NSWindow *window, BOOL closing) {
+    int rc = EW_OK;
+    if (closing) restoreWindow(window);
+    else rc = updateFilter(window);
+    while (focusDirty && rc == EW_OK) {
+        focusDirty = NO;
+        // A window closed inside a setter may already be absent from NSApp.windows.
+        NSSet *closed = pendingClose;
+        pendingClose = nil;
+        for (NSWindow *other in closed) restoreWindow(other);
+        for (NSWindow *other in NSApp.windows) {
+            if ((closing && other == window) || [closed containsObject:other]) continue;
+            rc = updateFilter(other);
+            if (rc != EW_OK) break;
+        }
+    }
+    return rc;
+}
+
+static int moduleApply(NSWindow *window) {
+    return reconcileWindow(window, NO);
+}
+
 static void focusChanged(NSNotification *note) {
-    if (!pthread_main_np() || !moduleEnabled || applying) return;
-    if (note.object == NSApp) {
+    if (!pthread_main_np() || !moduleEnabled) return;
+    NSWindow *window = note.object == NSApp ? nil : note.object;
+    BOOL closing = [note.name isEqualToString:NSWindowWillCloseNotification];
+    if (!window) {
         appActive = [note.name isEqualToString:NSApplicationDidBecomeActiveNotification];
+    } else {
+        if ([note.name isEqualToString:NSWindowDidBecomeMainNotification]) focusMainWindow = window;
+        if ([note.name isEqualToString:NSWindowDidBecomeKeyNotification]) focusKeyWindow = window;
+        if (focusMainWindow == window && (closing || [note.name isEqualToString:NSWindowDidResignMainNotification]))
+            focusMainWindow = nil;
+        if (focusKeyWindow == window && (closing || [note.name isEqualToString:NSWindowDidResignKeyNotification]))
+            focusKeyWindow = nil;
+    }
+    if (applying) {
+        focusDirty = YES;
+        if (closing) {
+            if (!pendingClose) pendingClose = [NSMutableSet set];
+            [pendingClose addObject:window];
+        }
+        return;
+    }
+    if (!window) {
         applyWindows();
         return;
     }
-    NSWindow *window = note.object;
-    BOOL closing = [note.name isEqualToString:NSWindowWillCloseNotification];
-    if ([note.name isEqualToString:NSWindowDidBecomeMainNotification]) focusMainWindow = window;
-    if ([note.name isEqualToString:NSWindowDidBecomeKeyNotification]) focusKeyWindow = window;
-    if (focusMainWindow == window && (closing || [note.name isEqualToString:NSWindowDidResignMainNotification]))
-        focusMainWindow = nil;
-    if (focusKeyWindow == window && (closing || [note.name isEqualToString:NSWindowDidResignKeyNotification]))
-        focusKeyWindow = nil;
     applying = YES;
-    if (closing) restoreWindow(window);
-    else runtimeError = moduleApply(window);
+    runtimeError = reconcileWindow(window, closing);
     applying = NO;
 }
 
@@ -136,6 +179,8 @@ static void moduleRestore(void) {
     for (id token in observers) [NSNotificationCenter.defaultCenter removeObserver:token];
     observers = nil;
     for (NSWindow *window in filtered.keyEnumerator.allObjects) restoreWindow(window);
+    pendingClose = nil;
+    focusDirty = NO;
     focusKeyWindow = nil;
     focusMainWindow = nil;
     filtered = nil;

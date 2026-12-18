@@ -14,7 +14,7 @@ document windows, including those of an inactive app, get a named Core Image
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `desaturateUnfocused` | `true` | Turn off to restore every tracked view immediately. |
-| `saturation` | `0.0` | 0 means grayscale, 1 means original saturation. Fractions are supported. |
+| `saturation` | `0.0` | 0 means grayscale, fractions retain some color, and 1 removes the filter and restores the view. |
 | `includeTitlebar` | `true` | Filter the content view's parent when available; turn off for content only. |
 
 Changes apply live. On focus, close, disable or unload, GrayFocus removes only

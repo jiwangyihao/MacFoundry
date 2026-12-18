@@ -3,6 +3,7 @@
   "id": "com.macfoundry.gray-focus",
   "name": "MacFoundry GrayFocus",
   "version": "1.0.0",
+  "author": "MacFoundry",
   "license": "MPL-2.0",
   "abiVersion": 1,
   "entryDylib": "libGrayFocus.dylib",
