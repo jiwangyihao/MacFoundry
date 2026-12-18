@@ -23,7 +23,9 @@ static NSDictionary *configuration;
 static NSMutableArray *observers;
 static NSMapTable<NSWindow *, NSButton *> *hiddenButtons;
 static NSHashTable<NSWindow *> *enteringFullScreen;
-static IMP previousBehavior, previousOrder;
+static IMP previousOrder, previousLevel;
+static struct { IMP previous, replacement; } behaviorSetters[MF_HOOK_CAPACITY];
+static size_t behaviorCount;
 static BOOL enabled, applying;
 static int lastError;
 
@@ -34,22 +36,72 @@ static int onMain(int (^work)(void)) {
     return result;
 }
 
-// Capture the host's request, not the effective value sent down the setter chain.
-static void setBehavior(NSWindow *window, SEL cmd, NSWindowCollectionBehavior requested) {
-    SEL getter = @selector(collectionBehavior);
-    NSWindowCollectionBehavior value = mfBeginRequest(window, getter, requested);
-    @try {
-        ((void (*)(NSWindow *, SEL, NSWindowCollectionBehavior))previousBehavior)(window, cmd, value);
-    } @finally {
-        mfEndRequest(window, getter);
-    }
+// A subclass can discard a same-value request before calling super. Intercept
+// its defining method, with a stable predecessor slot for cooperative unlinking.
+static int ensureBehaviorSetter(NSWindow *window) {
+    SEL setter = @selector(setCollectionBehavior:);
+    Class owner = object_getClass(window);
+    Method method = class_getInstanceMethod(owner, setter);
+    while (owner != NSWindow.class && method == class_getInstanceMethod(class_getSuperclass(owner), setter))
+        owner = class_getSuperclass(owner);
+    for (size_t i = 0; i < hookCount; ++i)
+        if (hooks[i].cls == owner && hooks[i].selector == setter) return EW_OK;
+    if (hookCount == MF_HOOK_CAPACITY) return EW_ERR_NOT_SUPPORTED;
+    IMP *previous = &behaviorSetters[behaviorCount].previous;
+    IMP replacement = imp_implementationWithBlock(^(NSWindow *receiver, NSWindowCollectionBehavior requested) {
+        SEL getter = @selector(collectionBehavior);
+        NSWindowCollectionBehavior value = mfBeginRequest(receiver, getter, requested);
+        @try {
+            ((void (*)(NSWindow *, SEL, NSWindowCollectionBehavior))*previous)(receiver, setter, value);
+        } @finally {
+            mfEndRequest(receiver, getter);
+        }
+    });
+    int rc = hookClass(owner, setter, replacement, previous);
+    if (rc == EW_OK) behaviorSetters[behaviorCount++].replacement = replacement;
+    else imp_removeBlock(replacement);
+    return rc;
 }
 
-static BOOL eligible(NSWindow *window) {
-    if (!window.visible || window.isSheet || [enteringFullScreen containsObject:window]) return NO;
-    if ([window isKindOfClass:NSPanel.class] && ![configuration[@"includePanels"] boolValue]) return NO;
+static BOOL eligible(NSWindow *window, NSDictionary *settings) {
+    if (!window.visible || window.isSheet || window.sheetParent || [enteringFullScreen containsObject:window]) return NO;
     NSWindowStyleMask style = window.styleMask;
-    return (style & NSWindowStyleMaskTitled) && !(style & NSWindowStyleMaskFullScreen);
+    if (!(style & NSWindowStyleMaskTitled) || (style & (NSWindowStyleMaskDocModalWindow | NSWindowStyleMaskFullScreen)))
+        return NO;
+    if ([window isKindOfClass:NSPanel.class]) return [settings[@"includePanels"] boolValue];
+    return window.level == NSNormalWindowLevel;
+}
+
+static NSButton *zoomButton(NSWindow *window) {
+    NSButton *old = [hiddenButtons objectForKey:window];
+    return old.window == window ? old : [window standardWindowButton:NSWindowZoomButton];
+}
+
+static int prepareSetters(NSWindow *window, BOOL suppress, NSButton *green) {
+    if (suppress && ![mfProperties objectForKey:window]) {
+        int rc = ensureBehaviorSetter(window);
+        if (rc != EW_OK) return rc;
+    }
+    if (green && green != [hiddenButtons objectForKey:window])
+        return mfEnsureBooleanSetter(green, @selector(isHidden), @selector(setHidden:));
+    return EW_OK;
+}
+
+// Preparation runs on the main thread with all window/control lookups already
+// complete. Only the newly appended setter nodes can be at these chain tops.
+static void undoPreparedSetters(size_t checkpoint) {
+    while (hookCount > checkpoint) {
+        MFHook *node = &hooks[--hookCount];
+        method_setImplementation(class_getInstanceMethod(node->cls, node->selector), *node->previous);
+        [hookChain(node->cls, node->selector) removeLastObject];
+        imp_removeBlock(node->replacement);
+        if (node->selector == @selector(setCollectionBehavior:)) {
+            --behaviorCount;
+        } else {
+            free(booleanSetters.lastObject.pointerValue);
+            [booleanSetters removeLastObject];
+        }
+    }
 }
 
 // Each object has at most one property owned by this image. Drop empty tracking
@@ -59,10 +111,9 @@ static void releaseProperty(id object, SEL getter) {
     [mfProperties removeObjectForKey:object];
 }
 
-static int applyWindow(NSWindow *window, BOOL closing) {
-    BOOL use = !closing && eligible(window);
+static void applyWindow(NSWindow *window, BOOL suppress, NSButton *green) {
     BOOL claimed = [mfProperties objectForKey:window] != nil;
-    if (use && [configuration[@"disableNativeFullscreen"] boolValue]) {
+    if (suppress) {
         if (!claimed) {
             mfClaimBits(window, @selector(collectionBehavior), @selector(setCollectionBehavior:),
                 NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorFullScreenAuxiliary,
@@ -73,31 +124,33 @@ static int applyWindow(NSWindow *window, BOOL closing) {
     }
 
     NSButton *old = [hiddenButtons objectForKey:window];
-    NSButton *green = nil;
-    if (use && [configuration[@"hideGreenButton"] boolValue]) {
-        if (old.window == window) return EW_OK;
-        green = [window standardWindowButton:NSWindowZoomButton];
-    }
-    if (old == green) return EW_OK;
+    if (old == green) return;
     if (old) {
         [hiddenButtons removeObjectForKey:window];
         releaseProperty(old, @selector(isHidden));
     }
     if (green) {
-        int rc = mfEnsureBooleanSetter(green, @selector(isHidden), @selector(setHidden:));
-        if (rc != EW_OK) return rc;
         if (!hiddenButtons) hiddenButtons = [NSMapTable weakToWeakObjectsMapTable];
         [hiddenButtons setObject:green forKey:window];
         mfClaimBits(green, @selector(isHidden), @selector(setHidden:), 0, 1);
     }
-    return EW_OK;
 }
 
 static void refresh(NSWindow *window, BOOL closing) {
     if (!pthread_main_np() || !enabled || applying) return;
     applying = YES;
-    int rc = applyWindow(window, closing);
-    if (rc != EW_OK) lastError = rc;
+    BOOL use = !closing && eligible(window, configuration);
+    BOOL suppress = use && [configuration[@"disableNativeFullscreen"] boolValue];
+    NSButton *green = use && [configuration[@"hideGreenButton"] boolValue] ? zoomButton(window) : nil;
+    size_t checkpoint = hookCount;
+    int rc = prepareSetters(window, suppress, green);
+    if (rc == EW_OK) {
+        applyWindow(window, suppress, green);
+    } else {
+        undoPreparedSetters(checkpoint);
+        applyWindow(window, NO, nil);
+        lastError = rc;
+    }
     applying = NO;
 }
 
@@ -106,10 +159,14 @@ static void orderWindow(NSWindow *window, SEL cmd, NSWindowOrderingMode mode, NS
     refresh(window, mode == NSWindowOut);
 }
 
+static void setLevel(NSWindow *window, SEL cmd, NSWindowLevel level) {
+    ((void (*)(NSWindow *, SEL, NSWindowLevel))previousLevel)(window, cmd, level);
+    refresh(window, NO);
+}
+
 static int startModule(void) {
-    int rc = hookClass(NSWindow.class, @selector(setCollectionBehavior:), (IMP)setBehavior, &previousBehavior);
-    if (rc == EW_OK)
-        rc = hookClass(NSWindow.class, @selector(orderWindow:relativeTo:), (IMP)orderWindow, &previousOrder);
+    int rc = hookClass(NSWindow.class, @selector(orderWindow:relativeTo:), (IMP)orderWindow, &previousOrder);
+    if (rc == EW_OK) rc = hookClass(NSWindow.class, @selector(setLevel:), (IMP)setLevel, &previousLevel);
     if (rc != EW_OK) return rc;
     observers = [NSMutableArray array];
     enteringFullScreen = [NSHashTable weakObjectsHashTable];
@@ -150,17 +207,35 @@ static int stopModule(void) {
     lastError = canRevertHooks();
     if (lastError == EW_OK) {
         revertHooks();
+        while (behaviorCount) imp_removeBlock(behaviorSetters[--behaviorCount].replacement);
         mfDisposeBooleanSetters();
     }
     applying = NO;
     return lastError;
 }
 
-static int applyWindows(void) {
-    for (NSWindow *window in NSApp.windows) {
-        int rc = applyWindow(window, NO);
-        if (rc != EW_OK) return rc;
+// Discover controls before installing hooks. No claim or preference changes
+// until every setter is ready, so a rejected patch leaves the old state intact.
+static int applyConfiguration(NSDictionary *next) {
+    NSArray<NSWindow *> *windows = NSApp.windows;
+    NSHashTable *suppressed = [next[@"disableNativeFullscreen"] boolValue] ? [NSHashTable weakObjectsHashTable] : nil;
+    NSMapTable *buttons = [next[@"hideGreenButton"] boolValue] ? [NSMapTable strongToStrongObjectsMapTable] : nil;
+    for (NSWindow *window in windows) {
+        if (!eligible(window, next)) continue;
+        [suppressed addObject:window];
+        if (buttons) {
+            NSButton *green = zoomButton(window);
+            if (green) [buttons setObject:green forKey:window];
+        }
     }
+    size_t checkpoint = hookCount;
+    for (NSWindow *window in windows) {
+        int rc = prepareSetters(window, [suppressed containsObject:window], [buttons objectForKey:window]);
+        if (rc != EW_OK) { undoPreparedSetters(checkpoint); return rc; }
+    }
+    configuration = next;
+    for (NSWindow *window in windows)
+        applyWindow(window, [suppressed containsObject:window], [buttons objectForKey:window]);
     return EW_OK;
 }
 
@@ -188,14 +263,16 @@ static int configure(const char *json, BOOL activating) {
 
     if (!activating && !enabled) { configuration = next; return EW_OK; }
     applying = YES;
-    NSDictionary *previous = configuration;
-    configuration = next;
     int rc = activating ? startModule() : EW_OK;
-    if (rc == EW_OK) rc = applyWindows();
-    if (rc != EW_OK) configuration = previous;
-    lastError = rc != EW_OK && !activating ? applyWindows() : rc;
+    if (rc == EW_OK) rc = applyConfiguration(next);
+    // A rejected transaction returns its error to the caller. lastError is
+    // reserved for live faults or teardown that could not finish.
+    if (rc == EW_OK) lastError = EW_OK;
     applying = NO;
-    if (rc != EW_OK && activating) stopModule();
+    if (rc != EW_OK && activating) {
+        int cleanup = stopModule();
+        if (cleanup != EW_OK) return cleanup;
+    }
     return rc;
 }
 

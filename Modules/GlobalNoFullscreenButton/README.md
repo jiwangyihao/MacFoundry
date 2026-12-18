@@ -7,17 +7,20 @@ still decide which window commands are available.
 
 On macOS 14.0 or later, approve TextEdit, Preview or Terminal individually.
 The only other supported host is the dedicated Batch 2 fixture. The settings
-apply to visible, titled windows. Sheets and windows already in native full
-screen are left alone; the settings apply again after leaving full screen.
+apply to visible, titled document windows at the normal window level. Floating
+utility windows, sheets, document-modal windows and windows already in native
+full screen are left alone. The settings apply again after leaving full screen.
 
 - `disableNativeFullscreen` (default `true`): prevent native Spaces full screen.
 - `hideGreenButton` (default `false`): hide the entire green button, including its
   Zoom and tiling controls. This does not hide the red or yellow button.
-- `includePanels` (default `false`): also apply these settings to titled panels.
+- `includePanels` (default `false`): also apply these settings to titled panels,
+  including floating panels. Sheets and document-modal panels remain excluded.
 
 Changes take effect immediately. For example, `{"hideGreenButton":true}` leaves
 both other settings unchanged. Only JSON booleans are accepted. Unknown keys
-and invalid values reject the whole update.
+and invalid values reject the whole update. If a window cannot support the
+requested change, all windows keep their previous settings.
 
 FFS can still route a normal click to Zoom. Its Option-click full-screen path
 requires a window that permits native full screen. Traffic Lights Disabler and

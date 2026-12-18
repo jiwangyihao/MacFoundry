@@ -96,7 +96,7 @@ class GlobalNoFullscreenButton(unittest.TestCase):
                     }))
                     run("xcrun", "--sdk", "macosx", "clang", "-arch", arch, "-fobjc-arc", "-fblocks",
                         "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=14.0", "-I", ROOT / "SDK/include",
-                        source, "-framework", "AppKit", "-o", binary)
+                        "-I", ROOT / "Modules/NoShadows", source, "-framework", "AppKit", "-o", binary)
                     run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
                     run("codesign", "--verify", "--strict", app)
                     if arch == "arm64e" and not _can_execute_arm64e():
@@ -120,6 +120,7 @@ APPKIT_HOST = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "CooperativeHooks.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Host.m:%d: %s\n", __LINE__, #expr); exit(1); } } while (0)
 #define D33_ID "com.macfoundry.global-no-fullscreen-button"
@@ -183,15 +184,40 @@ static NSDictionary *snapshot(Plugin p) {
 @interface D33Document : NSWindow
 @property SEL receivedAction;
 @property BOOL fixtureFullScreen;
+@property BOOL fixtureModal;
+@property(weak) NSWindow *fixtureParent;
+@property(strong) NSButton *fixtureZoom;
 @end
 @implementation D33Document
 - (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen { (void)screen; return frame; }
 - (NSWindowStyleMask)styleMask {
-    return [super styleMask] | (self.fixtureFullScreen ? NSWindowStyleMaskFullScreen : 0);
+    return [super styleMask] | (self.fixtureFullScreen ? NSWindowStyleMaskFullScreen : 0) |
+           (self.fixtureModal ? NSWindowStyleMaskDocModalWindow : 0);
+}
+- (NSWindow *)sheetParent { return self.fixtureParent ?: [super sheetParent]; }
+- (NSButton *)standardWindowButton:(NSWindowButton)kind {
+    if (kind == NSWindowZoomButton && self.fixtureZoom) return self.fixtureZoom;
+    return [super standardWindowButton:kind];
 }
 - (void)zoom:(id)sender { (void)sender; self.receivedAction = _cmd; }
 - (void)toggleFullScreen:(id)sender { (void)sender; self.receivedAction = _cmd; }
 - (void)fixtureClick:(id)sender { (void)sender; self.receivedAction = _cmd; }
+@end
+
+@interface D33FastDocument : D33Document
+@property NSUInteger droppedWrites;
+@end
+@implementation D33FastDocument
+- (void)setCollectionBehavior:(NSWindowCollectionBehavior)value {
+    if (self.collectionBehavior == value) { self.droppedWrites++; return; }
+    [super setCollectionBehavior:value];
+}
+@end
+
+@interface D33AuxiliaryButton : NSButton
+@end
+@implementation D33AuxiliaryButton
+- (void)setHidden:(BOOL)value { [super setHidden:value]; }
 @end
 
 @interface D33Panel : NSPanel
@@ -255,6 +281,134 @@ static void notifyWindow(NSWindow *w, NSNotificationName name) {
     [NSNotificationCenter.defaultCenter postNotificationName:name object:w];
 }
 
+static void checkExclusions(D33Document *floating, NSWindow *parent) {
+    const NSWindowCollectionBehavior primary = NSWindowCollectionBehaviorFullScreenPrimary;
+    const NSWindowCollectionBehavior none = NSWindowCollectionBehaviorFullScreenNone;
+    CHECK(floating.level != NSNormalWindowLevel && floating.collectionBehavior == primary && !green(floating).hidden);
+    floating.level = NSNormalWindowLevel;
+    CHECK(floating.collectionBehavior == none && green(floating).hidden);
+    floating.fixtureModal = YES;
+    notifyWindow(floating, NSWindowDidUpdateNotification);
+    CHECK(!floating.isSheet && floating.collectionBehavior == primary && !green(floating).hidden);
+    floating.fixtureModal = NO;
+    floating.fixtureParent = parent; // A parent can be assigned before isSheet becomes true.
+    notifyWindow(floating, NSWindowDidUpdateNotification);
+    CHECK(!floating.isSheet && floating.collectionBehavior == primary && !green(floating).hidden);
+    floating.fixtureParent = nil;
+    notifyWindow(floating, NSWindowDidUpdateNotification);
+    CHECK(floating.collectionBehavior == none && green(floating).hidden);
+    floating.level = NSFloatingWindowLevel;
+    CHECK(floating.collectionBehavior == primary && !green(floating).hidden);
+}
+
+static IMP priorBehavior, priorHidden;
+static void peerBehavior(NSWindow *window, SEL cmd, NSWindowCollectionBehavior value) {
+    ((void (*)(NSWindow *, SEL, NSWindowCollectionBehavior))priorBehavior)(window, cmd, value);
+}
+static void peerHidden(NSButton *button, SEL cmd, BOOL value) {
+    ((void (*)(NSButton *, SEL, BOOL))priorHidden)(button, cmd, value);
+}
+
+// Displace a peer on the later window so the first owner's new setter must be
+// unlinked. The previous configuration and all of its claims must survive.
+static void checkRollback(Plugin p, D33Document *doc, D33FastDocument *fast) {
+    NSArray *windows = NSApp.windows;
+    BOOL docFirst = [windows indexOfObjectIdenticalTo:doc] < [windows indexOfObjectIdenticalTo:fast];
+    D33Document *first = docFirst ? doc : fast, *last = docFirst ? fast : doc;
+    NSWindowCollectionBehavior a = first.collectionBehavior, b = last.collectionBehavior;
+    const NSWindowCollectionBehavior none = NSWindowCollectionBehaviorFullScreenNone;
+    const char *both = "{\"disableNativeFullscreen\":true,\"hideGreenButton\":true}";
+    const char *behaviorOnly = "{\"disableNativeFullscreen\":true,\"hideGreenButton\":false}";
+    const char *hideOnly = "{\"disableNativeFullscreen\":false,\"hideGreenButton\":true}";
+    SEL setter = @selector(setCollectionBehavior:);
+    Class owner = docFirst ? D33FastDocument.class : NSWindow.class;
+    Method early = class_getInstanceMethod(first.class, setter), late = class_getInstanceMethod(owner, setter);
+    IMP original = method_getImplementation(early);
+    CHECK(hookClass(owner, setter, (IMP)peerBehavior, &priorBehavior) == EW_OK);
+    IMP displaced = method_setImplementation(late, priorBehavior);
+    NSDictionary *disabled = snapshot(p);
+    CHECK([disabled[@"state"] isEqual:@"disabled"] && [disabled[@"lastError"] isEqual:@0]);
+    CHECK(p.enable(both) == EW_ERR_RUNTIME && [snapshot(p) isEqual:disabled]);
+    CHECK(method_getImplementation(early) == original && first.collectionBehavior == a && last.collectionBehavior == b);
+    CHECK(!green(first).hidden && !green(last).hidden);
+    CHECK(p.enable(hideOnly) == EW_OK);
+    NSDictionary *active = snapshot(p);
+    CHECK([active[@"state"] isEqual:@"enabled"] && [active[@"lastError"] isEqual:@0]);
+    CHECK(p.configure(behaviorOnly) == EW_ERR_RUNTIME && [snapshot(p) isEqual:active]);
+    CHECK(method_getImplementation(early) == original && first.collectionBehavior == a && last.collectionBehavior == b);
+    CHECK(green(first).hidden && green(last).hidden);
+    method_setImplementation(late, displaced);
+    CHECK(p.configure(behaviorOnly) == EW_OK && canRevertHooks() == EW_OK);
+    revertHooks(); // Remove the peer from underneath D33 before releasing its claims.
+    CHECK(p.disable() == EW_OK && first.collectionBehavior == a && last.collectionBehavior == b);
+
+    last.fixtureZoom = [D33AuxiliaryButton new];
+    [last.contentView addSubview:last.fixtureZoom];
+    setter = @selector(setHidden:);
+    early = class_getInstanceMethod(green(first).class, setter);
+    late = class_getInstanceMethod(D33AuxiliaryButton.class, setter);
+    original = method_getImplementation(early);
+    CHECK(hookClass(D33AuxiliaryButton.class, setter, (IMP)peerHidden, &priorHidden) == EW_OK);
+    displaced = method_setImplementation(late, priorHidden);
+    disabled = snapshot(p);
+    CHECK(p.enable(both) == EW_ERR_RUNTIME && [snapshot(p) isEqual:disabled]);
+    CHECK(method_getImplementation(early) == original && first.collectionBehavior == a && last.collectionBehavior == b);
+    CHECK(!green(first).hidden && !green(last).hidden);
+    CHECK(p.enable(behaviorOnly) == EW_OK);
+    active = snapshot(p);
+    CHECK(p.configure(hideOnly) == EW_ERR_RUNTIME && [snapshot(p) isEqual:active]);
+    CHECK(method_getImplementation(early) == original && !green(first).hidden && !green(last).hidden);
+    CHECK((first.collectionBehavior & none) && (last.collectionBehavior & none));
+
+    // A live eligibility change has no transaction caller: report the fault,
+    // keep the sibling intact, then clear the error after a successful retry.
+    last.level = NSFloatingWindowLevel;
+    CHECK(p.configure(both) == EW_OK);
+    last.level = NSNormalWindowLevel;
+    NSDictionary *fault = snapshot(p);
+    CHECK([fault[@"state"] isEqual:@"error"] && [fault[@"lastError"] intValue] == EW_ERR_RUNTIME);
+    CHECK(last.collectionBehavior == b && !green(last).hidden && green(first).hidden && (first.collectionBehavior & none));
+    CHECK(p.configure("{}") == EW_ERR_RUNTIME && [snapshot(p) isEqual:fault]);
+    method_setImplementation(late, displaced);
+    CHECK(p.configure("{}") == EW_OK && green(last).hidden && (last.collectionBehavior & none));
+    active = snapshot(p);
+    CHECK([active[@"state"] isEqual:@"enabled"] && [active[@"lastError"] isEqual:@0]);
+    CHECK(canRevertHooks() == EW_OK);
+    revertHooks();
+    CHECK(p.disable() == EW_OK && first.collectionBehavior == a && last.collectionBehavior == b);
+    CHECK(!green(first).hidden && !green(last).hidden && method_getImplementation(early) == original);
+    [last.fixtureZoom removeFromSuperview];
+    last.fixtureZoom = nil;
+}
+
+static void checkCapacity(Plugin p) {
+    // Distinct owner methods exhaust the actual signed image's hook table.
+    SEL sel = @selector(setCollectionBehavior:);
+    Method base = class_getInstanceMethod(NSWindow.class, sel);
+    NSMutableArray<NSWindow *> *documents = [NSMutableArray array];
+    for (int i = 0; i < 64; ++i) {
+        NSString *name = [NSString stringWithFormat:@"D33Capacity%d", i];
+        Class cls = objc_allocateClassPair(D33Document.class, name.UTF8String, 0);
+        CHECK(cls && class_addMethod(cls, sel, method_getImplementation(base), method_getTypeEncoding(base)));
+        objc_registerClassPair(cls);
+        NSWindow *w = makeWindow(cls, NSWindowCollectionBehaviorFullScreenPrimary);
+        [w setContentSize:NSMakeSize(160, 60)];
+        show(w);
+        [documents addObject:w];
+    }
+    NSDictionary *before = snapshot(p);
+    CHECK(p.enable(NULL) == EW_ERR_NOT_SUPPORTED && [snapshot(p) isEqual:before]);
+    CHECK(p.enable("{\"disableNativeFullscreen\":false,\"hideGreenButton\":false}") == EW_OK);
+    before = snapshot(p);
+    CHECK(p.configure("{\"disableNativeFullscreen\":true}") == EW_ERR_NOT_SUPPORTED && [snapshot(p) isEqual:before]);
+    for (NSWindow *w in documents) {
+        CHECK(w.collectionBehavior == NSWindowCollectionBehaviorFullScreenPrimary && !green(w).hidden);
+        CHECK(method_getImplementation(class_getInstanceMethod(w.class, sel)) == method_getImplementation(base));
+        [w close];
+    }
+    CHECK(p.configure("{\"disableNativeFullscreen\":true}") == EW_OK && p.disable() == EW_OK);
+}
+
 static IMP displacedSetter;
 static void foreignSetter(NSWindow *w, SEL cmd, NSWindowCollectionBehavior value) {
     ((void (*)(NSWindow *, SEL, NSWindowCollectionBehavior))displacedSetter)(w, cmd, value);
@@ -267,7 +421,7 @@ static void checkBlockedUnload(Plugin p, NSWindow *doc, NSWindow *other, NSWindo
     other.collectionBehavior = latest;
     CHECK(green(doc).hidden && green(other).hidden && green(panel).hidden);
     CHECK(doc.collectionBehavior != original && other.collectionBehavior != latest && panel.collectionBehavior != originalPanel);
-    Method method = class_getInstanceMethod(NSWindow.class, @selector(setCollectionBehavior:));
+    Method method = class_getInstanceMethod(D33FastDocument.class, @selector(setCollectionBehavior:));
     displacedSetter = method_setImplementation(method, (IMP)foreignSetter);
     CHECK(p.unload() == EW_ERR_RUNTIME);
     CHECK(method_getImplementation(method) == (IMP)foreignSetter);
@@ -296,11 +450,14 @@ int main(int argc, const char **argv) {
         const NSWindowCollectionBehavior none = NSWindowCollectionBehaviorFullScreenNone;
         const NSWindowCollectionBehavior extra = NSWindowCollectionBehaviorParticipatesInCycle;
         D33Document *doc = (D33Document *)makeWindow(D33Document.class, primary | extra);
-        D33Document *other = (D33Document *)makeWindow(D33Document.class, auxiliary);
+        D33FastDocument *other = (D33FastDocument *)makeWindow(D33FastDocument.class, auxiliary);
+        D33Document *floating = (D33Document *)makeWindow(D33Document.class, primary);
+        floating.level = NSFloatingWindowLevel;
         D33Document *full = (D33Document *)makeWindow(D33Document.class, primary);
         NSWindow *panel = makeWindow(D33Panel.class, auxiliary);
+        panel.level = NSFloatingWindowLevel;
         NSWindow *sheet = makeWindow(D33Document.class, primary);
-        show(doc); show(other); show(panel); show(full);
+        show(doc); show(other); show(panel); show(full); show(floating);
         full.fixtureFullScreen = YES;
         [other beginSheet:sheet completionHandler:nil];
         CHECK(sheet.isSheet);
@@ -343,6 +500,7 @@ int main(int argc, const char **argv) {
         CHECK(p.configure("{\"includePanels\":true}") == EW_OK);
         notifyWindow(sheet, NSWindowDidUpdateNotification);
         CHECK(panel.collectionBehavior == none && green(panel).hidden);
+        checkExclusions(floating, doc);
         CHECK(sheet.isSheet && sheet.collectionBehavior == sheetBehavior);
         CHECK([sheet standardWindowButton:NSWindowZoomButton] == sheetButton && sheetButton.hidden == sheetHidden);
         CHECK(full.collectionBehavior == primary && !green(full).hidden);
@@ -351,7 +509,9 @@ int main(int argc, const char **argv) {
 
         // Same-value and opposite-value host writes must both survive the claim.
         doc.collectionBehavior = auxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+        NSUInteger dropped = other.droppedWrites;
         other.collectionBehavior = none;
+        CHECK(other.droppedWrites == dropped + 1);
         button.hidden = YES;
         green(other).hidden = NO;
         CHECK(doc.collectionBehavior == (none | NSWindowCollectionBehaviorIgnoresCycle) && green(other).hidden);
@@ -409,6 +569,9 @@ int main(int argc, const char **argv) {
         click(doc, 0, @selector(fixtureClick:));
 
         p = openPlugin(argv[1], D33_ID);
+        [full orderOut:nil];
+        checkRollback(p, doc, other);
+        checkCapacity(p);
         checkBlockedUnload(p, doc, other, panel);
         BOOL resident = closePlugin(p);
         notifyWindow(doc, NSWindowDidUpdateNotification);
@@ -416,8 +579,9 @@ int main(int argc, const char **argv) {
         button.hidden = YES;
         button.hidden = NO;
         CHECK(doc.collectionBehavior == primary && !button.hidden && button.enabled);
-        [sheet close]; [panel close]; [full close]; [other close]; [doc close];
+        [floating close]; [sheet close]; [panel close]; [full close]; [other close]; [doc close];
         printf("{\"architecture\":\"%s\",\"hostWrites\":true,\"ffsZoom\":true,\"sharedHidden\":true,"
+               "\"subclassWrite\":true,\"exclusions\":true,\"setterRollback\":true,\"capacityRollback\":true,"
                "\"trafficLightsDisabler\":%s,\"blockedUnloadRestored\":true,\"stillResident\":%s}\n",
                [identity[@"architecture"] UTF8String], traffic.image ? "true" : "false", resident ? "true" : "false");
     }
