@@ -46,6 +46,26 @@ static void hideTitle(NSWindow *window) {
     mfClaimBits(window, @selector(titleVisibility), @selector(setTitleVisibility:), NSUIntegerMax, NSWindowTitleHidden);
 }
 
+static NSButton *restoreDocumentProxy(NSWindow *window) {
+    NSURL *url = window.representedURL;
+    if (!url || window.titleVisibility != NSWindowTitleVisible || !(window.styleMask & NSWindowStyleMaskTitled))
+        return nil;
+    [window layoutIfNeeded];
+    NSButton *proxy = [window standardWindowButton:NSWindowDocumentIconButton];
+    if (proxy) return proxy;
+
+    // Sequoia can discard the icon when hiding the title and leave it missing after layout.
+    // Rebind the document without replacing the host's title with a derived filename.
+    NSString *title = [window.title copy];
+    @try { window.representedURL = nil; }
+    @finally {
+        window.representedURL = url;
+        if (![window.title isEqualToString:title]) window.title = title;
+    }
+    [window layoutIfNeeded];
+    return [window standardWindowButton:NSWindowDocumentIconButton];
+}
+
 // Capture word-sized requests at the concrete implementation, before a subclass
 // can discard a same-value host write. Never replace an inherited method twice.
 static int ensureWordSetter(NSWindow *window, SEL getter, SEL setter) {
@@ -63,10 +83,16 @@ static int ensureWordSetter(NSWindow *window, SEL getter, SEL setter) {
         BOOL rebuilding = getter == @selector(styleMask) && pthread_main_np() && !applying &&
             (effective & NSWindowStyleMaskTitled) && !(receiver.styleMask & NSWindowStyleMaskTitled) &&
             [lights objectForKey:receiver] && receiver.representedURL;
-        if (rebuilding) mfReleaseProperty(receiver, @selector(titleVisibility));
-        @try { ((void (*)(NSWindow *, SEL, NSUInteger))*previous)(receiver, setter, effective); }
-        @finally {
+        @try {
+            if (rebuilding) {
+                applying = YES;
+                mfReleaseProperty(receiver, @selector(titleVisibility));
+            }
+            ((void (*)(NSWindow *, SEL, NSUInteger))*previous)(receiver, setter, effective);
+            if (rebuilding) restoreDocumentProxy(receiver);
+        } @finally {
             mfEndRequest(receiver, getter);
+            if (rebuilding) applying = NO;
             if (rebuilding && [lights objectForKey:receiver]) {
                 hideTitle(receiver);
                 updateWindow(receiver, nil);
@@ -89,6 +115,8 @@ static void releaseTitlebar(NSWindow *window) {
     NSHashTable *buttons = [lights objectForKey:window];
     if (!buttons) return;
     NSNumber *proxyHidden = [proxyStates objectForKey:window][MF_FIELD("requested")];
+    // Detach both records before setters can re-enter the temporary Titled rebuild above.
+    [lights removeObjectForKey:window];
     [proxyStates removeObjectForKey:window];
     // Restore title visibility before changing the style that rebuilds the titlebar.
     mfReleaseProperty(window, @selector(titleVisibility));
@@ -96,14 +124,9 @@ static void releaseTitlebar(NSWindow *window) {
     mfReleaseProperty(window, @selector(styleMask));
     mfReleaseProperty(window, @selector(isMovableByWindowBackground));
     for (NSButton *button in buttons.allObjects) mfReleaseProperty(button, @selector(isHidden));
-    if (proxyHidden && window.representedURL && window.titleVisibility == NSWindowTitleVisible &&
-            (window.styleMask & NSWindowStyleMaskTitled)) {
-        [window layoutIfNeeded];
-        NSButton *proxy = [window standardWindowButton:NSWindowDocumentIconButton];
-        if (proxy && ![buttons containsObject:proxy] && proxy.hidden != proxyHidden.boolValue)
-            proxy.hidden = proxyHidden.boolValue;
-    }
-    [lights removeObjectForKey:window];
+    NSButton *proxy = restoreDocumentProxy(window);
+    if (proxy && proxyHidden && ![buttons containsObject:proxy] && proxy.hidden != proxyHidden.boolValue)
+        proxy.hidden = proxyHidden.boolValue;
 }
 
 static void releaseWindow(NSWindow *window) {

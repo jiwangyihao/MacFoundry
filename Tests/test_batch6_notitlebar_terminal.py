@@ -306,7 +306,11 @@ int main(int argc, const char **argv) {
             Method order = class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:));
             IMP beforeOrder = method_getImplementation(order);
             Method shadow = interruptChain(FastPathWindow.class, @selector(setHasShadow:), &priorShadow);
+            NSString *titleBeforeRollback = [w.title copy];
+            NSURL *urlBeforeRollback = w.representedURL;
             CHECK(enable("{\"hideShadow\":true}") == EW_ERR_RUNTIME);
+            CHECK([w.title isEqualToString:titleBeforeRollback]);
+            CHECK([w.representedURL isEqual:urlBeforeRollback]);
             CHECK([snapshot(status, @"disabled", EW_OK)[@"activeHooks"] unsignedIntegerValue] == 0);
             checkChrome(w, NO, NO, YES);
             CHECK(enable("{}") == EW_OK);
@@ -316,6 +320,7 @@ int main(int argc, const char **argv) {
             NSDictionary *restored = snapshot(status, @"enabled", EW_OK);
             CHECK([restored[@"configuration"] isEqual:active[@"configuration"]]);
             checkChrome(w, YES, YES, YES);
+            CHECK([w.representedURL isEqual:urlBeforeRollback]);
             // A newly eligible window can independently reject the rollback.
             Method motion = interruptChain(AuxiliaryWindow.class, @selector(setMovableByWindowBackground:), &priorMovement);
             floating.level = NSNormalWindowLevel;
@@ -323,6 +328,7 @@ int main(int argc, const char **argv) {
             NSDictionary *degraded = snapshot(status, @"error", EW_ERR_RUNTIME);
             CHECK([degraded[@"configuration"] isEqual:active[@"configuration"]]);
             checkChrome(w, YES, YES, YES);
+            CHECK([w.representedURL isEqual:urlBeforeRollback]);
             checkChrome(floating, NO, NO, YES);
             method_setImplementation(motion, (IMP)forwardFlag);
             method_setImplementation(shadow, (IMP)forwardFlag);
