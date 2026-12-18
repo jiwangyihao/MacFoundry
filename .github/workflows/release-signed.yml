@@ -1,3 +1,4 @@
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 name: Publish signed release
 
 "on":
@@ -34,7 +35,7 @@ jobs:
 
       - name: Check source catalog metadata before signing
         id: catalog
-        run: python3 Scripts/check_release_catalog.py
+        run: python3 Scripts/check_release_catalog.py --require-index
 
       - name: Build the Manager with the runner's pre-provisioned identity
         id: build
@@ -49,10 +50,13 @@ jobs:
       - name: Build the accompanying native components
         run: make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer
 
+      - name: Check the signed Manager catalog without repair
+        id: app-catalog
+        run: python3 Scripts/check_release_catalog.py --require-index --app build/manager-app/MacFoundry.app
+
       - name: Package the signed Manager and release formula
         id: package
         run: |
-          python3 Scripts/check_release_catalog.py --app build/manager-app/MacFoundry.app
           python3 Scripts/package_release.py \
             --version "$RELEASE_VERSION" --repo-slug "$GITHUB_REPOSITORY" \
             --output-dir dist --include-app build/manager-app/MacFoundry.app --json
@@ -64,6 +68,27 @@ jobs:
           test -s "MacFoundry-$RELEASE_VERSION-macos-arm64.dmg"
           shasum -a 256 -c SHA256SUMS.txt
           ruby -c macfoundry.rb
+
+      - name: Inspect the existing tarball and read-only mounted DMG before publishing
+        id: integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount_root=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/macfoundry-release-check.XXXXXX")
+          cleanup() {
+            status=$?
+            trap - EXIT HUP INT TERM
+            hdiutil detach "$mount_root" || status=1
+            rmdir "$mount_root" || status=1
+            exit "$status"
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount_root" \
+            "dist/MacFoundry-$RELEASE_VERSION-macos-arm64.dmg"
+          python3 Scripts/check_release_catalog.py --require-index \
+            --app build/manager-app/MacFoundry.app --artifacts-dir dist \
+            --version "$RELEASE_VERSION" --dmg-root "$mount_root"
 
       - name: Publish the checked assets for the existing tag
         id: publish
