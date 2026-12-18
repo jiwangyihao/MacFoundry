@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.menufela",
+  "name": "MacFoundry Menufela",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libMenufela.dylib",
+  "targets": [
+    {"bundleId": "com.apple.TextEdit", "minOsVersion": "14.0"},
+    {"bundleId": "com.apple.Preview", "minOsVersion": "14.0"},
+    {"bundleId": "com.macfoundry.ecosystem.batch2-fixture", "minOsVersion": "14.0"}
+  ],
+  "capabilities": ["observe", "hook_window", "config_ipc"],
+  "conflictPolicy": "allow_coexist",
+  "description": "Control menu bar and Dock visibility in the approved AppKit application.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "menuBarMode": {"type": "string", "enum": ["default", "autoHide", "hide"], "default": "autoHide"},
+      "dockMode": {"type": "string", "enum": ["default", "autoHide", "hide"], "default": "autoHide"},
+      "onlyWhenActive": {"type": "boolean", "default": true}
+    }
+  },
+  "defaultConfig": {
+    "menuBarMode": "autoHide",
+    "dockMode": "autoHide",
+    "onlyWhenActive": true
+  }
+}
