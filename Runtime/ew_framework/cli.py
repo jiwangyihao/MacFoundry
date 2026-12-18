@@ -12,7 +12,7 @@ from .launchagent import DEFAULT_DYLIB_MODULE_ID, DEFAULT_PROBE_MODULE_ID, DEFAU
 from .policy import ALLOWED_POLICY_MODES, PolicyCorruptionError, ZeroSlotPolicyStore
 from .ewctl import run_ewctl
 from .probes import ProbeSpec
-
+from .registry import default_modules_dir
 
 def _emit(payload):
     print(json.dumps(payload, indent=2, sort_keys=True), flush=True)
@@ -37,11 +37,10 @@ def _add_daemon_common_args(parser):
     parser.add_argument("--dylib-module-id", default="")
     parser.add_argument("--dylib-path", type=Path, default=None)
     parser.add_argument("--space-observer", type=Path, default=None)
+    parser.add_argument("--modules-dir", type=Path, default=None, help="Installed ABI v1 modules directory for multi-target resident reconciliation")
     parser.add_argument("--executable-path", type=Path, default=None, help="Resolve standalone Mach-O host by exact executable path instead of GUI bundle")
     parser.add_argument("--events-log", type=Path, default=None)
     parser.add_argument("--status-file", type=Path, default=None)
-
-
 def _add_service_common_args(parser):
     parser.add_argument("--label", default=DEFAULT_SERVICE_LABEL)
     parser.add_argument("--repo-root", type=Path, default=None)
@@ -51,6 +50,7 @@ def _add_service_common_args(parser):
     parser.add_argument("--state-dir", type=Path, default=None)
     _add_store_arg(parser)
     _add_policy_arg(parser)
+    parser.add_argument("--modules-dir", type=Path, default=None, help="Installed ABI v1 modules directory")
     parser.add_argument("--module-id", default=DEFAULT_PROBE_MODULE_ID)
     parser.add_argument("--dylib-module-id", default=DEFAULT_DYLIB_MODULE_ID)
     parser.add_argument("--module-path", type=Path, default=None)
@@ -58,7 +58,6 @@ def _add_service_common_args(parser):
     parser.add_argument("--space-observer", type=Path, default=None)
     parser.add_argument("--target", default=DOCK_BUNDLE_ID, dest="target_bundle_id")
     parser.add_argument("--interval", type=float, default=0.5)
-
 
 def _parse_bool_flag(text):
     low = str(text).strip().lower()
@@ -187,12 +186,16 @@ def _build_daemon(args, store):
     policy_store = ZeroSlotPolicyStore(args.policy_file) if (args.kind == "dock_zero_slot" or getattr(args, "policy_file", None)) else None
     resolver = ExecutablePathHostResolver(args.executable_path) if args.executable_path else PreflightBundleHostResolver(repo_root)
     backend = FridaPersistentBackend(repo_root, policy_store=policy_store)
+    modules_dir = getattr(args, "modules_dir", None)
+    if modules_dir is None and getattr(args, "command", None) == "watch":
+        modules_dir = default_modules_dir()
     return ReconcileDaemon(
         store=store, spec=spec, resolver=resolver, backend=backend, policy_store=policy_store,
         max_consecutive_failures=getattr(args, "max_failures", 3),
         backoff_base=getattr(args, "backoff_base", 0.5),
         backoff_max=getattr(args, "backoff_max", 10.0),
         events_path=args.events_log, status_path=args.status_file,
+        modules_dir=modules_dir, repo_root=repo_root,
     )
 
 
@@ -201,13 +204,13 @@ def _build_service_manager(args):
         label=args.label, repo_root=args.repo_root, python_executable=args.python_executable,
         launch_agents_dir=args.launch_agents_dir, log_dir=args.log_dir, state_dir=args.state_dir,
         store_path=args.store, policy_path=args.policy_file,
+        modules_dir=getattr(args, "modules_dir", None),
         module_id=args.module_id, dylib_module_id=args.dylib_module_id,
         module_path=args.module_path, dylib_path=args.dylib_path,
         space_observer_path=args.space_observer, target_bundle_id=args.target_bundle_id,
         interval=args.interval,
     )
     return LaunchAgentManager(cfg)
-
 
 def main(argv=None):
     raw_argv = list(sys.argv[1:] if argv is None else argv)

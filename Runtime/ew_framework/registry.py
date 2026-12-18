@@ -11,6 +11,7 @@ Security invariants:
   on-disk dylib SHA-256.
 - Revoking or uninstalling immediately disables the module and revokes its approvals.
 """
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-
 from .admission import (
     AdmissionStore,
     ValidationError,
@@ -52,8 +52,41 @@ PRIMARY_MODULES_ENV = "MF_MODULES_DIR"
 DEFAULT_MODULES_ENV = "EW_MODULES_DIR"
 DEFAULT_MODULES_DIR = Path.home() / ".local" / "share" / "MacFoundry" / "modules"
 DEFAULT_INSTALLED_MODULE_KIND = "native_dylib_probe"
+RESIDENT_DAEMON_STATUS_MAX_AGE_SECONDS = 30.0
 
 
+def _pid_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _resident_daemon_live(resident):
+    if not isinstance(resident, dict):
+        return False
+    pid = resident.get("pid")
+    if not _pid_alive(pid):
+        return False
+    writer = resident.get("writerIdentity")
+    if isinstance(writer, dict) and writer.get("pid") is not None and writer.get("pid") != pid:
+        return False
+    updated = resident.get("updatedAtUTC")
+    if not isinstance(updated, str) or not updated:
+        return False
+    try:
+        at = datetime.fromisoformat(updated.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        return False
+    age = (datetime.now(timezone.utc) - at).total_seconds()
+    return 0.0 <= age <= RESIDENT_DAEMON_STATUS_MAX_AGE_SECONDS
 def default_modules_dir():
     override = os.environ.get(PRIMARY_MODULES_ENV, "").strip() or os.environ.get(DEFAULT_MODULES_ENV, "").strip()
     return Path(override) if override else DEFAULT_MODULES_DIR
@@ -305,9 +338,9 @@ class ModuleRegistry:
 
     def _query_live_state(self, mod_dir, module_id, state):
         merged = dict(state)
-        # state.json records intent, never evidence of a resident module.
+        # state.json records intent, never evidence of a resident module unless backed by a live daemon or IPC.
         merged.update(ipcConnected=False, activeHooks=0, metrics={}, instances=[])
-        for key in ("hostPid", "targetBundleId", "windows", "imageMapped", "reason"):
+        for key in ("hostPid", "targetBundleId", "windows", "imageMapped", "reason", "runtimeSource"):
             merged.pop(key, None)
         if state['enabled']:
             merged.update(state='waiting_for_host', reason='No live host response')
@@ -329,8 +362,30 @@ class ModuleRegistry:
                     merged[k] = live[k]
             if live["ok"] is False:
                 merged.update(state="error", reason=live.get("error") or live.get("reason") or "Host rejected the operation")
+            return merged
+        resident = state.get("residentDaemon")
+        if _resident_daemon_live(resident):
+            instances = list(state.get("instances") or [])
+            merged.update(
+                ipcConnected=True,
+                runtimeSource="resident_daemon",
+                state=str(state.get("state") or "waiting_for_host"),
+                activeHooks=int(state.get("activeHooks", 0)),
+                faultCount=int(state.get("faultCount", 0)),
+                configVersion=state.get("configVersion", 1),
+                metrics=dict(state.get("metrics") or {}),
+                instances=instances,
+                lastError=state.get("lastError"),
+            )
+            if state.get("lastError"):
+                merged["reason"] = state["lastError"]
+            else:
+                merged.pop("reason", None)
+            active_inst = next((i for i in instances if isinstance(i, dict) and i.get("state") == "active"), None)
+            if active_inst is not None:
+                merged["hostPid"] = active_inst.get("pid")
+                merged["targetBundleId"] = active_inst.get("bundleId")
         return merged
-
     def approve_module(self, module_id, target_bundle_id=None, note=None, expected_sha256=None):
         mid = validate_module_id(module_id)
         mod_dir = self.module_dir(mid)
@@ -424,12 +479,20 @@ class ModuleRegistry:
             state_path = mod_dir / "state.json"
             state = load_module_state(state_path, mid)
             sock_path = state.get("socketPath") or str(default_ipc_socket_path(mid, mod_dir))
-            state["enabled"] = False
-            state["state"] = "disabled"
-            state["activeHooks"] = 0
-            save_module_state(state_path, state)
-            ipc_resp = self.ipc_client.push_toggle(sock_path, False)
-            disabled_after = True
+            remaining_approved = []
+            if target_bundle_id is not None and (mod_dir / "module.json").is_file():
+                try:
+                    manifest, dylib_path, _, _, _ = self._load_installed_entry(mod_dir)
+                    remaining_approved = self._approval_summary(manifest, dylib_path)["approvedTargets"]
+                except Exception:
+                    remaining_approved = []
+            if not remaining_approved:
+                state["enabled"] = False
+                state["state"] = "disabled"
+                state["activeHooks"] = 0
+                save_module_state(state_path, state)
+                ipc_resp = self.ipc_client.push_toggle(sock_path, False)
+                disabled_after = True
         return {
             "id": mid,
             "revokedCount": rev["revokedCount"],

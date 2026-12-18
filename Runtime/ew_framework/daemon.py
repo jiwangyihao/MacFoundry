@@ -23,13 +23,17 @@ import tempfile
 import threading
 import time
 
-from .admission import AdmissionStore, sha256_file
+from .admission import AdmissionStore, ValidationError, sha256_file
 from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, environment_debugging_ready, run_preflight_binary
 from .app_observer_session import AppObserverConnection, ready_session_token, valid_window_census
+from .ipc import IPCCorruptionError, load_module_state, read_json_file, save_module_state
+from .manifest import ManifestValidationError, capabilities_bitmask, load_manifest_file, validate_config
+from .manual_sdk import discover_running_targets
 from .observer_identity import IdentityError, process_identity
 from .policy import DEFAULT_HIDE_DEBOUNCE_MS, PolicyCorruptionError, ZeroSlotPolicyStore
 from .probes import DOCK_ZERO_SLOT, NATIVE_DYLIB_PROBE, ProbeSpec, require, verify_identity_receipt
 
+BUILTIN_DOCK_MODULE_ID = "com.macfoundry.dock-zero-slot"
 
 def utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1004,6 +1008,797 @@ class FridaPersistentBackend(SessionBackend):
             "runtimeCacheRemoved": bool(info.get("runtimeCacheRemoved")),
         }
 
+class TargetProcessResolver:
+    """Abstract multi-instance running target process resolver."""
+
+    def resolve_all(self, target_bundle_id):
+        raise NotImplementedError
+
+
+class RunningAppTargetResolver(TargetProcessResolver):
+    """Resolves running same-UID macOS Apps dynamically via NSRunningApplication / NSWorkspace."""
+
+    def __init__(self, *, verify_signature=False):
+        self.verify_signature = bool(verify_signature)
+
+    def resolve_all(self, target_bundle_id):
+        return discover_running_targets(target_bundle_id, verify_signature=self.verify_signature)
+
+
+class FridaSDKSessionHandle:
+    """Live Frida session + universal SDK v1 RPC script handle."""
+
+    def __init__(self, session, script):
+        self.session = session
+        self.script = script
+        self.rpc = script.exports_sync
+        self._detached_event = threading.Event()
+        self.detach_reasons = []
+        if hasattr(session, "on"):
+            session.on("detached", self._on_detached)
+
+    def _on_detached(self, reason, crash=None):
+        self.detach_reasons.append(str(reason))
+        self._detached_event.set()
+
+    def is_detached(self):
+        return self._detached_event.is_set() or bool(getattr(self.session, "is_detached", False))
+
+    def detach(self):
+        if not self.is_detached():
+            try:
+                self.script.unload()
+            except Exception:
+                pass
+            try:
+                self.session.detach()
+            except Exception:
+                pass
+        self._detached_event.set()
+
+
+class SDKModuleLoaderBackend:
+    """Pluggable SDK v1 native module loader backend (Frida / Native loader)."""
+
+    def attach(self, identity, module_id, dylib_path):
+        raise NotImplementedError
+
+    def close(self):
+        return {"closed": True}
+
+
+class FridaSDKModuleBackend(SDKModuleLoaderBackend):
+    """Real Frida SDK v1 native dylib loader using universal WindowEnhancerProbe.js RPC bridge."""
+
+    def __init__(self, repo_root, *, frida_backend=None, bridge_script_path=None):
+        self.repo_root = Path(repo_root).resolve()
+        self._frida_backend = frida_backend
+        self.bridge_script_path = (
+            Path(bridge_script_path).resolve()
+            if bridge_script_path is not None
+            else (self.repo_root / "Modules" / "WindowEnhancer" / "WindowEnhancerProbe.js")
+        )
+        self._fc = None
+        self._cache_cm = None
+        self._cache_info = None
+        self._frida = None
+
+    def _ensure_frida(self):
+        if self._frida_backend is not None:
+            frida_mod, _ = self._frida_backend._ensure_frida_ready()
+            return frida_mod
+        if self._fc is None:
+            self._fc = _load_frida_cache_module(self.repo_root)
+        if self._cache_cm is None:
+            self._cache_cm = self._fc.short_frida_cache()
+            self._cache_info = self._cache_cm.__enter__()
+        if self._frida is None:
+            import frida
+            require(frida.__version__ == PINNED_FRIDA_VERSION, f"Expected pinned Frida {PINNED_FRIDA_VERSION}")
+            self._frida = frida
+        return self._frida
+
+    def attach(self, identity, module_id, dylib_path):
+        require(self.bridge_script_path.is_file(), f"SDK v1 bridge script not found: {self.bridge_script_path}")
+        frida_mod = self._ensure_frida()
+        session = frida_mod.get_local_device().attach(int(identity["pid"]))
+        script = None
+        try:
+            script = session.create_script(
+                self.bridge_script_path.read_text(encoding="utf-8"),
+                name=f"ew-sdk-{module_id}",
+                runtime="qjs",
+            )
+            script.load()
+            return FridaSDKSessionHandle(session, script)
+        except BaseException:
+            if script is not None:
+                try:
+                    script.unload()
+                except Exception:
+                    pass
+            try:
+                session.detach()
+            except Exception:
+                pass
+            raise
+
+    def close(self):
+        if self._cache_cm is None:
+            return {"closed": True, "runtimeCacheRemoved": True}
+        cm = self._cache_cm
+        info = self._cache_info or {}
+        self._cache_cm = None
+        self._cache_info = None
+        cm.__exit__(None, None, None)
+        return {
+            "closed": True,
+            "shortRuntimeCache": info.get("shortRuntimeCache"),
+            "runtimeCacheRemoved": bool(info.get("runtimeCacheRemoved")),
+        }
+
+
+@dataclass
+class RegistryModuleSession:
+    module_id: str
+    target_bundle_id: str
+    pid: int
+    uid: int
+    process_start: str
+    executable_path: str
+    dylib_path: str
+    dylib_sha256: str
+    handle: object
+    loaded: bool = False
+    owns_lifecycle: bool = False
+    enabled: bool = False
+    config_hash: str = ""
+    last_failed_config_hash: str = ""
+    config_version: int = 1
+    active_hooks: int = 0
+    fault_count: int = 0
+    metrics: dict = field(default_factory=dict)
+    state: str = "not_loaded"
+    last_error: str = None
+    unload_pending: bool = False
+
+    @property
+    def key(self):
+        return (self.module_id, self.target_bundle_id, self.pid, self.process_start)
+
+    def instance_receipt(self, approved):
+        return {
+            "bundleId": self.target_bundle_id,
+            "pid": self.pid,
+            "processStart": self.process_start,
+            "approved": bool(approved),
+            "state": self.state,
+            "activeHooks": int(self.active_hooks),
+            "configVersion": self.config_version if (self.loaded or self.enabled) else None,
+            "lastError": self.last_error,
+        }
+
+
+class RegistryModuleReconciler:
+    """Multi-target ABI v1 resident module coordinator backed by ModuleRegistry + AdmissionStore."""
+
+    def __init__(
+        self,
+        store,
+        modules_dir,
+        *,
+        repo_root=None,
+        target_resolver=None,
+        sdk_backend=None,
+        excluded_module_ids=(BUILTIN_DOCK_MODULE_ID,),
+        excluded_targets=(DOCK_BUNDLE_ID,),
+        writer_identity=None,
+        event_sink=None,
+    ):
+        self.store = store
+        self.modules_dir = Path(modules_dir)
+        self.repo_root = Path(repo_root).resolve() if repo_root is not None else None
+        self.target_resolver = target_resolver if target_resolver is not None else RunningAppTargetResolver()
+        self.sdk_backend = sdk_backend if sdk_backend is not None else (
+            FridaSDKModuleBackend(self.repo_root) if self.repo_root is not None else None
+        )
+        self.excluded_module_ids = set(excluded_module_ids or ())
+        self.excluded_targets = set(excluded_targets or ())
+        self._writer_identity = writer_identity
+        self._event_sink = event_sink
+        self.sessions = {}
+        self._latest_snapshot = {}
+        self._known_state_paths = {}
+        self.counters = {
+            "cycles": 0,
+            "loads": 0,
+            "loadFailures": 0,
+            "configures": 0,
+            "unloads": 0,
+            "unloadNacks": 0,
+            "exits": 0,
+        }
+
+    def _emit(self, event_name, module_id, target_bundle_id=None, details=None):
+        if callable(self._event_sink):
+            try:
+                self._event_sink(event_name, module_id, target_bundle_id, details or {})
+            except Exception:
+                pass
+
+    def _scan_installed_modules(self):
+        installed = {}
+        if not self.modules_dir.is_dir():
+            return installed
+        for child in sorted(self.modules_dir.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            mf_path = child / "module.json"
+            if not mf_path.is_file():
+                continue
+            try:
+                manifest = load_manifest_file(mf_path)
+            except (ValidationError, ManifestValidationError, OSError, ValueError):
+                continue
+            mid = manifest["id"]
+            if mid != child.name or mid in self.excluded_module_ids:
+                continue
+            if manifest.get("abiVersion") != 1:
+                continue
+            non_dock_targets = [
+                t["bundleId"] for t in manifest["targets"]
+                if t["bundleId"] not in self.excluded_targets
+            ]
+            if not non_dock_targets:
+                continue
+            dylib_path = child / manifest["entryDylib"]
+            state_path = child / "state.json"
+            config_path = child / "config.json"
+            self._known_state_paths[mid] = state_path
+            load_error = None
+            state = None
+            config = None
+            try:
+                state = load_module_state(state_path, mid)
+                raw_cfg = read_json_file(config_path, default={})
+                config = validate_config(
+                    raw_cfg,
+                    manifest["configSchema"],
+                    manifest["defaultConfig"],
+                    apply_defaults=True,
+                )
+            except (IPCCorruptionError, ManifestValidationError, ValidationError, OSError, ValueError) as exc:
+                load_error = f"{type(exc).__name__}: {exc}"
+                state = {"enabled": False, "configVersion": 1}
+                config = dict(manifest.get("defaultConfig") or {})
+            installed[mid] = {
+                "dir": child,
+                "manifest": manifest,
+                "dylib_path": dylib_path,
+                "state_path": state_path,
+                "state": state,
+                "config_path": config_path,
+                "config": config,
+                "non_dock_targets": non_dock_targets,
+                "load_error": load_error,
+            }
+        return installed
+
+    @staticmethod
+    def _refresh_session_status(session):
+        try:
+            st = session.handle.rpc.status()
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {exc}"
+        if not isinstance(st, dict) or st.get("returnCode") != 0 or not isinstance(st.get("data"), dict):
+            return False, f"status returned invalid/nonzero result: {st}"
+        data = st["data"]
+        session.active_hooks = int(data.get("activeHooks", 0))
+        session.fault_count = int(data.get("faultCount", 0))
+        session.metrics = dict(data.get("metrics") or {})
+        raw_state = data.get("state")
+        session.enabled = raw_state == "enabled"
+        if session.last_error is None:
+            session.state = "active" if session.enabled else str(raw_state or "disabled")
+        return True, data
+
+    def _teardown_session(self, session, reason):
+        if session.handle.is_detached():
+            try:
+                session.handle.detach()
+            except Exception:
+                pass
+            self.sessions.pop(session.key, None)
+            self.counters["exits"] += 1
+            self._emit("registry_session_exited", session.module_id, session.target_bundle_id, {"pid": session.pid, "reason": reason})
+            return {"unloaded": True, "alreadyDetached": True}
+        if not session.loaded:
+            try:
+                session.handle.detach()
+            except Exception:
+                pass
+            self.sessions.pop(session.key, None)
+            return {"unloaded": True, "alreadyDetached": False}
+        if not session.owns_lifecycle:
+            session.unload_pending = True
+            session.state = "error"
+            if not session.last_error:
+                session.last_error = f"Cannot release unconfirmed lifecycle ({reason}); session retained"
+            self.counters["unloadNacks"] += 1
+            return {"unloaded": False, "nack": True, "stage": "ownership", "error": session.last_error}
+        if session.enabled:
+            try:
+                dis = session.handle.rpc.disable()
+            except Exception as exc:
+                dis = {"error": f"{type(exc).__name__}: {exc}"}
+            if not isinstance(dis, dict) or dis.get("returnCode") != 0:
+                session.unload_pending = True
+                session.state = "error"
+                session.last_error = f"disable NACK ({reason}): {json.dumps(dis, sort_keys=True)}"
+                self._refresh_session_status(session)
+                self.counters["unloadNacks"] += 1
+                self._emit("registry_session_unload_nack", session.module_id, session.target_bundle_id, {"pid": session.pid, "stage": "disable", "error": session.last_error})
+                return {"unloaded": False, "nack": True, "stage": "disable", "error": session.last_error}
+            session.enabled = False
+            self._refresh_session_status(session)
+        try:
+            ul = session.handle.rpc.unload()
+        except Exception as exc:
+            ul = {"uninstalled": False, "error": f"{type(exc).__name__}: {exc}"}
+        clean_unload = (
+            isinstance(ul, dict)
+            and ul.get("uninstalled") is True
+            and ul.get("unloadReturnCode") == 0
+            and ul.get("dlcloseAttempted") is True
+            and ul.get("dlcloseReturn") == 0
+            and ul.get("stillResidentAfterDlclose") is False
+        )
+        if not clean_unload:
+            # Strict NACK contract: never force dlclose or detach; retain session and record lastError.
+            session.unload_pending = True
+            session.state = "error"
+            session.last_error = f"unload NACK ({reason}): {json.dumps(ul, sort_keys=True)}"
+            self._refresh_session_status(session)
+            self.counters["unloadNacks"] += 1
+            self._emit("registry_session_unload_nack", session.module_id, session.target_bundle_id, {"pid": session.pid, "stage": "unload", "result": ul})
+            return {"unloaded": False, "nack": True, "stage": "unload", "result": ul, "error": session.last_error}
+        session.loaded = False
+        session.owns_lifecycle = False
+        session.enabled = False
+        session.unload_pending = False
+        session.active_hooks = 0
+        session.state = "disabled"
+        session.last_error = None
+        try:
+            session.handle.detach()
+        except Exception:
+            pass
+        self.sessions.pop(session.key, None)
+        self.counters["unloads"] += 1
+        self._emit("registry_session_unloaded", session.module_id, session.target_bundle_id, {"pid": session.pid, "reason": reason, "result": ul})
+        return {"unloaded": True, "nack": False, "result": ul}
+
+    def _load_session(self, entry, target_bundle_id, proc, expected_sha256):
+        if self.sdk_backend is None:
+            return None, "SDK module loader backend is not configured"
+        manifest = entry["manifest"]
+        mid = manifest["id"]
+        dylib_path = entry["dylib_path"]
+        # TOCTOU re-hash right before attach.
+        try:
+            live_sha = sha256_file(dylib_path)
+        except OSError as exc:
+            return None, f"Failed to hash dylib before attach: {exc}"
+        if live_sha != expected_sha256:
+            return None, f"Dylib SHA-256 drifted before attach ({live_sha} != {expected_sha256})"
+        if manifest.get("native") and live_sha != manifest["native"]["binarySHA256"]:
+            return None, "Dylib SHA-256 does not match native build pin"
+        handle = None
+        try:
+            handle = self.sdk_backend.attach(proc, mid, dylib_path)
+        except Exception as exc:
+            return None, f"attach failed: {type(exc).__name__}: {exc}"
+        session = RegistryModuleSession(
+            module_id=mid,
+            target_bundle_id=target_bundle_id,
+            pid=proc["pid"],
+            uid=proc["uid"],
+            process_start=proc["processStart"],
+            executable_path=proc["executablePath"],
+            dylib_path=str(dylib_path.resolve()),
+            dylib_sha256=live_sha,
+            handle=handle,
+            config_version=int(entry["state"].get("configVersion", 1)),
+        )
+        challenge = secrets.token_hex(24)
+        caps_mask = capabilities_bitmask(manifest["capabilities"])
+        try:
+            init_res = handle.rpc.load_and_init(session.dylib_path, target_bundle_id, challenge, caps_mask)
+        except Exception as exc:
+            try:
+                handle.detach()
+            except Exception:
+                pass
+            return None, f"load_and_init failed: {type(exc).__name__}: {exc}"
+        if not isinstance(init_res, dict) or init_res.get("loaded") is not True:
+            try:
+                handle.detach()
+            except Exception:
+                pass
+            return None, f"dlopen/load failed: {init_res}"
+        session.loaded = True
+        desc = init_res.get("manifest") or {}
+        probe = init_res.get("probe") or {}
+        receipt_ok = (
+            init_res.get("initReturnCode") == 0
+            and init_res.get("probeReturnCode") == 0
+            and init_res.get("nativePid") == proc["pid"]
+            and init_res.get("runtimePid") == proc["pid"]
+            and init_res.get("nativeUid") == proc["uid"]
+            and init_res.get("executable") == proc["executablePath"]
+            and desc.get("abiVersion") == 1
+            and desc.get("moduleId") == mid
+            and probe.get("challenge") == challenge
+            and probe.get("modulePid") == proc["pid"]
+            and probe.get("moduleId") == mid
+        )
+        if not receipt_ok:
+            session.owns_lifecycle = False
+            session.state = "error"
+            session.last_error = f"init/probe receipt rejected: {json.dumps(init_res, sort_keys=True)}"
+            self.sessions[session.key] = session
+            return session, session.last_error
+        session.owns_lifecycle = True
+        cfg_json = json.dumps(entry["config"], sort_keys=True, separators=(",", ":"))
+        try:
+            en_res = handle.rpc.enable(cfg_json)
+        except Exception as exc:
+            en_res = {"error": f"{type(exc).__name__}: {exc}"}
+        if not isinstance(en_res, dict) or en_res.get("returnCode") != 0:
+            session.state = "error"
+            session.last_error = f"enable failed: {en_res}"
+            self._refresh_session_status(session)
+            self.sessions[session.key] = session
+            return session, session.last_error
+        session.config_hash = cfg_json
+        ok_st, st_info = self._refresh_session_status(session)
+        if not ok_st or not session.enabled:
+            session.state = "error"
+            session.last_error = f"enable not confirmed by status: {st_info}"
+            self.sessions[session.key] = session
+            return session, session.last_error
+        session.state = "active"
+        session.last_error = None
+        self.sessions[session.key] = session
+        self.counters["loads"] += 1
+        self._emit("registry_session_loaded", mid, target_bundle_id, {"pid": proc["pid"], "processStart": proc["processStart"], "dylibSha256": live_sha})
+        return session, None
+
+    def _write_module_state_back(self, state_path, module_id, summary, *, daemon_alive=True):
+        if not state_path.parent.is_dir():
+            return
+        try:
+            disk = load_module_state(state_path, module_id)
+        except Exception:
+            return
+        disk["state"] = summary["state"]
+        disk["activeHooks"] = summary["activeHooks"]
+        disk["faultCount"] = summary["faultCount"]
+        if summary.get("configVersion") is not None:
+            disk["configVersion"] = max(int(disk.get("configVersion", 1)), int(summary["configVersion"]))
+        disk["metrics"] = summary["metrics"]
+        disk["instances"] = summary["instances"]
+        disk["lastError"] = summary["lastError"]
+        if daemon_alive:
+            disk["residentDaemon"] = {
+                "pid": os.getpid(),
+                "updatedAtUTC": utc_now(),
+                "writerIdentity": self._writer_identity,
+                "active": summary["state"] == "active",
+            }
+        else:
+            disk.pop("residentDaemon", None)
+        try:
+            save_module_state(state_path, disk)
+        except Exception:
+            pass
+
+    def reconcile_once(self):
+        self.counters["cycles"] += 1
+        adm_status = self.store.status()
+        gate1_ok = (not adm_status["corrupt"]) and bool(adm_status["env_opt_in"])
+        installed = self._scan_installed_modules()
+        my_uid = os.getuid()
+
+        targets_to_resolve = {s.target_bundle_id for s in self.sessions.values()}
+        if gate1_ok:
+            for entry in installed.values():
+                if entry["state"].get("enabled") and not entry["load_error"]:
+                    targets_to_resolve.update(entry["non_dock_targets"])
+
+        live_by_target = {}
+        live_map_by_target = {}
+        for tid in sorted(targets_to_resolve):
+            try:
+                raw_procs = self.target_resolver.resolve_all(tid) or []
+            except Exception:
+                raw_procs = []
+            valid_procs = []
+            proc_map = {}
+            for p in raw_procs:
+                if not isinstance(p, dict):
+                    continue
+                if (p.get("bundleId") != tid or type(p.get("pid")) is not int or p["pid"] <= 0
+                        or p.get("uid") != my_uid or not p.get("processStart") or not p.get("executablePath")):
+                    continue
+                pkey = (p["pid"], p["processStart"])
+                if pkey not in proc_map:
+                    proc_map[pkey] = p
+                    valid_procs.append(p)
+            live_by_target[tid] = valid_procs
+            live_map_by_target[tid] = proc_map
+
+        # 1. Reconcile existing tracked sessions (exit cleanup, revocation/disable/tamper teardown, hot config).
+        for session in list(self.sessions.values()):
+            proc_map = live_map_by_target.get(session.target_bundle_id, {})
+            live_proc = proc_map.get((session.pid, session.process_start))
+            if (live_proc is None or live_proc.get("executablePath") != session.executable_path
+                    or live_proc.get("uid") != session.uid or session.handle.is_detached()):
+                try:
+                    session.handle.detach()
+                except Exception:
+                    pass
+                self.sessions.pop(session.key, None)
+                self.counters["exits"] += 1
+                self._emit("registry_session_exited", session.module_id, session.target_bundle_id, {"pid": session.pid, "processStart": session.process_start})
+                continue
+
+            entry = installed.get(session.module_id)
+            teardown_reason = None
+            if adm_status["corrupt"]:
+                teardown_reason = "admission_store_corrupt"
+            elif not gate1_ok:
+                teardown_reason = "gate1_disabled"
+            elif entry is None:
+                teardown_reason = "module_uninstalled"
+            elif entry["load_error"]:
+                teardown_reason = "module_corrupt"
+            elif not entry["state"].get("enabled"):
+                teardown_reason = "module_disabled"
+            elif not entry["dylib_path"].is_file():
+                teardown_reason = "dylib_missing"
+            else:
+                dec = self.store.evaluate(session.module_id, session.target_bundle_id, module_path=entry["dylib_path"])
+                native_pin = (entry["manifest"].get("native") or {}).get("binarySHA256")
+                if not dec.allowed:
+                    teardown_reason = f"admission_denied:{dec.code}"
+                elif native_pin and dec.actual_sha256 != native_pin:
+                    teardown_reason = "native_pin_mismatch"
+                elif dec.actual_sha256 != session.dylib_sha256:
+                    teardown_reason = "dylib_sha_changed"
+
+            if teardown_reason is not None:
+                self._teardown_session(session, teardown_reason)
+                continue
+
+            # Session remains authorized and enabled -> ensure enabled, hot-configure on change, refresh status.
+            if session.loaded and session.owns_lifecycle:
+                cfg_json = json.dumps(entry["config"], sort_keys=True, separators=(",", ":"))
+                if not session.enabled:
+                    try:
+                        en_res = session.handle.rpc.enable(cfg_json)
+                    except Exception as exc:
+                        en_res = {"error": f"{type(exc).__name__}: {exc}"}
+                    if isinstance(en_res, dict) and en_res.get("returnCode") == 0:
+                        session.enabled = True
+                        session.config_hash = cfg_json
+                        session.unload_pending = False
+                        session.last_error = None
+                    else:
+                        session.state = "error"
+                        session.last_error = f"re-enable failed: {en_res}"
+                elif cfg_json != session.config_hash and cfg_json != session.last_failed_config_hash:
+                    try:
+                        cfg_res = session.handle.rpc.configure(cfg_json)
+                    except Exception as exc:
+                        cfg_res = {"error": f"{type(exc).__name__}: {exc}"}
+                    if isinstance(cfg_res, dict) and cfg_res.get("returnCode") == 0:
+                        session.config_hash = cfg_json
+                        session.last_failed_config_hash = ""
+                        disk_ver = int(entry["state"].get("configVersion", 1))
+                        session.config_version = max(session.config_version + 1, disk_ver)
+                        session.last_error = None
+                        self.counters["configures"] += 1
+                        self._emit("registry_session_configured", session.module_id, session.target_bundle_id, {"pid": session.pid, "configVersion": session.config_version})
+                    else:
+                        session.last_failed_config_hash = cfg_json
+                        session.last_error = f"configure failed: {cfg_res}"
+                        session.state = "error"
+                ok_st, st_info = self._refresh_session_status(session)
+                if not ok_st:
+                    session.state = "error"
+                    session.last_error = str(st_info)
+
+        # 2. Load newly authorized/started target instances.
+        transient_errors = {}
+        for mid, entry in installed.items():
+            if entry["load_error"] or not entry["state"].get("enabled") or not gate1_ok:
+                continue
+            dylib_path = entry["dylib_path"]
+            native_pin = (entry["manifest"].get("native") or {}).get("binarySHA256")
+            for tid in entry["non_dock_targets"]:
+                if not dylib_path.is_file():
+                    transient_errors.setdefault(mid, []).append({
+                        "bundleId": tid, "pid": None, "processStart": None, "approved": False,
+                        "state": "error", "activeHooks": 0, "configVersion": None,
+                        "lastError": f"Installed dylib missing: {dylib_path}",
+                    })
+                    continue
+                dec = self.store.evaluate(mid, tid, module_path=dylib_path)
+                if native_pin and dec.actual_sha256 and dec.actual_sha256 != native_pin:
+                    transient_errors.setdefault(mid, []).append({
+                        "bundleId": tid, "pid": None, "processStart": None, "approved": False,
+                        "state": "error", "activeHooks": 0, "configVersion": None,
+                        "lastError": "Native build SHA-256 mismatch",
+                    })
+                    continue
+                if not dec.allowed:
+                    if dec.code in ("sha256_mismatch", "store_corrupt"):
+                        transient_errors.setdefault(mid, []).append({
+                            "bundleId": tid, "pid": None, "processStart": None, "approved": False,
+                            "state": "error", "activeHooks": 0, "configVersion": None,
+                            "lastError": dec.reason,
+                        })
+                    continue
+                for proc in live_by_target.get(tid, []):
+                    skey = (mid, tid, proc["pid"], proc["processStart"])
+                    if skey in self.sessions:
+                        continue
+                    sess, err = self._load_session(entry, tid, proc, dec.actual_sha256)
+                    if err is not None:
+                        self.counters["loadFailures"] += 1
+                        if sess is None:
+                            transient_errors.setdefault(mid, []).append({
+                                "bundleId": tid, "pid": proc["pid"], "processStart": proc["processStart"],
+                                "approved": True, "state": "error", "activeHooks": 0,
+                                "configVersion": None, "lastError": err,
+                            })
+
+        # 3. Build per-module summaries and atomically write receipts to state.json.
+        new_snapshot = {}
+        all_mids = sorted(set(installed.keys()) | {s.module_id for s in self.sessions.values()})
+        for mid in all_mids:
+            entry = installed.get(mid)
+            mod_sessions = sorted(
+                [s for s in self.sessions.values() if s.module_id == mid],
+                key=lambda s: (s.target_bundle_id, s.pid, s.process_start),
+            )
+            instances = []
+            covered_targets = set()
+            for s in mod_sessions:
+                approved_now = False
+                if entry is not None and entry["dylib_path"].is_file():
+                    approved_now = self.store.evaluate(
+                        mid, s.target_bundle_id, module_path=entry["dylib_path"]
+                    ).gate2_module_approved
+                instances.append(s.instance_receipt(approved_now))
+                covered_targets.add(s.target_bundle_id)
+            for err_row in transient_errors.get(mid, []):
+                instances.append(err_row)
+                covered_targets.add(err_row["bundleId"])
+            if entry is not None and entry["state"].get("enabled") and not entry["load_error"] and gate1_ok:
+                for tid in entry["non_dock_targets"]:
+                    if tid in covered_targets:
+                        continue
+                    if entry["dylib_path"].is_file():
+                        dec = self.store.evaluate(mid, tid, module_path=entry["dylib_path"])
+                        if dec.allowed:
+                            instances.append({
+                                "bundleId": tid, "pid": None, "processStart": None, "approved": True,
+                                "state": "host_absent", "activeHooks": 0, "configVersion": None,
+                                "lastError": None,
+                            })
+            active_instances = [i for i in instances if i["state"] == "active"]
+            error_instances = [i for i in instances if i["state"] == "error"]
+            enabled_flag = bool(entry["state"].get("enabled")) if entry is not None else False
+            if error_instances and not active_instances:
+                agg_state = "error"
+            elif active_instances:
+                agg_state = "active"
+            elif enabled_flag:
+                agg_state = "waiting_for_host" if gate1_ok else "denied"
+            else:
+                agg_state = "disabled"
+            active_hooks = sum(int(i.get("activeHooks", 0)) for i in instances)
+            fault_count = sum(int(s.fault_count) for s in mod_sessions)
+            disk_ver = int(entry["state"].get("configVersion", 1)) if entry is not None else 1
+            sess_vers = [s.config_version for s in mod_sessions if s.config_version is not None]
+            config_version = max([disk_ver, *sess_vers])
+            if len(mod_sessions) == 1:
+                metrics = dict(mod_sessions[0].metrics)
+            elif len(mod_sessions) > 1:
+                metrics = {f"{s.target_bundle_id}:{s.pid}": dict(s.metrics) for s in mod_sessions}
+            else:
+                metrics = {}
+            last_error = next((i["lastError"] for i in instances if i.get("lastError")), None)
+            if last_error is None and entry is not None and entry["load_error"]:
+                last_error = entry["load_error"]
+                agg_state = "error"
+            elif last_error is None and enabled_flag and not gate1_ok:
+                last_error = "Admission store is corrupt" if adm_status["corrupt"] else "Gate 1 env_opt_in is disabled"
+            summary = {
+                "moduleId": mid,
+                "enabled": enabled_flag,
+                "state": agg_state,
+                "activeHooks": active_hooks,
+                "faultCount": fault_count,
+                "configVersion": config_version,
+                "metrics": metrics,
+                "lastError": last_error,
+                "instances": instances,
+                "runtimeSource": "resident_daemon",
+                "updatedAtUTC": utc_now(),
+            }
+            if active_instances:
+                summary["hostPid"] = active_instances[0]["pid"]
+                summary["targetBundleId"] = active_instances[0]["bundleId"]
+            new_snapshot[mid] = summary
+            if entry is not None:
+                self._write_module_state_back(entry["state_path"], mid, summary, daemon_alive=True)
+
+        self._latest_snapshot = new_snapshot
+        return dict(self._latest_snapshot)
+
+    def snapshot(self):
+        return json.loads(json.dumps(self._latest_snapshot))
+
+    def shutdown(self, reason="shutdown"):
+        unloaded = []
+        retained = []
+        for session in list(self.sessions.values()):
+            res = self._teardown_session(session, reason=reason)
+            if res.get("unloaded"):
+                unloaded.append({"moduleId": session.module_id, "bundleId": session.target_bundle_id, "pid": session.pid})
+            else:
+                retained.append(session.instance_receipt(False))
+        for mid, state_path in list(self._known_state_paths.items()):
+            still_held = [s for s in self.sessions.values() if s.module_id == mid]
+            if still_held:
+                instances = [s.instance_receipt(False) for s in still_held]
+                summary = {
+                    "moduleId": mid, "enabled": False, "state": "error",
+                    "activeHooks": sum(s.active_hooks for s in still_held),
+                    "faultCount": sum(s.fault_count for s in still_held),
+                    "configVersion": max(s.config_version for s in still_held),
+                    "metrics": {}, "lastError": still_held[0].last_error,
+                    "instances": instances, "runtimeSource": "resident_daemon", "updatedAtUTC": utc_now(),
+                }
+                self._latest_snapshot[mid] = summary
+                self._write_module_state_back(state_path, mid, summary, daemon_alive=False)
+            else:
+                summary = {
+                    "moduleId": mid, "enabled": False, "state": "disabled",
+                    "activeHooks": 0, "faultCount": 0, "configVersion": None,
+                    "metrics": {}, "lastError": None, "instances": [],
+                    "runtimeSource": "resident_daemon", "updatedAtUTC": utc_now(),
+                }
+                self._latest_snapshot.pop(mid, None)
+                self._write_module_state_back(state_path, mid, summary, daemon_alive=False)
+        backend_close = None
+        if self.sdk_backend is not None:
+            try:
+                backend_close = self.sdk_backend.close()
+            except Exception as exc:
+                backend_close = {"closed": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {
+            "reason": reason,
+            "unloadedCount": len(unloaded),
+            "unloaded": unloaded,
+            "retainedNackCount": len(retained),
+            "retained": retained,
+            "backendClose": backend_close,
+        }
+
 
 class ReconcileDaemon:
     """Fail-closed resident reconciliation state machine with backoff & circuit breaker."""
@@ -1022,6 +1817,11 @@ class ReconcileDaemon:
         events_path=None,
         status_path=None,
         clock=None,
+        modules_dir=None,
+        registry_reconciler=None,
+        target_resolver=None,
+        sdk_backend=None,
+        repo_root=None,
     ):
         if max_consecutive_failures < 1:
             raise ValueError("max_consecutive_failures must be >= 1")
@@ -1043,6 +1843,24 @@ class ReconcileDaemon:
             self._status_writer = process_identity(os.getpid())
         except IdentityError:
             self._status_writer = None
+        if registry_reconciler is not None:
+            self.registry_reconciler = registry_reconciler
+        elif modules_dir is not None:
+            eff_root = repo_root if repo_root is not None else getattr(backend, "repo_root", None)
+            eff_sdk_backend = sdk_backend
+            if eff_sdk_backend is None and isinstance(backend, FridaPersistentBackend):
+                eff_sdk_backend = FridaSDKModuleBackend(backend.repo_root, frida_backend=backend)
+            self.registry_reconciler = RegistryModuleReconciler(
+                store=store,
+                modules_dir=modules_dir,
+                repo_root=eff_root,
+                target_resolver=target_resolver,
+                sdk_backend=eff_sdk_backend,
+                writer_identity=self._status_writer,
+                event_sink=self._record_registry_event,
+            )
+        else:
+            self.registry_reconciler = None
         self.active = None
         self.last_host = None
         self.last_loaded_host_key = None
@@ -1084,6 +1902,26 @@ class ReconcileDaemon:
             "target": self.spec.target_bundle_id,
             "host": host.to_dict() if host is not None else None,
             "decisionCode": decision_code,
+            "details": details or {},
+        }
+        self.events.append(record)
+        if len(self.events) > 500:
+            self.events = self.events[-500:]
+        if self.events_path is not None:
+            self.events_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.events_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, sort_keys=True) + chr(10))
+                handle.flush()
+        return record
+    def _record_registry_event(self, event_name, module_id, target_bundle_id=None, details=None):
+        record = {
+            "timestampUTC": utc_now(),
+            "cycle": self.counters["reconcileCycles"],
+            "event": event_name,
+            "moduleId": module_id,
+            "target": target_bundle_id,
+            "host": None,
+            "decisionCode": None,
             "details": details or {},
         }
         self.events.append(record)
@@ -1236,8 +2074,8 @@ class ReconcileDaemon:
                 "nextRetryAt": self.next_retry_at,
             },
             "counters": dict(self.counters),
+            "registryModules": self.registry_reconciler.snapshot() if self.registry_reconciler is not None else {},
         }
-
     def _write_status(self):
         if self.status_path is None:
             return
@@ -1256,9 +2094,7 @@ class ReconcileDaemon:
                 pass
             raise
 
-    def reconcile_once(self):
-        self.counters["reconcileCycles"] += 1
-        now = self._clock()
+    def _reconcile_primary_once(self, now):
         admitted, primary, dylib_dec = self._evaluate_fresh_admission()
         effective_dec = dylib_dec if (primary.allowed and dylib_dec is not None and not (isinstance(dylib_dec, dict) and dylib_dec.get("allowed")) and not getattr(dylib_dec, "allowed", False)) else primary
         dec_dict = effective_dec.to_dict() if hasattr(effective_dec, "to_dict") else dict(effective_dec)
@@ -1273,8 +2109,7 @@ class ReconcileDaemon:
             else:
                 self.last_action = "denied"
                 self._record_event("admission_denied", host=self.last_host, decision_code=dec_code, details={"reason": dec_dict.get("reason")})
-            self._write_status()
-            return {"action": self.last_action, "admitted": False, "decision": dec_dict, "unloaded": unloaded, "status": self.snapshot_status()}
+            return {"action": self.last_action, "admitted": False, "decision": dec_dict, "unloaded": unloaded}
 
         current_host = self.resolver.resolve(self.spec.target_bundle_id)
         if current_host is None:
@@ -1286,8 +2121,7 @@ class ReconcileDaemon:
             self.last_host = None
             self._reset_failure_state()
             self.last_action = "host_absent"
-            self._write_status()
-            return {"action": self.last_action, "admitted": True, "decision": dec_dict, "unloaded": unloaded, "status": self.snapshot_status()}
+            return {"action": self.last_action, "admitted": True, "decision": dec_dict, "unloaded": unloaded}
 
         prev_host = self.last_host
         direct_restart = prev_host is not None and prev_host.key != current_host.key
@@ -1319,8 +2153,7 @@ class ReconcileDaemon:
                         pass
                 self.counters["idempotentSkips"] += 1
                 self.last_action = "already_loaded"
-                self._write_status()
-                return {"action": self.last_action, "admitted": True, "decision": dec_dict, "status": self.snapshot_status()}
+                return {"action": self.last_action, "admitted": True, "decision": dec_dict}
             self._unload_active(reason="stale_or_dead_session", decision_code="allowed")
 
         if self.circuit_host_key is not None and (
@@ -1339,20 +2172,17 @@ class ReconcileDaemon:
                 if self.last_action != "circuit_open":
                     self._record_event("circuit_open_skip", host=current_host, decision_code="allowed", details={"consecutiveFailures": self.consecutive_failures})
                 self.last_action = "circuit_open"
-                self._write_status()
-                return {"action": self.last_action, "admitted": True, "decision": dec_dict, "status": self.snapshot_status()}
+                return {"action": self.last_action, "admitted": True, "decision": dec_dict}
         if now < self.next_retry_at:
             self.counters["backoffSkips"] += 1
             self.last_action = "backoff_wait"
-            self._write_status()
-            return {"action": self.last_action, "admitted": True, "decision": dec_dict, "status": self.snapshot_status()}
+            return {"action": self.last_action, "admitted": True, "decision": dec_dict}
 
         if getattr(self.resolver, "requires_debug_preflight", False) and current_host.preflight_report is not None:
             if not environment_debugging_ready(current_host.preflight_report):
                 self.last_action = "env_not_debug_ready"
                 self._record_event("env_not_debug_ready", host=current_host, decision_code="allowed", details={"sip": current_host.preflight_report.get("observations", {}).get("sip")})
-                self._write_status()
-                return {"action": self.last_action, "admitted": True, "decision": dec_dict, "status": self.snapshot_status()}
+                return {"action": self.last_action, "admitted": True, "decision": dec_dict}
 
         self.counters["loadAttempts"] += 1
         try:
@@ -1376,8 +2206,7 @@ class ReconcileDaemon:
             else:
                 self.last_action = "load_failed"
                 self._record_event("load_failed", host=current_host, decision_code="allowed", details={"error": self.last_error, "backoffSec": delay})
-            self._write_status()
-            return {"action": self.last_action, "admitted": True, "decision": dec_dict, "error": str(exc), "status": self.snapshot_status()}
+            return {"action": self.last_action, "admitted": True, "decision": dec_dict, "error": str(exc)}
 
         was_prior_host_loaded = self.last_loaded_host_key is not None and self.last_loaded_host_key != current_host.key
         self.active = session
@@ -1389,21 +2218,35 @@ class ReconcileDaemon:
         self._reset_failure_state()
         self.last_action = "reloaded" if (host_restarted or was_prior_host_loaded) else "loaded"
         self._record_event(self.last_action, host=current_host, decision_code="allowed", details={"codeSha256": actual_sha, "dylibSha256": dylib_sha or None, "restartReadmissionCount": self.counters["restartReadmissionCount"], "receipt": session.receipt})
+        return {"action": self.last_action, "admitted": True, "decision": dec_dict, "session": session.to_dict()}
+
+    def reconcile_once(self):
+        self.counters["reconcileCycles"] += 1
+        now = self._clock()
+        result = self._reconcile_primary_once(now)
+        if self.registry_reconciler is not None:
+            result["registryModules"] = self.registry_reconciler.reconcile_once()
         self._write_status()
-        return {"action": self.last_action, "admitted": True, "decision": dec_dict, "session": session.to_dict(), "status": self.snapshot_status()}
+        result["status"] = self.snapshot_status()
+        return result
 
     def shutdown(self, reason="shutdown"):
         unloaded = self._unload_active(reason=reason, decision_code=None)
+        registry_shutdown = None
+        if self.registry_reconciler is not None:
+            registry_shutdown = self.registry_reconciler.shutdown(reason=reason)
         backend_close = None
         try:
             backend_close = self.backend.close()
         except Exception as exc:
             backend_close = {"closed": False, "error": f"{type(exc).__name__}: {exc}"}
         self.last_action = "stopped"
-        self._record_event("daemon_stopped", host=self.last_host, decision_code=None, details={"reason": reason, "unloaded": unloaded, "backendClose": backend_close})
+        self._record_event("daemon_stopped", host=self.last_host, decision_code=None, details={"reason": reason, "unloaded": unloaded, "registryModules": registry_shutdown, "backendClose": backend_close})
         self._write_status()
-        return {"reason": reason, "unloaded": unloaded, "backendClose": backend_close, "status": self.snapshot_status()}
-
+        out = {"reason": reason, "unloaded": unloaded, "backendClose": backend_close, "status": self.snapshot_status()}
+        if registry_shutdown is not None:
+            out["registryModules"] = registry_shutdown
+        return out
     def watch(self, interval=0.25, max_cycles=None, stop_event=None, install_signals=True):
         if interval <= 0:
             raise ValueError("interval must be > 0")
