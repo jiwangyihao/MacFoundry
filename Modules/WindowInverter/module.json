@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "com.macfoundry.window-inverter",
+  "name": "MacFoundry WindowInverter",
+  "version": "1.0.0",
+  "author": "MacFoundry",
+  "license": "MPL-2.0",
+  "abiVersion": 1,
+  "entryDylib": "libWindowInverter.dylib",
+  "targets": [
+    {
+      "bundleId": "com.apple.TextEdit",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.apple.Preview",
+      "minOsVersion": "14.0"
+    },
+    {
+      "bundleId": "com.macfoundry.ecosystem.batch2-fixture",
+      "minOsVersion": "14.0"
+    }
+  ],
+  "capabilities": [
+    "observe",
+    "hook_window",
+    "config_ipc"
+  ],
+  "conflictPolicy": "allow_coexist",
+  "description": "Invert document window colors with Core Image, globally or per window.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "type": "boolean",
+        "default": true
+      },
+      "includeTitlebar": {
+        "type": "boolean",
+        "default": true
+      },
+      "invertAllWindows": {
+        "type": "boolean",
+        "default": true
+      },
+      "addMenuItem": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  },
+  "defaultConfig": {
+    "enabled": true,
+    "includeTitlebar": true,
+    "invertAllWindows": true,
+    "addMenuItem": true
+  }
+}
