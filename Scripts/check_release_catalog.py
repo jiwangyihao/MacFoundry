@@ -20,6 +20,15 @@ ROOT = Path(__file__).resolve().parents[1]
 RESOURCE = Path('Apps/MacFoundryApp/Resources/EcosystemCatalog.json')
 INDEX = Path('build/ecosystem-modules/index.json')
 
+# Provenance v1 freezes the release's source scope independently of the packager.
+# Outputs (including this index and the signed App) are checked separately.
+SOURCE_DIRS = ('Scripts', 'Runtime', 'SDK', 'Modules', 'Sources', 'Verification',
+               'Native', 'Apps', 'docs', 'WebExtensions')
+SOURCE_FILES = ('README.md', 'README.zh-CN.md', 'LICENSE', 'Makefile', 'VERSION')
+SDK_SOURCE_TESTS = ('Tests/test_sdk_contract.py', 'Tests/test_sdk_v1_hooks.py', 'Tests/sdk_observer_host.c')
+SOURCE_SKIP_DIRS = frozenset({'__pycache__', '.git', 'build', '.build', '.venv', 'node_modules', '.DS_Store'})
+SOURCE_SKIP_SUFFIXES = frozenset({'.pyc', '.pyo', '.o', '.d'})
+
 
 def _regular_file(path):
     if path.resolve() != path or not path.is_file():
@@ -116,7 +125,7 @@ def _catalog_modules(document, sources):
     return natives
 
 
-def _check_index(repo, sources, natives, *, source_only=False):
+def _check_index(repo, sources, natives, *, source_only=False, expected_commit=None):
     index_path = repo / INDEX
     # Only explicit development checks may accept a completely absent output tree.
     # A partial tree is never source-only, even in development mode.
@@ -164,19 +173,25 @@ def _check_index(repo, sources, natives, *, source_only=False):
                 digest.update(block)
         if not image.stat().st_size or digest.hexdigest() != binary:
             raise ValueError(f'Build index binarySHA256 does not match file: {directory}')
+    if expected_commit is not None:
+        _check_source_identity(repo, index.get('provenance'), expected_commit)
     return True
 
 
-def check_catalog(repo, *, catalog=None, app=None, source_only=False):
-    """Require complete indexed files by default; compare App resources without repair."""
+def check_catalog(repo, *, catalog=None, app=None, source_only=False, expected_commit=None):
+    """Require indexed files; optionally bind their provenance to an independently trusted commit."""
     if source_only and app is not None:
         raise ValueError('--source-only cannot validate a release App')
+    if expected_commit is not None:
+        _validate_commit(expected_commit)
+        if source_only or catalog is not None:
+            raise ValueError('Source identity requires the strict index and checked-in catalog; no source-only/alternate catalog')
     repo = Path(repo).resolve()
     catalog = repo / RESOURCE if catalog is None else Path(catalog).absolute()
     data = _regular_file(catalog).read_bytes()
     sources = _source_modules(repo)
     natives = _catalog_modules(_document(data), sources)
-    indexed = _check_index(repo, sources, natives, source_only=source_only)
+    indexed = _check_index(repo, sources, natives, source_only=source_only, expected_commit=expected_commit)
     if app is not None:
         resource = Path(app).resolve() / 'Contents/Resources/EcosystemCatalog.json'
         if _regular_file(resource).read_bytes() != data:
@@ -234,6 +249,54 @@ def _same_tree(actual, expected, label):
         extra = sorted(actual.keys() - expected.keys())[:8]
         changed = sorted(key for key in actual.keys() & expected.keys() if actual[key] != expected[key])[:8]
         raise ValueError(f'{label} differs; missing={missing}, extra={extra}, changed={changed}')
+
+
+def _validate_commit(commit):
+    if not isinstance(commit, str) or re.fullmatch(r'[0-9a-f]{40}', commit) is None:
+        raise ValueError('Expected a full lowercase 40-character trusted source commit')
+
+
+def _source_digest(repo):
+    """SHA256 of v1 domain prefix + canonical ASCII JSON records, each followed by LF.
+
+    Records are [relative POSIX path, type, ...], ordered by path: directories;
+    files with SHA256 and executable boolean; links with their relative target.
+    Timestamps, outputs and caches are not source identity. Never write a receipt.
+    """
+    digest = hashlib.sha256(b'MacFoundry release source identity v1\n')
+
+    def record(name, value):
+        digest.update(json.dumps([name, *value], ensure_ascii=True, separators=(',', ':')).encode('ascii'))
+        digest.update(b'\n')
+
+    files = SOURCE_FILES + (SDK_SOURCE_TESTS if (repo / 'SDK').is_dir() else ())
+    for name in sorted(SOURCE_DIRS + files):
+        path = repo / name
+        if not path.exists() and not path.is_symlink():
+            continue
+        if name in SOURCE_DIRS:
+            record(name, ('directory',))
+            inventory = _tree_inventory(path, skip_dirs=SOURCE_SKIP_DIRS,
+                                        skip_suffixes=SOURCE_SKIP_SUFFIXES, skip_names=('.DS_Store',))
+            for relative, value in sorted(inventory.items()):
+                record(name + '/' + relative, value)
+        else:
+            record(name, ('file', _file_digest(path), bool(path.stat().st_mode & 0o111)))
+    return digest.hexdigest()
+
+
+def _check_source_identity(repo, provenance, expected_commit):
+    # The index is evidence, never the authority for the expected commit.
+    if (not isinstance(provenance, dict) or
+            set(provenance) != {'schemaVersion', 'sourceCommit', 'sourceSHA256'} or
+            type(provenance.get('schemaVersion')) is not int or provenance['schemaVersion'] != 1):
+        raise ValueError('Expected complete schemaVersion 1 build index provenance')
+    if provenance['sourceCommit'] != expected_commit:
+        raise ValueError('Build index sourceCommit does not match the trusted source commit')
+    recorded = provenance['sourceSHA256']
+    if (not isinstance(recorded, str) or re.fullmatch(r'[0-9a-f]{64}', recorded) is None or
+            recorded != _source_digest(repo)):
+        raise ValueError('Release payload/source differs from build index sourceSHA256')
 
 
 def _unpack_archive(archive, destination, prefix):
@@ -348,18 +411,19 @@ def _release_checksums(artifacts, prefix):
             raise ValueError(f'Release checksum does not match file: {name}')
 
 
-def check_release_artifacts(repo, *, artifacts_dir, version, app, dmg_root):
+def check_release_artifacts(repo, *, artifacts_dir, version, app, dmg_root, expected_commit):
     """Read existing archives and a read-only mounted volume; never run packaged code or repair inputs."""
     if not isinstance(version, str) or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?', version):
         raise ValueError('Expected a release SemVer tag')
+    _validate_commit(expected_commit)
     repo = Path(repo).resolve()
     # Canonicalize explicit roots once (macOS /tmp and /var are system aliases).
     # Descendants remain uncanonicalized so linked metadata/subdirectories are rejected.
     app = _directory(Path(app).resolve())
     artifacts = _directory(Path(artifacts_dir).resolve())
     volume = _directory(Path(dmg_root).resolve())
-    result = check_catalog(repo, app=app)
     _release_version(repo, app, version)
+    result = check_catalog(repo, app=app, expected_commit=expected_commit)
     reference_app = _tree_inventory(app)
     reference_index = _regular_file(repo / INDEX).read_bytes()
     prefix = f'MacFoundry-{version}-macos-arm64'
@@ -368,8 +432,8 @@ def check_release_artifacts(repo, *, artifacts_dir, version, app, dmg_root):
         unpacked = _unpack_archive(artifacts / (prefix + '.tar.gz'), Path(temporary).resolve(), prefix)
         for tree, bundled_app in ((unpacked, unpacked / 'MacFoundry.app'),
                                   (volume / 'CLI-SDK', volume / 'MacFoundry.app')):
-            check_catalog(tree, app=bundled_app)
             _release_version(tree, bundled_app, version)
+            check_catalog(tree, app=bundled_app, expected_commit=expected_commit)
             if _regular_file(tree / INDEX).read_bytes() != reference_index:
                 raise ValueError('Release build index differs from the checked source index')
             _same_tree(_tree_inventory(bundled_app), reference_app, 'Release App')
@@ -389,6 +453,7 @@ def main(argv=None):
     parser.add_argument('--repo-root', type=Path, default=ROOT)
     parser.add_argument('--catalog', type=Path, help='Expected catalog; defaults to the checked-in App resource')
     parser.add_argument('--app', type=Path, help='Compare an existing App resource without writing or rebuilding')
+    parser.add_argument('--expected-commit', help='Trusted full Git SHA (formal workflow: GITHUB_SHA); require v1 source provenance')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--require-index', action='store_false', dest='source_only',
                       help='Require complete indexed files (the default, mandatory for formal releases)')
@@ -400,16 +465,17 @@ def main(argv=None):
     parser.add_argument('--dmg-root', type=Path, help='Existing read-only mounted DMG root; caller must unmount it')
     args = parser.parse_args(argv)
     final = any(value is not None for value in (args.artifacts_dir, args.version, args.dmg_root))
-    if final and (not all((args.artifacts_dir, args.version, args.dmg_root, args.app)) or
+    if final and (not all((args.artifacts_dir, args.version, args.dmg_root, args.app, args.expected_commit)) or
                   args.source_only or args.catalog is not None):
-        parser.error('Final artifact verification requires --artifacts-dir, --version, --dmg-root and --app; no source-only/alternate catalog')
+        parser.error('Final artifact verification requires --artifacts-dir, --version, --dmg-root, --app and --expected-commit; no source-only/alternate catalog')
     try:
         if final:
             count, indexed = check_release_artifacts(args.repo_root, artifacts_dir=args.artifacts_dir,
-                                                     version=args.version, app=args.app, dmg_root=args.dmg_root)
+                                                     version=args.version, app=args.app, dmg_root=args.dmg_root,
+                                                     expected_commit=args.expected_commit)
         else:
             count, indexed = check_catalog(args.repo_root, catalog=args.catalog, app=args.app,
-                                           source_only=args.source_only)
+                                           source_only=args.source_only, expected_commit=args.expected_commit)
     except (OSError, ValueError, tarfile.TarError, plistlib.InvalidFileException) as exc:
         parser.exit(1, f'Release catalog check failed: {exc}\n')
     print(f'Release catalog metadata consistent: {count} native declarations; '

@@ -35,7 +35,7 @@ jobs:
 
       - name: Check source catalog metadata before signing
         id: catalog
-        run: python3 Scripts/check_release_catalog.py --require-index
+        run: python3 Scripts/check_release_catalog.py --require-index --expected-commit "$GITHUB_SHA"
 
       - name: Build the Manager with the runner's pre-provisioned identity
         id: build
@@ -52,7 +52,7 @@ jobs:
 
       - name: Check the signed Manager catalog without repair
         id: app-catalog
-        run: python3 Scripts/check_release_catalog.py --require-index --app build/manager-app/MacFoundry.app
+        run: python3 Scripts/check_release_catalog.py --require-index --expected-commit "$GITHUB_SHA" --app build/manager-app/MacFoundry.app
 
       - name: Package the signed Manager and release formula
         id: package
@@ -86,7 +86,7 @@ jobs:
           trap 'exit 1' HUP INT TERM
           hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount_root" \
             "dist/MacFoundry-$RELEASE_VERSION-macos-arm64.dmg"
-          python3 Scripts/check_release_catalog.py --require-index \
+          python3 Scripts/check_release_catalog.py --require-index --expected-commit "$GITHUB_SHA" \
             --app build/manager-app/MacFoundry.app --artifacts-dir dist \
             --version "$RELEASE_VERSION" --dmg-root "$mount_root"
 

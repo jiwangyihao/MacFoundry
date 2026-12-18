@@ -15,7 +15,7 @@ import unittest
 
 import yaml
 
-from Tests.test_release_catalog import CatalogFixture, catalog_check
+from Tests.test_release_catalog import CatalogFixture, FIXTURE_COMMIT, catalog_check, fixture_provenance
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,6 +87,7 @@ class ReleaseAuthorityTests(unittest.TestCase):
             with self.subTest(stage=stage):
                 run = stages[stage]['run']
                 self.assertIn('python3 Scripts/check_release_catalog.py --require-index', run)
+                self.assertIn('--expected-commit "$GITHUB_SHA"', run)
                 self.assertNotIn('--source-only', run)
                 self.assertNotIn('continue-on-error', stages[stage])
         self.assertEqual(stages['build']['run'], 'make manager-app')
@@ -160,6 +161,7 @@ else:
 ''')
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.root), 'PYTHONDONTWRITEBYTECODE': '1',
                     'RELEASE_VERSION': self.fixture.version, 'GITHUB_REPOSITORY': 'example/MacFoundry',
+                    'GITHUB_SHA': FIXTURE_COMMIT,
                     'RUNNER_TEMP': str(self.runner_temp), 'METADATA_VOLUME': str(self.fixture.volume),
                     'MOUNT_LOG': str(self.mount_log), 'MOUNT_SHIM': str(self.mount_shim),
                     'METADATA_PYTHON': sys.executable, 'PUBLISH_LOG': str(self.publish_log)}
@@ -233,6 +235,72 @@ gh() { printf '%s\\n' "$@" > "$PUBLISH_LOG"; }
         self.assertIn('Incomplete native catalog', result.stderr)
         self.assertFalse(self.publish_log.exists())
         self.assertEqual(self.mount_calls(), [])
+
+    def test_each_actual_gate_rejects_old_missing_or_retagged_source_identity_independently(self):
+        original = self.fixture.index.read_bytes()
+        source = self.root / 'Modules/FFS/source.txt'
+        content = source.read_bytes()
+        for stage in ('catalog', 'app-catalog', 'integrity'):
+            for change in ('old-commit', 'old-content', 'missing-provenance', 'sourceCommit', 'sourceSHA256', 'schemaVersion'):
+                with self.subTest(stage=stage, change=change):
+                    index = json.loads(original)
+                    source.write_bytes(content)
+                    if change == 'old-commit':
+                        index['provenance']['sourceCommit'] = '2' * 40
+                    elif change == 'old-content':
+                        source.write_bytes(content + b'old inert source fixture\n')
+                    elif change == 'missing-provenance':
+                        del index['provenance']
+                    else:
+                        del index['provenance'][change]
+                    self.fixture.index.write_text(json.dumps(index))
+                    before = self.fixture.snapshot()
+                    result = self.invoke(TRUSTED, stage, success=False)
+                    self.assertRegex(result.stderr, 'provenance|sourceCommit|sourceSHA256')
+                    after = self.fixture.snapshot()
+                    for name, metadata in before.items():
+                        self.assertEqual(after[name], metadata, name)
+                    self.assertFalse(self.publish_log.exists())
+                    if stage == 'integrity':
+                        self.assert_unmounted()
+                        self.mount_log.unlink()
+                    else:
+                        self.assertEqual(self.mount_calls(), [])
+        source.write_bytes(content)
+        self.fixture.index.write_bytes(original)
+
+    def test_each_actual_gate_requires_the_workflow_trusted_sha_not_an_index_fallback(self):
+        for stage in ('catalog', 'app-catalog', 'integrity'):
+            for commit in ('', '1' * 7, 'A' * 40, '2' * 40):
+                with self.subTest(stage=stage, commit=commit):
+                    self.env['GITHUB_SHA'] = commit
+                    result = self.invoke(TRUSTED, stage, success=False)
+                    if stage == 'integrity' and not commit:
+                        self.assertEqual(result.returncode, 2)
+                        self.assertIn('--expected-commit', result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn('trusted source commit', result.stderr)
+                    self.assertFalse(self.publish_log.exists())
+                    if stage == 'integrity':
+                        self.assert_unmounted()
+                        self.mount_log.unlink()
+                    else:
+                        self.assertEqual(self.mount_calls(), [])
+
+    def test_actual_unpack_gate_rejects_matching_old_indexes_despite_earlier_passes(self):
+        self.invoke(TRUSTED, 'catalog')
+        self.invoke(TRUSTED, 'app-catalog')
+        for root in (self.fixture.stage, self.fixture.volume / 'CLI-SDK'):
+            path = root / catalog_check.INDEX
+            index = json.loads(path.read_bytes())
+            index['provenance']['sourceCommit'] = '2' * 40
+            path.write_text(json.dumps(index))
+        self.fixture.pack()
+        result = self.invoke(TRUSTED, 'integrity', success=False)
+        self.assertIn('sourceCommit', result.stderr)
+        self.assert_unmounted()
+        self.assertFalse(self.publish_log.exists())
 
     def test_stale_signed_app_catalog_stops_without_repair_or_publish(self):
         resource = self.fixture.app / 'Contents/Resources/EcosystemCatalog.json'
@@ -384,8 +452,9 @@ class ReleaseCommandTests(unittest.TestCase):
             rows.append(dict(id=manifest['id'], directory=directory, entryDylib=manifest['entryDylib'],
                              manifestSHA256=hashlib.sha256(source.read_bytes()).hexdigest(),
                              binarySHA256=binary, targets=[target['bundleId'] for target in manifest['targets']]))
-        (self.root / catalog_check.INDEX).write_text(json.dumps({'schemaVersion': 1, 'modules': rows}))
         self.catalog.write_text(json.dumps(document, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        (self.root / catalog_check.INDEX).write_text(json.dumps({
+            'schemaVersion': 1, 'modules': rows, 'provenance': fixture_provenance(self.root)}))
         plist = self.root / 'Apps/MacFoundryApp/Resources/Info.plist'
         self.version = 'v' + plistlib.loads(plist.read_bytes())['CFBundleShortVersionString']
         self.manager = self.root / 'build/manager-app/MacFoundry.app'
@@ -407,6 +476,7 @@ out.chmod(0o755)
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.root), 'MAKEFLAGS': '-j',
                     'SWIFTC': f'"{sys.executable}" compiler.py', 'PYTHONDONTWRITEBYTECODE': '1',
                     'RELEASE_VERSION': self.version, 'GITHUB_REPOSITORY': 'example/MacFoundry'}
+        self.env['GITHUB_SHA'] = FIXTURE_COMMIT
         if sys.platform != 'darwin':
             self.env['ICONUTIL'] = self.env['SWIFTC']
 

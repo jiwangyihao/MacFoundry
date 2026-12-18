@@ -20,6 +20,41 @@ spec = importlib.util.spec_from_file_location('release_catalog', ROOT / 'Scripts
 catalog_check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(catalog_check)
 
+FIXTURE_COMMIT = '1' * 40
+
+
+def fixture_provenance(root, commit=FIXTURE_COMMIT):
+    """Independent v1 encoder for inert test data only; never stamp real build outputs."""
+    directories = ('Scripts', 'Runtime', 'SDK', 'Modules', 'Sources', 'Verification',
+                   'Native', 'Apps', 'docs', 'WebExtensions')
+    files = ('README.md', 'README.zh-CN.md', 'LICENSE', 'Makefile', 'VERSION')
+    if (root / 'SDK').is_dir():
+        files += ('Tests/test_sdk_contract.py', 'Tests/test_sdk_v1_hooks.py', 'Tests/sdk_observer_host.c')
+    skipped = {'__pycache__', '.git', 'build', '.build', '.venv', 'node_modules', '.DS_Store'}
+    inventory = {}
+    for name in directories + files:
+        path = root / name
+        if not path.exists() and not path.is_symlink():
+            continue
+        paths = [path, *path.rglob('*')] if name in directories else [path]
+        for item in paths:
+            relative = item.relative_to(root)
+            if any(part in skipped for part in relative.parts):
+                continue
+            if item.is_symlink():
+                value = ('link', os.readlink(item))
+            elif item.is_dir():
+                value = ('directory',)
+            elif item.suffix not in {'.pyc', '.pyo', '.o', '.d'}:
+                value = ('file', hashlib.sha256(item.read_bytes()).hexdigest(), bool(item.stat().st_mode & 0o111))
+            else:
+                continue
+            inventory[relative.as_posix()] = value
+    digest = hashlib.sha256(b'MacFoundry release source identity v1\n')
+    for name, value in sorted(inventory.items()):
+        digest.update(json.dumps([name, *value], ensure_ascii=True, separators=(',', ':')).encode('ascii') + b'\n')
+    return {'schemaVersion': 1, 'sourceCommit': commit, 'sourceSHA256': digest.hexdigest()}
+
 
 class CatalogFixture:
     """Shared metadata-only fixture, independent of builders, signatures and native tools."""
@@ -35,6 +70,7 @@ class CatalogFixture:
             destination = self.root / 'Modules' / directory / 'module.json'
             destination.parent.mkdir(parents=True)
             shutil.copyfile(source, destination)
+            (destination.parent / 'source.txt').write_text('non-executable source identity fixture: ' + directory + '\n')
             manifest = json.loads(destination.read_bytes())
             self.document['entries'].append({
                 'id': 'history-' + directory, 'kind': 'candidate',
@@ -76,7 +112,7 @@ class CatalogFixture:
                          'binarySHA256': binary,
                          'targets': [target['bundleId'] for target in manifest['targets']]})
         self.write_catalog()
-        index = {'schemaVersion': 1, 'modules': rows}
+        index = {'schemaVersion': 1, 'modules': rows, 'provenance': fixture_provenance(self.root)}
         self.index.write_text(json.dumps(index))
         return index
 
@@ -119,6 +155,10 @@ class CatalogFixture:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('non-executable release dependency fixture\n')
+        index = json.loads(self.index.read_bytes())
+        index['provenance'] = fixture_provenance(self.root)
+        self.index.write_text(json.dumps(index))
+        shutil.copyfile(self.index, self.stage / catalog_check.INDEX)
         self.volume = self.root / 'mounted-volume'
         self.volume.mkdir()
         shutil.copytree(self.stage, self.volume / 'CLI-SDK', symlinks=True,
@@ -146,7 +186,8 @@ class CatalogFixture:
 
     def check_release(self):
         return catalog_check.check_release_artifacts(self.root, artifacts_dir=self.artifacts,
-                                                     version=self.version, app=self.app, dmg_root=self.volume)
+                                                     version=self.version, app=self.app, dmg_root=self.volume,
+                                                     expected_commit=FIXTURE_COMMIT)
 
 
 class ReleaseCatalogTests(unittest.TestCase):
@@ -379,6 +420,93 @@ class ReleaseCatalogTests(unittest.TestCase):
             self.check(app=app)
 
 
+class ReleaseSourceIdentityTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.fixture = CatalogFixture(temporary.name)
+        self.index = self.fixture.add_index()
+
+    def check(self, **kwargs):
+        return catalog_check.check_catalog(self.fixture.root, expected_commit=FIXTURE_COMMIT, **kwargs)
+
+    def test_identity_matches_independent_encoding_without_writing_or_executing(self):
+        before = self.fixture.snapshot()
+        self.assertEqual(self.check(), (2, True))
+        self.assertEqual(self.fixture.snapshot(), before)
+        self.assertTrue(all(not path.stat().st_mode & 0o111
+                            for path in self.fixture.index.parent.rglob('*') if path.is_file()))
+
+    def test_missing_malformed_and_old_provenance_is_rejected_read_only(self):
+        valid = self.index['provenance']
+        cases = [None, [], {}, dict(valid, schemaVersion=True), dict(valid, schemaVersion=2),
+                 dict(valid, sourceCommit='2' * 40), dict(valid, sourceCommit=FIXTURE_COMMIT[:7]),
+                 dict(valid, sourceSHA256='0' * 64), dict(valid, sourceSHA256='A' * 64),
+                 dict(valid, sourceSHA256=None), dict(valid, unexpected='field')]
+        cases += [{key: value for key, value in valid.items() if key != missing} for missing in valid]
+        for provenance in cases:
+            with self.subTest(provenance=provenance):
+                changed = dict(self.index)
+                if provenance is None:
+                    del changed['provenance']
+                else:
+                    changed['provenance'] = provenance
+                self.fixture.index.write_text(json.dumps(changed))
+                before = self.fixture.snapshot()
+                with self.assertRaisesRegex(ValueError, 'provenance|sourceCommit|sourceSHA256'):
+                    self.check()
+                self.assertEqual(self.fixture.snapshot(), before)
+
+    def test_retagged_old_source_bytes_modes_additions_and_deletions_cannot_match(self):
+        path = self.fixture.root / 'Modules/FFS/source.txt'
+        original, metadata = path.read_bytes(), path.stat()
+        for change in ('bytes', 'mode', 'missing', 'extra'):
+            with self.subTest(change=change):
+                extra = path.with_name('extra.txt')
+                if change == 'bytes':
+                    path.write_bytes(original + b'old source content\n')
+                elif change == 'mode':
+                    path.chmod(0o700)
+                elif change == 'missing':
+                    path.unlink()
+                else:
+                    extra.write_text('non-executable unrecorded source fixture\n')
+                if path.exists():
+                    os.utime(path, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+                before = self.fixture.snapshot()
+                with self.assertRaisesRegex(ValueError, 'sourceSHA256'):
+                    self.check()
+                self.assertEqual(self.fixture.snapshot(), before)
+                path.write_bytes(original)
+                path.chmod(metadata.st_mode & 0o777)
+                if extra.exists():
+                    extra.unlink()
+
+    def test_only_declared_cache_and_output_exclusions_ignore_content_not_timestamps(self):
+        source = self.fixture.root / 'Modules/FFS/source.txt'
+        os.utime(source, ns=(1_000_000_000, 1_000_000_000))
+        for name in ('Modules/FFS/build/cache.txt', 'SDK/.build/cache.txt',
+                     'Modules/FFS/__pycache__/cache.pyc', 'Modules/FFS/cache.o'):
+            path = self.fixture.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('non-executable ignored output fixture\n')
+        # The new SDK root itself is source identity, even if it contains only output.
+        with self.assertRaisesRegex(ValueError, 'sourceSHA256'):
+            self.check()
+        shutil.rmtree(self.fixture.root / 'SDK')
+        self.assertEqual(self.check(), (2, True))
+
+    def test_trusted_commit_is_explicit_full_and_never_read_from_the_index(self):
+        for commit in ('', '1' * 7, 'A' * 40, 'g' * 40, '1' * 39, '1' * 41, None):
+            with self.subTest(commit=commit), self.assertRaisesRegex(ValueError, 'trusted source commit'):
+                catalog_check.check_release_artifacts(self.fixture.root, artifacts_dir=self.fixture.root,
+                                                     version='v1.2.3', app=self.fixture.root,
+                                                     dmg_root=self.fixture.root, expected_commit=commit)
+        for kwargs in ({'source_only': True}, {'catalog': self.fixture.path}):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, 'no source-only/alternate catalog'):
+                self.check(**kwargs)
+
+
 class ReleaseArtifactTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -399,10 +527,10 @@ class ReleaseArtifactTests(unittest.TestCase):
         fixture = self.fixture()
         base = ['--repo-root', str(fixture.root), '--require-index', '--app', str(fixture.app),
                 '--artifacts-dir', str(fixture.artifacts), '--version', fixture.version,
-                '--dmg-root', str(fixture.volume)]
+                '--dmg-root', str(fixture.volume), '--expected-commit', FIXTURE_COMMIT]
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(catalog_check.main(base), 0)
-            for flag in ('--app', '--artifacts-dir', '--version', '--dmg-root'):
+            for flag in ('--app', '--artifacts-dir', '--version', '--dmg-root', '--expected-commit'):
                 changed = base.copy()
                 position = changed.index(flag)
                 del changed[position:position + 2]
@@ -432,6 +560,60 @@ class ReleaseArtifactTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'metadata input'):
                         fixture.check_release()
                     self.assertEqual(fixture.snapshot(), before)
+
+    def test_each_release_tree_independently_rejects_old_or_missing_source_identity(self):
+        for location in ('source', 'tar', 'volume'):
+            for change in ('old-commit', 'old-digest', 'missing-provenance', 'schemaVersion', 'sourceCommit', 'sourceSHA256'):
+                with self.subTest(location=location, change=change):
+                    fixture = self.fixture(location + '-' + change)
+                    root = {'source': fixture.root, 'tar': fixture.stage,
+                            'volume': fixture.volume / 'CLI-SDK'}[location]
+                    path = root / catalog_check.INDEX
+                    index = json.loads(path.read_bytes())
+                    if change == 'old-commit':
+                        index['provenance']['sourceCommit'] = '2' * 40
+                    elif change == 'old-digest':
+                        index['provenance']['sourceSHA256'] = '0' * 64
+                    elif change == 'missing-provenance':
+                        del index['provenance']
+                    else:
+                        del index['provenance'][change]
+                    path.write_text(json.dumps(index))
+                    if location == 'tar':
+                        fixture.pack()
+                    before = fixture.snapshot()
+                    with self.assertRaisesRegex(ValueError, 'provenance|sourceCommit|sourceSHA256'):
+                        fixture.check_release()
+                    self.assertEqual(fixture.snapshot(), before)
+
+    def test_source_content_is_rehashed_from_each_existing_release_tree(self):
+        for location in ('source', 'tar', 'volume'):
+            for name in ('Modules/FFS/source.txt', 'SDK/include/metadata.txt', 'Scripts/macfoundry'):
+                with self.subTest(location=location, name=name):
+                    fixture = self.fixture(location + '-' + name.replace('/', '-'))
+                    root = {'source': fixture.root, 'tar': fixture.stage,
+                            'volume': fixture.volume / 'CLI-SDK'}[location]
+                    path = root / name
+                    original = path.stat()
+                    path.write_bytes(path.read_bytes() + b'old inert source fixture\n')
+                    os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+                    if location == 'tar':
+                        fixture.pack()
+                    before = fixture.snapshot()
+                    with self.assertRaisesRegex(ValueError, 'sourceSHA256'):
+                        fixture.check_release()
+                    self.assertEqual(fixture.snapshot(), before)
+
+    def test_mutually_matching_old_indexes_and_sources_do_not_override_trusted_commit(self):
+        fixture = self.fixture()
+        for root in (fixture.root, fixture.stage, fixture.volume / 'CLI-SDK'):
+            path = root / catalog_check.INDEX
+            index = json.loads(path.read_bytes())
+            index['provenance']['sourceCommit'] = '2' * 40
+            path.write_text(json.dumps(index))
+        fixture.pack()
+        with self.assertRaisesRegex(ValueError, 'sourceCommit'):
+            fixture.check_release()
 
     def test_actual_package_hashes_are_checked_in_tar_and_mounted_cli(self):
         for location in ('tar', 'volume'):
@@ -593,7 +775,8 @@ class ReleaseArtifactTests(unittest.TestCase):
         alias.symlink_to(fixture.root, target_is_directory=True)
         self.assertEqual(catalog_check.check_release_artifacts(
             alias, artifacts_dir=alias / 'dist', version=fixture.version,
-            app=alias / 'build/manager-app/MacFoundry.app', dmg_root=alias / 'mounted-volume'), (2, True))
+            app=alias / 'build/manager-app/MacFoundry.app', dmg_root=alias / 'mounted-volume',
+            expected_commit=FIXTURE_COMMIT), (2, True))
         original = tempfile.TemporaryDirectory
         with mock.patch.object(catalog_check.tempfile, 'TemporaryDirectory',
                                side_effect=lambda **kwargs: original(dir=alias, **kwargs)):
