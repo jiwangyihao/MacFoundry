@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.3.0" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.4.0" width="420" />
 </h1>
 
 <p>
@@ -13,24 +13,29 @@
 </p>
 
 <p>
-  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry’s Modules view lists DockZeroSlot and WindowEnhancer in front of the Environment diagnostics window." width="820" />
+  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry’s Modules view showing approval coverage for a multi-target module." width="820" />
 </p>
 
 <p>
-  <sub>Modules and Environment in <strong>Isolated State Mode</strong>.</sub>
+  <sub>Per-target approval in <strong>Isolated State Mode</strong>.</sub>
 </p>
 
 </div>
 
 - **Core features:** MacFoundry.app brings the module list, environment diagnostics, and activity logs together in one window.
-- **Getting started:** Each card in the Modules view shows the module’s version, target apps, and approval status.
-- **Plugin SDK:** MacFoundry supports plugins written in C, Objective-C, or Swift.
+- **Target approvals:** Check which apps are approved for the installed binary. Partial approval is not full approval, and the switch shows intent, not live execution.
+- **Plugin SDK:** Build ABI v1 modules in C, Objective-C or Swift. [Afloat](Modules/Afloat) and [Win Buddy](Modules/WinBuddy) declare both TextEdit and Preview as targets. [Preview No Sidebar](Modules/PreviewNoSidebar) is specific to Preview.
 
-> **System requirements:** v0.3.0 requires an Apple Silicon Mac with macOS 14 or later. Authenticated Root stays enabled, but the framework requires a less restrictive System Integrity Protection (SIP) configuration than the macOS default.
+> **System requirements:** Apple Silicon, macOS 14 or later. The offline SDK checks need no changes to System Integrity Protection (SIP) or Authenticated Root. System-host modules may require a less restrictive SIP configuration than the macOS default. A declared target is not proof of compatibility.
 
 ## Install
 
-**DMG** — download `MacFoundry-v0.3.0-macos-arm64.dmg` from [Releases](https://github.com/jiwangyihao/MacFoundry/releases) and drag `MacFoundry.app` into `/Applications`.
+**DMG** — download [MacFoundry-v0.4.0-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.4.0) and drag `MacFoundry.app` into `/Applications`. The app is the manager; the CLI and SDK are in `CLI-SDK` on the disk image. If you have no existing runtime or Homebrew installation, copy that folder to the standard location before opening the manager:
+
+```sh
+root="$HOME/.local/share/MacFoundry"
+mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.4.0/CLI-SDK" "$root/runtime"
+```
 
 **Homebrew**
 
@@ -52,56 +57,26 @@ To build the Manager, select an existing valid code-signing identity in `CODESIG
 
 `make manager-app-unsigned` builds `build/manager-app/unsigned/MacFoundry.app` without a certificate. Tag pushes and **Unsigned release validation** on GitHub-hosted macOS produce only `unsigned-validation` workflow artifacts, never a release or Homebrew formula.
 
-To publish, manually dispatch **Publish signed release** from protected `main` with an existing version tag pointing to that exact commit. Restrict a dedicated `self-hosted, macOS, ARM64, macfoundry-signing` runner group to this workflow on `main` and protect the `macfoundry-signing` environment. The runner must already have the valid signing certificate and private key, Xcode, Python, Ruby and `gh`. Set the environment variable `CODESIGN_IDENTITY` in GitHub Actions variables to select that identity; the name alone is not a signing credential. No runner means no signed build; a missing identity fails before compilation. The workflow publishes the verified archives, checksums and formula as assets of a new release.
+The **Publish signed release** workflow requires a protected `main`, a matching tag, a protected `macfoundry-signing` environment and a dedicated `self-hosted, macOS, ARM64, macfoundry-signing` runner. For a local release, build and verify the signed manager on a trusted Mac, then use `Scripts/package_release.py` with `--include-app build/manager-app/MacFoundry.app`. Check the archives, formula and signature before publishing. Never distribute hosted unsigned validation artifacts as releases.
 
 `make -f Apps/MacFoundryApp/Makefile verify-sign` only verifies an existing bundle and its designated requirement. It does not build, select a signing identity, or sign; a missing bundle fails. Repeating `make manager-app` with unchanged contents and the same actual certificate does not sign again, including when that certificate is selected by an equivalent name instead of its fingerprint.
 
 Moving an ad-hoc installation to certificate signing may require one standard Accessibility confirmation. Subsequent builds keep the same designated requirement while the bundle ID and certificate remain the same; certificate rotation or expiry can require a new review.
 
-## Requirements
+## Build and review plugins
 
-- Apple Silicon Mac running macOS 14+ with Xcode Command Line Tools (`xcode-select --install`).
-- In macOS Recovery Mode Terminal, run and reboot (Authenticated Root stays enabled):
-
-```sh
-csrutil enable --without debug --without fs --without nvram
-nvram boot-args="-arm64e_preview_abi"
-```
-
-## Writing a Module
-
-```c
-#include <MacFoundrySDK.h>
-
-static ew_hook_registry_t g_hooks;
-static void (*g_orig_set_title)(id, SEL, id);
-
-static void hooked_set_title(id self, SEL _cmd, id title) {
-    g_orig_set_title(self, _cmd, title);
-}
-
-EW_SDK_EXPORT int ew_module_enable_v1(const char *config_json) {
-    (void)config_json;
-    ew_hook_registry_init(&g_hooks);
-    return ew_hook_objc_swizzle(&g_hooks, "NSWindow", "setTitle:", false,
-                                (IMP)hooked_set_title, (IMP *)&g_orig_set_title, NULL);
-}
-
-EW_SDK_EXPORT int ew_module_disable_v1(void) {
-    return ew_hooks_revert_all(&g_hooks);
-}
-```
-
-Scaffold, build, and load a module from the CLI (`--lang c|objc|swift`):
+From a checkout or the extracted `CLI-SDK` directory, with Xcode Command Line Tools installed:
 
 ```sh
-macfoundry new-module com.example.my-mod --dir ./my-mod --lang c --target com.apple.TextEdit
-macfoundry build-module ./my-mod
-macfoundry install-module ./my-mod
-macfoundry approve com.example.my-mod && macfoundry toggle-module com.example.my-mod --on
+make check-sdk check-sdk-v1-hooks
+make -C SDK/examples/reading_width test
 ```
 
-See [`Modules/DockZeroSlot`](Modules/DockZeroSlot) for a full module targeting `com.apple.dock` (hides windowless unpinned apps on the active Space), [`SDK/README.md`](SDK/README.md) for the C/ObjC/Swift hook API, and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for internals.
+The checks run in local test processes. To try a complete packaged C module, run `make -C SDK/examples/minimal_observer` and choose its directory in **Modules → Import Module…**. Import leaves it disabled.
+
+For a multi-target module such as [Afloat](Modules/Afloat), review the SHA-256 in **Target Approvals…** and approve only the intended app. Approval for TextEdit does not cover Preview. Review the instance report, not the switch, for live status.
+
+The [SDK guide](SDK/README.md) covers the lifecycle, build commands and additional examples. The separate [Reading Width](SDK/README.md#reading-width) demo runs in its own process, not inside the document app. See [architecture](docs/ARCHITECTURE.md) for the runtime design.
 
 ## License
 

@@ -2,9 +2,13 @@
 
 # MacFoundry Plugin SDK (ABI v1 · MPL-2.0)
 
-Standalone C, Objective-C, and Swift ABI v1 SDK (`SDK/include/MacFoundrySDK.h`, `ew_module_sdk.h`, `ew_hooks.h`, `ew_swift_bridge.h`) with **zero dependency** on internal host sources and strict LIFO hook teardown for clean `dlclose()` unmapping.
+Build C, Objective-C and Swift modules with the public headers in `SDK/include`. The C ABI stays at version 1. Run `make check-sdk check-sdk-v1-hooks` in a checkout or the release's `CLI-SDK` directory to check the reference modules in local test processes.
 
-## Quickstart (30 Seconds)
+## Review a multi-target plugin
+
+[Afloat](../Modules/Afloat) and [Win Buddy](../Modules/WinBuddy) declare TextEdit and Preview independently. Review the installed digest and each target in the Manager. A check mark for one target does not grant access to the other. A live instance report and a visible effect are separate checks. The [host-specific modules](../Verification/HostSpecificModules/README.md) document additional compatibility limits.
+
+## Build a packaged module
 
 ```sh
 # 1. Scaffold a new C, ObjC, or Swift module
@@ -30,6 +34,7 @@ run installer scripts, approve targets, replace an existing package, or enable c
 Review the digest in **Target Approvals…**, select one declared bundle ID, and approve.
 Each target is independent; a changed digest requires review again. CLI approval of a
 multi-target module requires `--target`. `--sha256` rejects a stale review if the file changes.
+The module card distinguishes partial from full target approval. The approved count applies to this binary, not to all versions of the module or all instances of the target app.
 
 ### Offline Ecosystem Browser
 
@@ -163,7 +168,27 @@ status queries; leave it unset for the normal installed Dock workflow.
 |---|---|---|---|
 | `Modules/DockZeroSlot/` | Pure C (`arm64e`) | `com.apple.dock` | Current-Space zero-slot Dock collapse + `DockAnimationThread` queue safety |
 | `Modules/WindowEnhancer/` | Pure C (`arm64+arm64e`) | Cocoa apps | `-[NSWindow setTitle:]` swizzle, `getpid` C interpose, hot config, crash guard |
-| `SDK/examples/minimal_observer/` | Pure C (`arm64e`) | `com.apple.dock` | Minimal 4-symbol read-only observer |
-| `SDK/examples/swift_observer/` | Swift (`arm64e`) | Cocoa apps | Standalone `@_cdecl` Swift module via `import MacFoundrySDK` |
+| [`SDK/examples/minimal_observer/`](examples/minimal_observer) | Pure C (`arm64e`) | `com.apple.dock` declared; checked in a local host | Full ABI v1 lifecycle, read-only status, probe and unload |
+| [`SDK/examples/swift_observer/`](examples/swift_observer) | Swift (`arm64e`) | ZeroSlotFixture | `@_cdecl` lifecycle and stable C descriptor via `import MacFoundrySDK` |
+| [`SDK/examples/reading_width/`](examples/reading_width) | Local ABI v1 host | TextEdit and Preview | Explicit document selection and reversible window sizing via Accessibility |
 
 Run the automated SDK contract suite: `make check-sdk check-sdk-v1-hooks`.
+
+## Reading Width
+
+The [Reading Width example](examples/reading_width) uses the same ABI in a dedicated local host. It uses the public macOS Accessibility API to resize one open document window, without loading code into TextEdit or Preview. It is not an importable Manager package. No system protection changes are required.
+
+```sh
+make -C SDK/examples/reading_width test  # offline; no application or Accessibility access needed
+make -C SDK/examples/reading_width
+```
+
+Open a document first. Use Activity Monitor to identify its app's PID. In a terminal with Accessibility access, replace the PID and absolute document path below with your own. Run one command at a time:
+
+```sh
+SDK/examples/reading_width/build/reading-width TextEdit "$TEXTEDIT_PID" "/absolute/path/notes.txt" 760
+SDK/examples/reading_width/build/reading-width Preview "$PREVIEW_PID" "/absolute/path/book.pdf" 900
+```
+
+Enter a width in points (480–4096) and press Return to adjust it. A blank line, EOF or Ctrl-C ends the session and restores the original width. The host must be able to identify the selected document unambiguously.
+

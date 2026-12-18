@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.3.0" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.4.0" width="420" />
 </h1>
 
 <p>
@@ -13,24 +13,29 @@
 </p>
 
 <p>
-  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry 的模块列表显示 DockZeroSlot 和 WindowEnhancer，后方是环境诊断窗口。" width="820" />
+  <img src="docs/assets/macfoundry-app-showcase.png" alt="MacFoundry 模块页显示多目标插件的逐目标准入情况。" width="820" />
 </p>
 
 <p>
-  <sub>隔离状态模式（<strong>Isolated State Mode</strong>）下的模块列表和环境诊断。</sub>
+  <sub>隔离状态模式（<strong>Isolated State Mode</strong>）下的逐目标准入。</sub>
 </p>
 
 </div>
 
 - **核心特性**：MacFoundry.app 在同一窗口中汇集了模块列表、环境诊断和活动日志。
-- **快速上手**：模块列表中的每张卡片都显示模块的版本、目标应用和批准状态。
-- **插件 SDK**：支持用 C、Objective-C 或 Swift 开发插件。
+- **逐目标准入**：查看当前二进制已获哪些应用的批准。部分批准不等于全部批准，开关表示启用意图，不代表已经运行。
+- **插件 SDK**：用 C、Objective-C 或 Swift 构建 ABI v1 模块。[Afloat](Modules/Afloat) 和 [Win Buddy](Modules/WinBuddy) 同时声明「文本编辑」和「预览」两个目标；[Preview No Sidebar](Modules/PreviewNoSidebar) 专用于「预览」。
 
-> **系统要求：** v0.3.0 适用于运行 macOS 14 或更高版本的 Apple Silicon Mac。Authenticated Root 保持开启，但框架所需的系统完整性保护（SIP）配置比 macOS 默认配置更宽松。
+> **系统要求：** Apple Silicon Mac，macOS 14 或更高版本。离线 SDK 自检无需更改 SIP 或 Authenticated Root。部分系统宿主模块需要比 macOS 默认值更宽松的 SIP 配置。声明目标不等于已验证兼容。
 
 ## 安装与使用
 
-**DMG** — 前往 [Releases](https://github.com/jiwangyihao/MacFoundry/releases) 下载 `MacFoundry-v0.3.0-macos-arm64.dmg`，将 `MacFoundry.app` 拖入 `/Applications`。
+**DMG** — 下载 [MacFoundry-v0.4.0-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.4.0)，将 `MacFoundry.app` 拖入 `/Applications`。App 是管理器，CLI 和 SDK 位于镜像的 `CLI-SDK` 目录。首次安装且没有现有运行时或 Homebrew 安装时，先将该目录复制到标准位置，再打开管理器：
+
+```sh
+root="$HOME/.local/share/MacFoundry"
+mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.4.0/CLI-SDK" "$root/runtime"
+```
 
 **Homebrew**
 
@@ -52,56 +57,26 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 
 `make manager-app-unsigned` 无需证书，产物位于 `build/manager-app/unsigned/MacFoundry.app`。推送版本标签或手动运行 **Unsigned release validation** 时，GitHub 托管 macOS 只上传标有 `unsigned-validation` 的工作流校验件，不发布 Release、不生成 Homebrew 配方。
 
-正式发布须从受保护的 `main` 手动运行 **Publish signed release**，输入指向本次提交的已有版本标签。将带 `self-hosted, macOS, ARM64, macfoundry-signing` 标签的专用 runner 组限定给 `main` 上的该工作流，并保护 `macfoundry-signing` 环境。签名机须预先具备有效证书和私钥、Xcode、Python、Ruby、`gh`；在该环境的 Actions 变量中配置 `CODESIGN_IDENTITY` 选择身份，名称本身不是签名凭据。未配置 runner 就不能执行签名，身份缺失会在编译前失败。通过校验的归档、校验和与配方作为新 Release 的附件发布。
+**Publish signed release** 工作流要求受保护的 `main`、指向同一提交的标签、受保护的 `macfoundry-signing` 环境和专属 `self-hosted, macOS, ARM64, macfoundry-signing` runner。也可在可信 Mac 上本地构建并验证签名，再用 `Scripts/package_release.py` 的 `--include-app build/manager-app/MacFoundry.app` 打包。发布前检查归档、配方与签名，不将托管环境的未签名校验件作为正式版分发。
 
 `make -f Apps/MacFoundryApp/Makefile verify-sign` 仅只读验证已有包及真实指定要求，不构建、不选择签名身份、不签署，缺包明确失败。产物内容和实际证书未变时，重复 `make manager-app` 不会重新签署；用同一证书的名字或指纹选择，也不会误判成身份变化。
 
 从 ad-hoc 迁移到证书签名，可能需要一次标准辅助功能确认。后续在同 bundle ID、同证书下构建时保持同一指定要求；证书轮换或过期仍可能需要重新复核。
 
-## 系统前提
+## 构建和审核插件
 
-- Apple Silicon Mac（macOS 14+），已安装 Xcode Command Line Tools（`xcode-select --install`）。
-- 在 macOS 恢复模式终端执行以下两条命令并重启（Authenticated Root 保持开启）：
-
-```sh
-csrutil enable --without debug --without fs --without nvram
-nvram boot-args="-arm64e_preview_abi"
-```
-
-## 编写插件
-
-```c
-#include <MacFoundrySDK.h>
-
-static ew_hook_registry_t g_hooks;
-static void (*g_orig_set_title)(id, SEL, id);
-
-static void hooked_set_title(id self, SEL _cmd, id title) {
-    g_orig_set_title(self, _cmd, title);
-}
-
-EW_SDK_EXPORT int ew_module_enable_v1(const char *config_json) {
-    (void)config_json;
-    ew_hook_registry_init(&g_hooks);
-    return ew_hook_objc_swizzle(&g_hooks, "NSWindow", "setTitle:", false,
-                                (IMP)hooked_set_title, (IMP *)&g_orig_set_title, NULL);
-}
-
-EW_SDK_EXPORT int ew_module_disable_v1(void) {
-    return ew_hooks_revert_all(&g_hooks);
-}
-```
-
-通过 CLI 生成、编译并加载模块（支持 `--lang c|objc|swift`）：
+安装 Xcode Command Line Tools 后，在源码根目录或解压的 `CLI-SDK` 目录执行：
 
 ```sh
-macfoundry new-module com.example.my-mod --dir ./my-mod --lang c --target com.apple.TextEdit
-macfoundry build-module ./my-mod
-macfoundry install-module ./my-mod
-macfoundry approve com.example.my-mod && macfoundry toggle-module com.example.my-mod --on
+make check-sdk check-sdk-v1-hooks
+make -C SDK/examples/reading_width test
 ```
 
-完整的系统进程模块实例见 [`Modules/DockZeroSlot`](Modules/DockZeroSlot)（在原版 Dock 中按当前桌面窗口状态自动显隐未固定应用），Hook API 见 [`SDK/README.md`](SDK/README.md)，内部实现见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+自检只使用本地测试进程。要体验完整的 C 模块，执行 `make -C SDK/examples/minimal_observer`，然后在 **Modules → Import Module…** 中选择这个示例目录。导入默认不启用。
+
+对于 [Afloat](Modules/Afloat) 等多目标模块，在 **Target Approvals…** 中核对 SHA-256，仅批准所需的应用。批准「文本编辑」不会同时批准「预览」。实际运行状态看实例报告，而不是开关。
+
+生命周期、构建命令与更多示例见 [SDK 指南](SDK/README.md)。附加的[阅读宽度示例](SDK/README.md#reading-width)在自有进程中运行，不在文档应用内运行。运行机制见[架构说明](docs/ARCHITECTURE.md)。
 
 ## License
 

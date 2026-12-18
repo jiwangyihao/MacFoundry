@@ -97,7 +97,9 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/Runtime
         run: |
-          python3 -m unittest discover -s Tests -p test_sdk_v1_hooks.py -v
+          make check-sdk check-sdk-v1-hooks
+          make -C SDK/examples/reading_width test
+          python3 -m unittest -v Tests.test_manager_state
           python3 -m unittest discover -s Tests -p test_menubar_app.py -v
           python3 -m unittest discover -s Tests -p test_module_toolchain.py -v
           python3 -m unittest discover -s Tests -p test_packaging.py -v
