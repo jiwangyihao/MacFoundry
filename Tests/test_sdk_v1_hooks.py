@@ -11,6 +11,7 @@ Runs static contract checks on every OS; on macOS (Darwin), compiles and execute
 import json
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -216,13 +217,7 @@ DLCLOSE_HARNESS_C = r'''
 #include <string.h>
 #include <unistd.h>
 
-typedef const ew_module_manifest_v1_t *(*desc_fn)(void);
 typedef int (*init_fn)(const ew_host_context_v1_t *);
-typedef int (*enable_fn)(const char *);
-typedef int (*disable_fn)(void);
-typedef int (*configure_fn)(const char *);
-typedef int (*status_fn)(char *, size_t);
-typedef int (*probe_fn)(const char *, char *, size_t);
 typedef int (*unload_fn)(void);
 
 int main(int argc, char **argv) {
@@ -244,36 +239,135 @@ int main(int argc, char **argv) {
         printf("{\"dlcloseReturn\":%d,\"stillResident\":%s}\n", rc, nl ? "true" : "false");
         return (rc == 0 && nl == NULL) ? 0 : 14;
     }
-    if (strcmp(mode, "swift-abi") == 0 && argc == 4) {
-        const char *challenge = argv[3];
-        desc_fn f_desc = (desc_fn)dlsym(h, "ew_module_descriptor_v1");
-        init_fn f_init = (init_fn)dlsym(h, "ew_module_init_v1");
-        enable_fn f_en = (enable_fn)dlsym(h, "ew_module_enable_v1");
-        disable_fn f_dis = (disable_fn)dlsym(h, "ew_module_disable_v1");
-        configure_fn f_cfg = (configure_fn)dlsym(h, "ew_module_configure_v1");
-        status_fn f_st = (status_fn)dlsym(h, "ew_module_status_v1");
-        probe_fn f_pr = (probe_fn)dlsym(h, "ew_module_probe_v1");
-        unload_fn f_un = (unload_fn)dlsym(h, "ew_module_unload_v1");
-        unload_fn f_sh = (unload_fn)dlsym(h, "ew_module_shutdown_v1");
-        if (!f_desc || !f_init || !f_en || !f_dis || !f_cfg || !f_st || !f_pr || !f_un || !f_sh) return 20;
-        const ew_module_manifest_v1_t *d = f_desc();
-        if (!d || d->abi_version != 1 || strcmp(d->license_spdx, "MPL-2.0") != 0) return 21;
-        ew_host_context_v1_t ctx = {EW_MODULE_SDK_ABI_VERSION, sizeof(ctx), (int32_t)getpid(), (uint32_t)getuid(), "com.extensionworkbench.ZeroSlotFixture", "/tmp/h", EW_CAP_OBSERVE | EW_CAP_CONFIG_IPC};
-        if (f_init(&ctx) != EW_OK) return 22;
-        if (f_en("{\"note\":\"boot\"}") != EW_OK) return 23;
-        if (f_cfg("{\"note\":\"hot\"}") != EW_OK) return 24;
-        char st_en[1024], pr_buf[1024], st_dis[1024];
-        if (f_st(st_en, sizeof(st_en)) != EW_OK) return 25;
-        if (f_pr(challenge, pr_buf, sizeof(pr_buf)) != EW_OK) return 26;
-        if (f_dis() != EW_OK) return 27;
-        if (f_st(st_dis, sizeof(st_dis)) != EW_OK) return 28;
-        if (f_un() != EW_OK) return 29;
-        if (f_sh() != EW_OK) return 30;
-        printf("{\"moduleId\":\"%s\",\"statusEnabled\":%s,\"probe\":%s,\"statusDisabled\":%s}\n",
-               d->module_id, st_en, pr_buf, st_dis);
-        return 0;
-    }
     return 3;
+}
+'''
+
+SWIFT_ABI_HARNESS_C = r'''
+#include <ew_module_sdk.h>
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "failed: %s\n", #expr); exit(1); } } while (0)
+#define EXPECT(call, expected) do {                  \
+    int rc = (call);                                 \
+    fprintf(stderr, "%s -> %d\n", #call, rc);        \
+    CHECK(rc == (expected));                         \
+} while (0)
+#define BIND(name) __typeof__(&ew_module_##name##_v1) name = dlsym(h, "ew_module_" #name "_v1"); CHECK(name)
+
+static void check_short_context(__typeof__(&ew_module_init_v1) init) {
+    size_t page = (size_t)getpagesize();
+    char *mem = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    CHECK(mem != MAP_FAILED);
+    CHECK(mprotect(mem + page, page, PROT_NONE) == 0);
+    // Only the v1 header is readable. Copying the full context would fault.
+    const uint32_t header[2] = {EW_MODULE_SDK_ABI_VERSION, sizeof(header)};
+    void *prefix = mem + page - sizeof(header);
+    memcpy(prefix, header, sizeof(header));
+    EXPECT(init(prefix), EW_ERR_ABI_MISMATCH);
+    CHECK(munmap(mem, 2 * page) == 0);
+}
+
+static void snapshot(__typeof__(&ew_module_status_v1) status, const char *step) {
+    char buf[1024];
+    EXPECT(status(buf, sizeof(buf)), EW_OK);
+    printf(",\"%s\":%s", step, buf);
+}
+
+int main(int argc, char **argv) {
+    CHECK(argc == 5);
+    const char *challenge = argv[2], *boot = argv[3], *hot = argv[4];
+    for (int load = 0; load < 2; ++load) {
+        void *h = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+        if (!h) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 1; }
+        BIND(descriptor);
+        BIND(init);
+        BIND(enable);
+        BIND(disable);
+        BIND(configure);
+        BIND(status);
+        BIND(probe);
+        BIND(unload);
+        BIND(shutdown);
+
+        const ew_module_manifest_v1_t *d = descriptor();
+        CHECK(d && d->abi_version == EW_MODULE_SDK_ABI_VERSION && d->struct_size == sizeof(*d));
+        CHECK(d->capabilities == (EW_CAP_OBSERVE | EW_CAP_CONFIG_IPC));
+        CHECK(d->module_id && d->module_version && d->license_spdx && d->target_bundle_id);
+        printf("{\"pid\":%d,\"abiVersion\":%u,\"moduleId\":\"%s\",\"version\":\"%s\","
+               "\"license\":\"%s\",\"target\":\"%s\",\"capabilities\":%llu", getpid(), d->abi_version,
+               d->module_id, d->module_version, d->license_spdx, d->target_bundle_id, d->capabilities);
+        ew_host_context_v1_t ctx = {EW_MODULE_SDK_ABI_VERSION, sizeof(ctx), getpid(), getuid(),
+                                    d->target_bundle_id, argv[0], d->capabilities};
+        EXPECT(init(NULL), EW_ERR_INVALID_ARG);
+        check_short_context(init);
+        ew_host_context_v1_t bad = ctx;
+        bad.abi_version++;
+        EXPECT(init(&bad), EW_ERR_ABI_MISMATCH);
+        bad = ctx;
+        bad.struct_size--;
+        EXPECT(init(&bad), EW_ERR_ABI_MISMATCH);
+        bad = ctx;
+        bad.host_pid = 0;
+        EXPECT(init(&bad), EW_ERR_INVALID_ARG);
+        bad = ctx;
+        const char *targets[] = {NULL, "", "*", "com.extensionworkbench.OtherFixture"};
+        for (size_t i = 0; i < sizeof(targets) / sizeof(*targets); ++i) {
+            bad.target_bundle_id = targets[i];
+            EXPECT(init(&bad), EW_ERR_INVALID_ARG);
+        }
+        bad = ctx;
+        bad.granted_capabilities = EW_CAP_OBSERVE;
+        EXPECT(init(&bad), EW_ERR_CAPABILITY_DENIED);
+        bad.granted_capabilities = EW_CAP_CONFIG_IPC;
+        EXPECT(init(&bad), EW_ERR_CAPABILITY_DENIED);
+        EXPECT(enable(NULL), EW_ERR_NOT_INITIALIZED);
+        EXPECT(configure(hot), EW_ERR_NOT_INITIALIZED);
+        snapshot(status, "before");
+
+        EXPECT(init(&ctx), EW_OK);
+        EXPECT(init(&ctx), EW_ERR_ALREADY_INITIALIZED);
+        EXPECT(enable(boot), EW_OK);
+        EXPECT(enable(hot), EW_ERR_ALREADY_ENABLED);
+        snapshot(status, "enabled");
+        EXPECT(configure(hot), EW_OK);
+        snapshot(status, "configured");
+        char buf[2048];
+        EXPECT(status(buf, 1), EW_ERR_BUFFER_TOO_SMALL);
+        EXPECT(probe(challenge, buf, sizeof(buf)), EW_OK);
+        printf(",\"probe\":%s", buf);
+        EXPECT(disable(), EW_OK);
+        EXPECT(disable(), EW_OK);
+        snapshot(status, "disabled");
+        EXPECT(enable(NULL), EW_OK);
+        EXPECT(unload(), EW_OK);
+        EXPECT(unload(), EW_OK);
+        EXPECT(shutdown(), EW_OK);
+        snapshot(status, "unloaded");
+
+        // Reinitialize the same image, including a forward-compatible context tail.
+        struct { ew_host_context_v1_t v1; uint64_t extra; } extended = {ctx, 0};
+        extended.v1.struct_size = sizeof(extended);
+        extended.v1.granted_capabilities |= UINT64_C(1) << 63;
+        EXPECT(init(&extended.v1), EW_OK);
+        EXPECT(enable(NULL), EW_OK);
+        snapshot(status, "reinitialized");
+        EXPECT(configure(boot), EW_OK);
+        EXPECT(shutdown(), EW_OK);
+        snapshot(status, "shutdown");
+        CHECK(descriptor() == d && strcmp(d->license_spdx, "MPL-2.0") == 0);
+        EXPECT(dlclose(h), 0);
+        // Swift images can stay resident. A successful close alone does not prove unmapping.
+        void *resident = dlopen(argv[1], RTLD_NOLOAD | RTLD_LOCAL);
+        printf(",\"residentAfterClose\":%s}\n", resident ? "true" : "false");
+        if (resident) EXPECT(dlclose(resident), 0);
+    }
+    return 0;
 }
 '''
 
@@ -395,8 +489,8 @@ class SDKV1HooksAndCrashGuardTests(unittest.TestCase):
                 self.assertEqual(rep["faultCount"], 1)
                 self.assertEqual(rep["postFaultHealthy"], 42)
 
-    @unittest.skipUnless(sys.platform == "darwin", "macOS native dlclose and Swift ABI test")
-    def test_pure_c_sdk_dylib_zero_objc_classes_clean_dlclose_and_swift_plugin_abi(self):
+    @unittest.skipUnless(sys.platform == "darwin", "macOS native dlclose test")
+    def test_pure_c_sdk_dylib_zero_objc_classes_clean_dlclose(self):
         with tempfile.TemporaryDirectory(prefix="ew-sdk-v1-abi-") as tmpdir:
             tmp = Path(tmpdir)
             # 1. Pure C dylib with ew_hooks.c + ew_crash_guard.c -> zero ObjC classes + dlclose=0 + RTLD_NOLOAD=NULL.
@@ -421,25 +515,10 @@ class SDKV1HooksAndCrashGuardTests(unittest.TestCase):
             cs_mod_v = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(mod_dylib)], capture_output=True, text=True, timeout=15)
             self.assertEqual(cs_mod_v.returncode, 0, cs_mod_v.stdout + cs_mod_v.stderr)
 
-            # 2. Swift arm64e plugin build + codesign --verify --strict.
-            swift_out = tmp / "swift-out"
-            b_sw = subprocess.run(
-                ["make", "-C", str(SWIFT_EXAMPLE_DIR), f"OUT_DIR={swift_out}"],
-                capture_output=True, text=True, timeout=90,
-            )
-            self.assertEqual(b_sw.returncode, 0, b_sw.stdout + b_sw.stderr)
-            sw_dylib = (swift_out / "libew_swift_observer_arm64e.dylib").resolve()
-            self.assertTrue(sw_dylib.is_file())
-            f_sw = subprocess.run(["/usr/bin/file", str(sw_dylib)], capture_output=True, text=True, timeout=10)
-            self.assertIn("arm64e", f_sw.stdout)
-            cs_sw = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--verbose=2", str(sw_dylib)], capture_output=True, text=True, timeout=10)
-            self.assertEqual(cs_sw.returncode, 0, cs_sw.stdout + cs_sw.stderr)
-
-            # 3. Live dlopen/dlclose + Swift ABI lifecycle on arm64e when enabled, else arm64.
+            # 2. Live dlopen/dlclose on arm64e when enabled, else arm64.
             exec_arch = "arm64e" if _can_execute_arm64e() else "arm64"
             if exec_arch == "arm64e":
                 exec_pure_c = mod_dylib
-                exec_swift = sw_dylib
             else:
                 exec_pure_c = tmp / "libpure_c_arm64.dylib"
                 cc_mod64 = subprocess.run([
@@ -451,15 +530,6 @@ class SDKV1HooksAndCrashGuardTests(unittest.TestCase):
                 ], capture_output=True, text=True, timeout=60)
                 self.assertEqual(cc_mod64.returncode, 0, cc_mod64.stdout + cc_mod64.stderr)
                 subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(exec_pure_c)], check=True)
-
-                exec_swift = (swift_out / "libew_swift_observer_arm64.dylib").resolve()
-                cc_sw64 = subprocess.run([
-                    "xcrun", "--sdk", "macosx", "swiftc", "-target", "arm64-apple-macos14.0",
-                    "-O", "-emit-library", "-I", str(SDK_INCLUDE), "-Xcc", f"-I{SDK_INCLUDE}",
-                    str(SWIFT_EXAMPLE_DIR / "SwiftObserverModule.swift"), "-o", str(exec_swift),
-                ], capture_output=True, text=True, timeout=90)
-                self.assertEqual(cc_sw64.returncode, 0, cc_sw64.stdout + cc_sw64.stderr)
-                subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", "--identifier", "com.macfoundry.example.swift-observer", str(exec_swift)], check=True)
 
             harness_c = tmp / "dlclose_harness.c"
             harness_bin = tmp / f"dlclose_harness_{exec_arch}"
@@ -478,16 +548,79 @@ class SDKV1HooksAndCrashGuardTests(unittest.TestCase):
             self.assertEqual(dl_rep["dlcloseReturn"], 0)
             self.assertFalse(dl_rep["stillResident"])
 
-            chal = "swift-" + secrets.token_hex(12)
-            r_sw = subprocess.run([str(harness_bin), "swift-abi", str(exec_swift), chal], capture_output=True, text=True, timeout=15)
-            self.assertEqual(r_sw.returncode, 0, r_sw.stdout + r_sw.stderr)
-            sw_rep = json.loads(r_sw.stdout.strip())
-            self.assertEqual(sw_rep["moduleId"], "com.macfoundry.example.swift-observer")
-            self.assertEqual(sw_rep["statusEnabled"]["state"], "enabled")
-            self.assertEqual(sw_rep["statusEnabled"]["metrics"]["configureCount"], 1)
-            self.assertEqual(sw_rep["statusDisabled"]["state"], "disabled")
-            self.assertEqual(sw_rep["probe"]["challenge"], chal)
-            self.assertEqual(sw_rep["probe"]["language"], "swift")
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Swift ABI v1 C host test")
+    def test_swift_observer_abi_v1_lifecycle(self):
+        manifest = json.loads((SWIFT_EXAMPLE_DIR / "module.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="ew-swift-abi-") as tmpdir:
+            tmp = Path(tmpdir)
+            # Build in a clean copy so a stale local artifact cannot satisfy entryDylib.
+            example = shutil.copytree(SWIFT_EXAMPLE_DIR, tmp / "swift_observer",
+                                      ignore=shutil.ignore_patterns("build"))
+            exec_arch = "arm64e" if _can_execute_arm64e() else "arm64"
+            for arch in ("arm64e", "arm64"):
+                flags = [] if arch == "arm64e" else ["ARCH=arm64"]
+                build = subprocess.run([
+                    "make", "-C", str(example), f"SDK_INCLUDE={SDK_INCLUDE}", *flags, "verify",
+                ], capture_output=True, text=True, timeout=90)
+                self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+                dylib = (example / manifest["entryDylib"] if arch == "arm64e" else
+                         example / "build/libew_swift_observer_arm64.dylib")
+                self.assertTrue(dylib.is_file(), dylib)
+                self.assertEqual(subprocess.check_output(["/usr/bin/lipo", "-archs", str(dylib)], text=True).strip(), arch)
+                sections = subprocess.check_output(["/usr/bin/otool", "-l", str(dylib)], text=True)
+                self.assertNotIn("__objc_classlist", sections)
+                if arch == exec_arch:
+                    break
+
+            src = tmp / "swift_host.c"
+            host = tmp / "swift_host"
+            src.write_text(SWIFT_ABI_HARNESS_C, encoding="utf-8")
+            subprocess.run([
+                "xcrun", "--sdk", "macosx", "clang", "-arch", exec_arch,
+                "-mmacosx-version-min=14.0", "-Wall", "-Wextra", "-Werror", "-O2",
+                f"-I{SDK_INCLUDE}", str(src), "-o", str(host),
+            ], check=True, timeout=30)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(host)],
+                           check=True, timeout=15)
+            challenge = "swift-" + secrets.token_hex(12)
+            boot, hot = '{"note":"boot"}', '{"note":"hot update"}'
+            run = subprocess.run([str(host), str(dylib), challenge, boot, hot],
+                                 capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            first, second = map(json.loads, run.stdout.splitlines())
+            self.assertEqual(first["pid"], second["pid"])
+            self.assertCountEqual(manifest["capabilities"], ["observe", "config_ipc"])
+            for report in (first, second):
+                self.assertEqual(report["abiVersion"], manifest["abiVersion"])
+                self.assertEqual(report["moduleId"], manifest["id"])
+                self.assertEqual(report["version"], manifest["version"])
+                self.assertEqual(report["license"], manifest["license"])
+                self.assertEqual([report["target"]], [t["bundleId"] for t in manifest["targets"]])
+                probe = report["probe"]
+                self.assertEqual(probe["challenge"], challenge)
+                self.assertEqual(probe["language"], "swift")
+                self.assertEqual(probe["moduleId"], manifest["id"])
+                self.assertEqual(probe["modulePid"], report["pid"])
+                self.assertTrue(probe["initialized"] and probe["enabled"])
+                for step, state, size in (
+                    ("before", "uninitialized", 0), ("enabled", "enabled", len(boot)),
+                    ("configured", "enabled", len(hot)), ("disabled", "disabled", len(hot)),
+                    ("unloaded", "uninitialized", 0), ("reinitialized", "enabled", 0),
+                    ("shutdown", "uninitialized", 0),
+                ):
+                    self.assertEqual(report[step]["state"], state, step)
+                    metrics = report[step]["metrics"]
+                    self.assertEqual(metrics["configBytes"], size, step)
+                    target = "" if state == "uninitialized" else report["target"]
+                    self.assertEqual(metrics["boundTarget"], target, step)
+                before = report["before"]["metrics"]
+                for step, counter, delta in (
+                    ("enabled", "initCount", 1), ("enabled", "enableCount", 1),
+                    ("configured", "configureCount", 1), ("disabled", "disableCount", 1),
+                    ("unloaded", "disableCount", 2), ("unloaded", "unloadCount", 1),
+                    ("shutdown", "unloadCount", 2),
+                ):
+                    self.assertEqual(report[step]["metrics"][counter], before[counter] + delta, step)
 
 
 if __name__ == "__main__":
