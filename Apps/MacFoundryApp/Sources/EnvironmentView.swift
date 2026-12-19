@@ -19,14 +19,16 @@ struct EnvironmentView: View {
 
     @ViewBuilder
     private var readinessBanner: some View {
-        let envReady = store.doctor?.environmentReady ?? false
-        let allReady = store.doctor?.ready ?? false
+        let serviceUnknown = store.status?.launchctl.isUnknown == true
+        let envReady = !serviceUnknown && store.doctor?.environmentReady == true
+        let allReady = !serviceUnknown && store.doctor?.ready == true
         HStack(spacing: 12) {
             Image(systemName: allReady ? "checkmark.seal.fill" : (envReady ? "checkmark.shield.fill" : "exclamationmark.triangle.fill"))
                 .font(.system(size: 26))
                 .foregroundStyle(allReady ? Color.green : (envReady ? Color.blue : Color.orange))
             VStack(alignment: .leading, spacing: 3) {
-                Text(allReady ? "Environment & Admission Ready / 环境与准入已就绪" : (envReady ? "Host Environment Ready (Service Disabled) / 环境已就绪（待启用）" : "Environment Setup Required / 环境尚未就绪"))
+                Text(serviceUnknown ? "Service Status Unknown / 服务状态未知" :
+                    (allReady ? "Environment & Admission Ready / 环境与准入已就绪" : (envReady ? "Host Environment Ready (Service Disabled) / 环境已就绪（待启用）" : "Environment Setup Required / 环境尚未就绪")))
                     .font(.headline)
                 if let doc = store.doctor {
                     let passCount = doc.checks.filter { $0.ok }.count

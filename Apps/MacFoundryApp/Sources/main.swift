@@ -78,7 +78,7 @@ private func runParserSelfTest(path: String) -> Int32 {
             "policyHideDebounceMs": policy?.hideDebounceMs ?? -1,
             "moduleCount": moduleList?.modules.count ?? 0,
             "synthesizedLegacyModuleCount": synthesized.count,
-            "rollbackVerified": rollback?.rolledBack ?? false,
+            "rollbackVerified": rollback.map { $0.verificationFailure == nil } ?? false,
             "rollbackStepCount": rollback?.steps.count ?? 0,
         ]
         let out = try JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys])

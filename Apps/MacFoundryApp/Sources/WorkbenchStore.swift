@@ -38,10 +38,11 @@ final class WorkbenchStore: ObservableObject {
     @Published var lastUpdated: Date? = nil
     @Published var isStale: Bool = true
     @Published var banner: BannerNotice? = nil
-    @Published var lastRollbackReport: RollbackReport? = nil
+    @Published private(set) var lastRollbackReport: RollbackReport? = nil
+    @Published private(set) var rollbackNotice: BannerNotice? = nil
     @Published var showRollbackConfirm: Bool = false
     @Published var showRollbackResult: Bool = false
-    @Published var safeModeTriggered: Bool = false
+    @Published private(set) var safeModeTriggered: Bool = false
 
     @Published var pendingApprovalModule: ModuleDescriptor? = nil
     @Published var pendingApprovalTarget: String? = nil
@@ -165,8 +166,13 @@ final class WorkbenchStore: ObservableObject {
         }
         failedParts.subtract(parts)
         failedParts.formUnion(failures)
-        isStale = !failedParts.isEmpty || !pendingParts.isEmpty
-        if !isStale && status?.windowStreamReady == true { safeModeTriggered = false }
+        isStale = !failedParts.isEmpty || !pendingParts.isEmpty || status?.launchctl.isUnknown == true
+        if safeModeTriggered, let issue = rollbackStatusIssue {
+            safeModeTriggered = false
+            let notice = rollbackFailureNotice(issue)
+            if banner?.id == rollbackNotice?.id { banner = notice }
+            rollbackNotice = notice
+        }
         badgeState = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: safeModeTriggered, isStale: isStale)
         if !errors.isEmpty && !silent { banner = BannerNotice(severity: .warning, title: "Partial Refresh Warning", detail: errors.joined(separator: " · ")) }
         onStateChanged?()
@@ -224,25 +230,59 @@ final class WorkbenchStore: ObservableObject {
         await refreshAfterAction([.status, .doctor, .modules])
     }
 
+    private var rollbackStatusIssue: String? {
+        guard !failedParts.contains(.status), let status else { return "Could not refresh service status after rollback." }
+        guard !status.launchctl.isUnknown, let loaded = status.launchctl.loaded else {
+            return "launchctl.loaded=unknown · \(status.launchctl.rawError ?? "Service state unavailable")"
+        }
+        if let code = status.exitCode, code != 0 { return "Service status exitCode=\(code)" }
+        if status.admission.corrupt { return "Gate 1 status is corrupt." }
+        if loaded || status.daemon.loaded || status.admission.envOptIn || status.plistExists == true {
+            return "Current status: launchctl.loaded=\(loaded), daemon.loaded=\(status.daemon.loaded), " +
+                "env_opt_in=\(status.admission.envOptIn), plistExists=\(status.plistExists.map(String.init) ?? "unknown")"
+        }
+        return nil
+    }
+
+    private func rollbackFailureNotice(_ detail: String) -> BannerNotice {
+        BannerNotice(severity: .error, title: "Rollback Not Verified / 回滚未确认", detail: detail)
+    }
+
     func executeEmergencyRollback() async {
+        guard !isPerformingAction else { return }
         isPerformingAction = true
         defer { isPerformingAction = false }
-        let res = await bridge.rollbackService()
-        switch res {
+        showRollbackResult = false
+        lastRollbackReport = nil
+        rollbackNotice = nil
+        banner = nil
+        if safeModeTriggered {
+            safeModeTriggered = false
+            badgeState = EwctlBridge.computeBadgeState(doctor: doctor, status: status, safeModeTriggered: false, isStale: isStale)
+            onStateChanged?()
+        }
+
+        let result = await bridge.rollbackService()
+        await refreshAfterAction([.status, .modules])
+        switch result {
         case .success(let report):
             lastRollbackReport = report
-            safeModeTriggered = true
-            showRollbackResult = true
-            banner = BannerNotice(
-                severity: report.rolledBack ? .success : .warning,
-                title: report.rolledBack ? "Safe Mode Active — Rollback Complete" : "Rollback Completed With Warnings",
-                detail: "Gate 1 disabled (env_opt_in=false), LaunchAgent unloaded, Dock health checked."
-            )
-        case .failure(let err):
-            safeModeTriggered = true
-            banner = BannerNotice(severity: .error, title: "Rollback Error", detail: err.localizedDescription)
+            if let issue = rollbackStatusIssue {
+                rollbackNotice = rollbackFailureNotice(issue)
+            } else {
+                safeModeTriggered = true
+                badgeState = .safeMode
+                rollbackNotice = BannerNotice(severity: .success, title: "Emergency Rollback Verified / 应急回滚已验证",
+                                              detail: "Gate 1 is off, the daemon is stopped and the LaunchAgent plist is absent." +
+                                                  (report.dockRecoveryAttempted == true ? " Dock responsiveness verified after recovery." : ""))
+            }
+        case .failure(let failure):
+            lastRollbackReport = failure.report
+            rollbackNotice = rollbackFailureNotice(failure.detail)
         }
-        await refreshAfterAction([.status, .modules])
+        banner = rollbackNotice
+        showRollbackResult = lastRollbackReport != nil
+        onStateChanged?()
     }
 
     var moduleCommandsDisabled: Bool { isPerformingAction || !supportsModuleSubcommands }

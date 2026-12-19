@@ -198,11 +198,19 @@ struct DoctorReport: Codable, Equatable, Sendable {
 // MARK: - ewctl status --json
 
 struct LaunchctlStatus: Codable, Equatable, Sendable {
-    let loaded: Bool
+    let loaded: Bool?
     let pid: Int?
     let lastExitCode: JSONValue?
     let state: String?
     let rawError: String?
+
+    var isUnknown: Bool { loaded == nil || state == "unknown" }
+
+    var displayValue: String {
+        if isUnknown { return "Unknown" }
+        if loaded == false { return "Stopped" }
+        return pid.map { "PID \($0)" } ?? "Loaded"
+    }
 }
 
 struct ObserverStreamStatus: Codable, Equatable, Sendable {
@@ -345,7 +353,7 @@ struct ServiceStatusReport: Codable, Equatable, Sendable {
     let exitCode: Int?
     let modulesRevision: String?
 
-    var serviceResident: Bool { launchctl.loaded && daemon.loaded && admission.envOptIn }
+    var serviceResident: Bool { !launchctl.isUnknown && launchctl.loaded == true && daemon.loaded && admission.envOptIn }
 
     var windowStreamReady: Bool {
         guard serviceResident, daemon.windowStreamReady == true, let stream = daemon.observer,
@@ -401,13 +409,46 @@ struct PolicyReport: Codable, Equatable, Sendable {
 
 // MARK: - ewctl rollback --json
 
-struct RollbackStep: Codable, Identifiable, Equatable, Sendable {
+struct RollbackStep: Codable, Equatable, Sendable {
     let step: String
     let ok: Bool
     let error: String?
+    let exitCode: Int?
+    let skipped: Bool?
+    let existed: Bool?
+    let restored: Bool?
+    let health: [String: JSONValue]?
     let dockPid: Int?
+    let result: [String: JSONValue]?
 
-    var id: String { step }
+    var failure: String? {
+        if let error, !error.isEmpty { return "\(step): \(error)" }
+        if skipped == true { return "\(step): skipped" }
+        if restored == true { return "\(step): restored" }
+        if let exitCode, exitCode != 0 { return "\(step): exitCode=\(exitCode)" }
+        guard ok else { return "\(step): ok=false" }
+        guard step == "stop_daemon" else { return nil }
+        guard let result else { return "\(step): missing result" }
+        if let error = result["error"], error != .null, error != .string("") { return "\(step): \(error.displayString)" }
+        func mismatch(_ key: String) -> String { "\(step): \(key)=\(result[key]?.displayString ?? "unknown")" }
+        guard result["exitCode"] == .int(0) else { return mismatch("exitCode") }
+        guard result["stopped"] == .bool(true) else { return mismatch("stopped") }
+        guard result["processExited"] == .bool(true) else { return mismatch("processExited") }
+        guard result["fridaCacheLeftovers"] == .array([]) else { return mismatch("fridaCacheLeftovers") }
+
+        // Match stop_succeeded: an absent service has an explicit null, not a synthetic zero.
+        switch result["bootoutCalled"] {
+        case .bool(true):
+            guard result["bootoutExitCode"] == .int(0) else { return mismatch("bootoutExitCode") }
+        case .bool(false):
+            guard result["bootoutExitCode"] == .null else { return mismatch("bootoutExitCode") }
+            guard result["absenceConfirmed"] == .bool(true) else { return mismatch("absenceConfirmed") }
+            guard result["wasLoaded"] == .bool(false) else { return mismatch("wasLoaded") }
+            if let pid = result["previousPid"], pid != .null { return mismatch("previousPid") }
+        default: return mismatch("bootoutCalled")
+        }
+        return nil
+    }
 }
 
 struct RollbackReport: Codable, Equatable, Sendable {
@@ -416,14 +457,82 @@ struct RollbackReport: Codable, Equatable, Sendable {
     let rolledBackAtUTC: String?
     let rolledBack: Bool
     let exitCode: Int?
+    let error: String?
+    let unloadPending: Bool?
     let label: String?
     let envOptInAfter: Bool?
     let daemonExited: Bool?
     let plistRemoved: Bool?
     let dockPid: Int?
+    let dockHealth: [String: JSONValue]?
     let dockRecoveryAttempted: Bool?
+    let dockRecovery: [String: JSONValue]?
     let fridaCacheLeftovers: [String]?
     let steps: [RollbackStep]
+
+    var auditSummary: String {
+        "rolledBack=\(rolledBack) · exitCode=\(exitCode.map(String.init) ?? "unknown") · " +
+        "envOptInAfter=\(envOptInAfter.map(String.init) ?? "unknown") · " +
+        "daemonExited=\(daemonExited.map(String.init) ?? "unknown") · plistRemoved=\(plistRemoved.map(String.init) ?? "unknown")"
+    }
+
+    var verificationFailure: String? {
+        if let error, !error.isEmpty { return error }
+        if let command, command != "rollback" { return "Unexpected command: \(command)" }
+        var stop: RollbackStep?
+        var healthCheck: RollbackStep?
+        var recovery: RollbackStep?
+        for step in steps {
+            switch step.step {
+            case "stop_daemon":
+                guard stop == nil else { return "Duplicate stop_daemon receipt" }
+                stop = step
+            case "dock_health_check":
+                guard healthCheck == nil else { return "Duplicate dock_health_check receipt" }
+                healthCheck = step
+                // Only this initial observation can be superseded by a later verified recovery.
+                if dockRecoveryAttempted == true && !step.ok && step.error == nil && step.skipped != true &&
+                    step.restored != true && (step.exitCode ?? 0) == 0 { continue }
+            case "bounded_dock_recovery":
+                guard healthCheck != nil, recovery == nil else { return "Unexpected bounded_dock_recovery" }
+                recovery = step
+            default: break
+            }
+            if let failure = step.failure { return failure }
+        }
+        guard rolledBack, exitCode == 0, envOptInAfter == false, daemonExited == true, plistRemoved == true else {
+            return auditSummary
+        }
+        guard let stop else { return "Missing stop_daemon receipt" }
+        if stop.result?["bootoutCalled"] == .bool(false), steps.contains(where: { $0.step == "remove_plist" && $0.existed == true }) {
+            return "stop_daemon: absence conflicts with existing plist"
+        }
+        if unloadPending == true { return "Dock unload pending (unloadPending=true)" }
+        if let leftovers = fridaCacheLeftovers, !leftovers.isEmpty { return "fridaCacheLeftovers: \(leftovers.joined(separator: ", "))" }
+        if dockRecoveryAttempted == true || dockRecovery != nil || recovery != nil {
+            guard dockRecoveryAttempted == true, let healthCheck, !healthCheck.ok,
+                  let dockPid, dockPid > 0, healthCheck.dockPid == dockPid,
+                  let dockHealth, healthCheck.health == dockHealth,
+                  dockHealth["responsive"] == .bool(false), dockHealth["axTrusted"] == .bool(true),
+                  dockHealth["axError"] == .int(-25204), (dockHealth["pid"] ?? .int(dockPid)) == .int(dockPid)
+            else { return "bounded_dock_recovery: initial Dock failure not confirmed" }
+            guard let dockRecovery, recovery?.result == dockRecovery, dockRecovery["signaledPid"] == .int(dockPid)
+            else { return "bounded_dock_recovery: missing or conflicting recovery receipt" }
+            guard dockRecovery["killExitCode"] == .int(0) else {
+                return "bounded_dock_recovery: killExitCode=\(dockRecovery["killExitCode"]?.displayString ?? "unknown")"
+            }
+            guard case .int(let pid) = dockRecovery["afterDockPid"], pid > 0,
+                  let final = dockRecovery["afterHealth"]?.objectValue, (final["pid"] ?? .int(pid)) == .int(pid),
+                  final["responsive"] == .bool(true), final["axTrusted"] == .bool(true), final["axError"] == .int(0)
+            else { return "bounded_dock_recovery: final Dock health not confirmed" }
+            return nil
+        }
+        if let dockHealth, dockHealth["responsive"] != .bool(true) { return "Dock responsiveness not confirmed" }
+        if let axError = dockHealth?["axError"], axError != .int(0) { return "Dock axError=\(axError.displayString)" }
+        if dockHealth?["axTrusted"] == .bool(false) { return "Dock AX not trusted" }
+        if let observed = healthCheck?.health, observed != dockHealth { return "Conflicting dock_health_check receipt" }
+        return nil
+    }
 }
 
 // MARK: - Milestone 6 ewctl list-modules --json (with backward-compatible target decoding)
