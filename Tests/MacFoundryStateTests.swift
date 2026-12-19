@@ -107,6 +107,19 @@ private final class StateSurface {
     func close() { window?.close(); window = nil }
 }
 
+@MainActor
+private func checkStatusMenu(_ delegate: WorkbenchAppDelegate) throws {
+    let menu = delegate.makeStatusMenu()
+    let commands = menu.items.filter { $0.action != nil || !$0.keyEquivalent.isEmpty }
+    let titles = commands.map(\.title)
+    try require(titles == ["Open MacFoundry Manager", "Safe Mode & Emergency Rollback...", "Refresh Status", "Quit MacFoundry"],
+                "Unexpected status menu commands: \(titles)")
+    let shortcuts = commands.map(\.keyEquivalent)
+    try require(shortcuts == ["o", "r", "", "q"], "Unexpected status menu shortcuts: \(shortcuts)")
+    try require(commands.allSatisfy { !$0.isHidden && $0.isEnabled && $0.action != nil && $0.target === delegate },
+                "Status menu commands must be visible and actionable")
+}
+
 @main
 struct MacFoundryStateTests {
     @MainActor
@@ -126,6 +139,8 @@ struct MacFoundryStateTests {
         try Data("first\n".utf8).write(to: logs.appendingPathComponent("own.log"))
         let reader = CountingTail()
         let store = WorkbenchStore(bridge: bridge, logReader: reader)
+        let delegate = WorkbenchAppDelegate(smokeOptions: SmokeOptions(), store: store)
+        try checkStatusMenu(delegate)
         let surface = try StateSurface(store: store)
         defer { store.stopAutoRefresh(); surface.close() }
         let mode = root.appendingPathComponent("mode")
@@ -137,9 +152,18 @@ struct MacFoundryStateTests {
         try require(!store.isStale && store.lastUpdated != nil && store.badgeState == .active, "initial actual Runtime stream was not ready")
         try require(store.doctor?.checks.isEmpty == false && store.policy?.excludeBundles.isEmpty == false && !store.modules.isEmpty,
                     "Retention cases require nonempty successful data")
+        try checkStatusMenu(delegate)
         try await surface.record("01-active", capture: true)
 
         let original = try JSONSerialization.jsonObject(with: Data(contentsOf: statusFile)) as! [String: Any]
+        var stopped = original
+        var launchctl = original["launchctl"] as! [String: Any]
+        launchctl["loaded"] = false
+        stopped["launchctl"] = launchctl
+        try writeStatus(stopped); await store.refreshStatus()
+        try require(store.status?.serviceResident == false, "Expected a nonresident service fixture")
+        try checkStatusMenu(delegate)
+
         let streamPatches: [[String: Any]] = [["censusCount": 0], ["connected": false], ["axTrusted": false], ["sourceGeneration": 0], ["censusGeneration": 999], ["censusAgeMs": 5001], ["ownerAppStart": NSNull()], ["censusAgeMs": NSNull()]]
         for (index, patch) in streamPatches.enumerated() {
             var data = original; var daemon = data["daemon"] as! [String: Any]; var observer = daemon["observer"] as! [String: Any]

@@ -117,6 +117,10 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             button.toolTip = "MacFoundry — \(store.badgeState.shortLabel) (\(store.badgeState.zhLabel))"
         }
 
+        item.menu = makeStatusMenu()
+    }
+
+    func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
         let header = NSMenuItem(title: "MacFoundry — \(store.badgeState.shortLabel) (\(store.badgeState.zhLabel))", action: nil, keyEquivalent: "")
         header.isEnabled = false
@@ -134,11 +138,6 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         openItem.target = self
         menu.addItem(openItem)
 
-        let isResident = store.status?.serviceResident == true
-        let toggleItem = NSMenuItem(title: isResident ? "Disable Dock Zero-Slot" : "Enable Dock Zero-Slot", action: #selector(menuQuickToggle), keyEquivalent: "t")
-        toggleItem.target = self
-        menu.addItem(toggleItem)
-
         let rollbackItem = NSMenuItem(title: "Safe Mode & Emergency Rollback...", action: #selector(menuSafeModeRollback), keyEquivalent: "r")
         rollbackItem.target = self
         menu.addItem(rollbackItem)
@@ -153,7 +152,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         quitItem.target = self
         menu.addItem(quitItem)
 
-        item.menu = menu
+        return menu
     }
 
     private func openMainWindow(activate: Bool) {
@@ -168,13 +167,6 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
     @objc private func menuOpenWindow() {
         openMainWindow(activate: true)
-    }
-
-    @objc private func menuQuickToggle() {
-        let enable = !(store.status?.serviceResident == true)
-        Task { @MainActor in
-            await store.toggleService(enable: enable)
-        }
     }
 
     @objc private func menuSafeModeRollback() {
