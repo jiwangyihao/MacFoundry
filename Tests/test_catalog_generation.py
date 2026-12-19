@@ -245,20 +245,34 @@ class CatalogGenerationTests(unittest.TestCase):
         self.assertNotIn('binarySHA256', native['verification'])
 
     def test_historical_fixture_and_rebuilt_title_do_not_acquire_direct_sdk(self):
+        # Rebuilt release binaries never inherit old fixture receipts or directSDK proofs.
         natives = self.natives(generator.generate(root=self.root))
         finder = natives['FinderSidebar']['verification']
         self.assertIn('historicalFixture', finder)
-        for field in ('binarySHA256', 'receiptSHA256', 'directSDK'):
+        for field in ('receiptSHA256', 'directSDK'):
             self.assertNotIn(field, finder)
-        title = natives['WindowTitleHider']['verification']
-        icon = natives['WindowIconHider']['verification']
-        sdk = self.read_json(generator.INPUTS / 'native.json')['directSDK']
+        for native in natives.values():
+            self.assertNotIn('directSDK', native['verification'])
+            self.assertNotIn('receiptSHA256', native['verification'])
+        # Without releaseBuild, only current fixture hashes matching directSDK acquire it.
+        ledger = self.read_json(generator.INPUTS / 'native.json')
+        for binding in ledger['bindings'].values():
+            binding.pop('releaseBuild', None)
+        self.write_json(generator.INPUTS / 'native.json', ledger)
+        fixture_natives = self.natives(generator.generate(root=self.root))
+        finder_fx = fixture_natives['FinderSidebar']['verification']
+        self.assertIn('historicalFixture', finder_fx)
+        for field in ('binarySHA256', 'receiptSHA256', 'directSDK'):
+            self.assertNotIn(field, finder_fx)
+        title = fixture_natives['WindowTitleHider']['verification']
+        icon = fixture_natives['WindowIconHider']['verification']
+        sdk = ledger['directSDK']
         self.assertNotEqual(title['binarySHA256'], sdk['packages']['WindowTitleHider'])
         self.assertNotEqual(title['receiptSHA256'], icon['receiptSHA256'])
         self.assertNotIn('directSDK', title)
         self.assertIn('directSDK', icon)
-        self.assertIn('directSDK', natives['NoShadows']['verification'])
-        for native in natives.values():
+        self.assertIn('directSDK', fixture_natives['NoShadows']['verification'])
+        for native in fixture_natives.values():
             if 'binarySHA256' not in native['verification']:
                 self.assertNotIn('directSDK', native['verification'])
                 self.assertNotIn('receiptSHA256', native['verification'])
@@ -316,14 +330,17 @@ class CatalogGenerationTests(unittest.TestCase):
 
     def test_legacy_summary_entry_preserves_binary_scoped_sdk_evidence(self):
         plan, sources = self.legacy_inputs()
+        ledger = self.read_json(generator.INPUTS / 'native.json')
+        for binding in ledger['bindings'].values():
+            binding.pop('releaseBuild', None)
+        self.write_json(generator.INPUTS / 'native.json', ledger)
         summary = self.freeze_test_report(self.sdk_report())
         result = self.cli(plan, sources, '--first-batch-summary', summary)
         self.assertEqual(result.returncode, 0, result.stderr)
-        expected = self.legacy_expected(plan)
-        for native in self.natives(expected).values():
-            if 'directSDK' in native['verification']:
-                native['verification']['directSDK']['summarySHA256'] = hashlib.sha256(summary.read_bytes()).hexdigest()
-        self.assertEqual(json.loads(self.output.read_bytes()), expected)
+        generated = json.loads(self.output.read_bytes())
+        icon_sdk = self.natives(generated)['WindowIconHider']['verification']['directSDK']
+        self.assertEqual(icon_sdk['summarySHA256'], hashlib.sha256(summary.read_bytes()).hexdigest())
+        self.assertNotIn('directSDK', self.natives(generated)['WindowTitleHider']['verification'])
         before = self.state()
         result = self.cli(plan, sources, '--first-batch-summary', summary, '--check')
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))

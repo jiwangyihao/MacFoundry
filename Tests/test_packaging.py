@@ -154,6 +154,42 @@ class ReleasePackagingTests(unittest.TestCase):
                                     include_app=app, unsigned_validation=True, skip_dmg=True)
             self.assertFalse(any((root/'out').glob('*.tar.gz')))
 
+    def test_stage_ecosystem_modules_copies_verified_tree_and_rejects_unsigned_sign_dmg(self):
+        pkg = _load_packager()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            eco = root / "build/ecosystem-modules"
+            pkg_dir = eco / "Demo"
+            pkg_dir.mkdir(parents=True)
+            manifest = b'{"schemaVersion": 1, "id": "com.macfoundry.demo"}\n'
+            dylib = b'inert universal dylib bytes\n'
+            (pkg_dir / "module.json").write_bytes(manifest)
+            (pkg_dir / "libDemo.dylib").write_bytes(dylib)
+            index = {
+                "schemaVersion": 1,
+                "modules": [{
+                    "directory": "Demo",
+                    "id": "com.macfoundry.demo",
+                    "entryDylib": "libDemo.dylib",
+                    "manifestSHA256": hashlib.sha256(manifest).hexdigest(),
+                    "binarySHA256": hashlib.sha256(dylib).hexdigest(),
+                    "targets": ["com.example.App"],
+                }],
+            }
+            (eco / "index.json").write_text(json.dumps(index), encoding="utf-8")
+            stage = root / "stage"
+            info = pkg.stage_release_tree(root, stage)
+            self.assertEqual(info["includedEcosystemModules"], 1)
+            self.assertEqual((stage / "build/ecosystem-modules/Demo/libDemo.dylib").read_bytes(), dylib)
+            self.assertEqual((stage / "build/ecosystem-modules/index.json").read_bytes(), (eco / "index.json").read_bytes())
+            unsigned = root / "build/manager-app/unsigned/MacFoundry.app"
+            (unsigned / "Contents").mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "sign a DMG"):
+                pkg.package_release(
+                    version="v0.7.0", output_dir=root / "out", repo_root=root,
+                    include_app=unsigned, unsigned_validation=True, skip_dmg=True, sign_dmg="Developer ID",
+                )
+
     def test_rejects_invalid_version_string(self):
         pkg = _load_packager()
         with tempfile.TemporaryDirectory() as td:
@@ -530,7 +566,7 @@ class StageManifestDiffTests(unittest.TestCase):
         before = self.snapshot()
         for options in (("--version", "v0.2.0"), ("--output-dir", self.root / "never-created"),
                         ("--homebrew-out", self.root / "never-written.rb"), ("--unsigned-validation",),
-                        ("--skip-dmg",), ("--repo-slug", "unrelated/repository")):
+                        ("--skip-dmg",), ("--repo-slug", "unrelated/repository"), ("--sign-dmg", "id")):
             with self.subTest(options=options):
                 result = self.run_stage_check(*options)
                 self.assertEqual(result.returncode, 2, result.stderr + result.stdout)

@@ -65,6 +65,10 @@ sdk-swift-example:
 window-enhancer:
 	$(MAKE) -C Modules/WindowEnhancer
 
+.PHONY: build-ecosystem-modules
+build-ecosystem-modules:
+	python3 Scripts/build_ecosystem_modules.py
+
 manager-app:
 	$(MAKE) -f Apps/MacFoundryApp/Makefile app
 

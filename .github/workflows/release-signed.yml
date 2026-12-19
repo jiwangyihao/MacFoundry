@@ -48,7 +48,7 @@ jobs:
         run: make verify-manager-app
 
       - name: Build the accompanying native components
-        run: make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer
+        run: make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer build-ecosystem-modules
 
       - name: Check the signed Manager catalog without repair
         id: app-catalog

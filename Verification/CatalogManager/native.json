@@ -48,7 +48,11 @@
     "history-D01-D31": {
       "directory": "FullscreenER",
       "group": "batch8-modules",
-      "sourceTest": "Tests/test_batch8_fullscreen_er.py"
+      "sourceTest": "Tests/test_batch8_fullscreen_er.py",
+      "releaseBuild": {
+        "manifestSHA256": "2b11b0e61c1ae44e83c53670e19c808628ed396bccc29fe26374d4f65ad35d4c",
+        "binarySHA256": "0d6dfa9b37edd69d5a5991ab00a3b9492c4b0b0e431f14ab22faa1c706d78531"
+      }
     },
     "history-D02": {
       "directory": "Afloat",
@@ -57,6 +61,10 @@
         "manifestSHA256": "9fc0850bd73fd102818b0ed756543e39deff98c8954cb4c3207cd452416c8289",
         "binarySHA256": "7b0b278ea1cf41075180c2d3a3606e66e1ad2d03f94cdaa3d0f65c2f1d3c39ec",
         "receipts": "batch3-modules"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "9fc0850bd73fd102818b0ed756543e39deff98c8954cb4c3207cd452416c8289",
+        "binarySHA256": "c148b91032e4904af6fb8120f7b865d1b8e794ed41bfc235e6abdaf213db87ef"
       }
     },
     "history-D03": {
@@ -66,12 +74,20 @@
         "manifestSHA256": "713c5768364b53ba801376bdb222dc846df11d37dc57a307ec9a6797034abbdd",
         "binarySHA256": "3653dee371350938a404ea6c2d97e037bc2d25e6c81a96b09d94f29e8effbd7a",
         "receipts": "batch3-modules"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "713c5768364b53ba801376bdb222dc846df11d37dc57a307ec9a6797034abbdd",
+        "binarySHA256": "c85d04e216842f2ad7f995ccd2f448dee7601966519b25ec3d0d904bda935449"
       }
     },
     "history-D10": {
       "directory": "BlurFocus",
       "group": "batch6-modules",
-      "sourceTest": "Tests/test_batch6_blurfocus.py"
+      "sourceTest": "Tests/test_batch6_blurfocus.py",
+      "releaseBuild": {
+        "manifestSHA256": "61796de00a2e31ce8488d6893c60d250829964f79549847a8136c5724965a0cc",
+        "binarySHA256": "9b8a7a5299693a98b262e64dae8fb2adf465f0317ae9e449e2833b1a5a656cb0"
+      }
     },
     "history-D18-D19": {
       "directory": "FinderSidebar",
@@ -79,12 +95,20 @@
       "fixture": {
         "manifestSHA256": "c0415e8231005aa1c2d84c49b7f45c46f9c804501c96fc7362b2d67aad6e0229",
         "binarySHA256": "064e173eb7d83682f1ada93ff87c6bb3621fbf79f8c3025ffb06e36f88eae302"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "bdca805eca1c9effba30e3b2ff933fe0ef96de1da5c5324f816f8d15965f74fb",
+        "binarySHA256": "644d4ea5e98bf4a052dba193512a5b06537ae064694d5dccae84c0c02e0ceeed"
       }
     },
     "history-D33": {
       "directory": "GlobalNoFullscreenButton",
       "group": "batch9-modules",
-      "sourceTest": "Tests/test_batch9_global_no_fullscreen_button.py"
+      "sourceTest": "Tests/test_batch9_global_no_fullscreen_button.py",
+      "releaseBuild": {
+        "manifestSHA256": "ae99dba31e8e167f1023e10b2e364484c1f661fc2027ca13b0b1221cd7165a76",
+        "binarySHA256": "b2f1e9c35f7e638291e8c283018606bb0f7c7f3dbadfe6fb6b0052bfb6537cc4"
+      }
     },
     "history-D34": {
       "directory": "WindowIconHider",
@@ -93,6 +117,10 @@
         "manifestSHA256": "065ac29339d40a2a40ae90c4eb8320518ae134ff2e066ca873ec8aee9a9a4c8f",
         "binarySHA256": "6b563a34513803d8f23a0d79d6327ae024680fa6d6a5b1a8406b0cff1fbc7231",
         "receipts": "classic-window-modules"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "065ac29339d40a2a40ae90c4eb8320518ae134ff2e066ca873ec8aee9a9a4c8f",
+        "binarySHA256": "fa87910fe3063d9c10f832efc3e1930472d587dfe9541ac2b382598cde6068d8"
       }
     },
     "history-D35": {
@@ -102,26 +130,46 @@
         "manifestSHA256": "66c8e64b2163c9316363ce495079d6114d5078c556a98d563cb10219d07202d8",
         "binarySHA256": "43ba34ef39214472086e47a11f666e742218f2d2c613881868989dbedbae73c4",
         "receipts": "classic-window-modules-WindowTitleHider"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "66c8e64b2163c9316363ce495079d6114d5078c556a98d563cb10219d07202d8",
+        "binarySHA256": "6879acb3784d7317e48885d213bc37448602df4285a5dd1a2adcea3e5620e120"
       }
     },
     "history-D36": {
       "directory": "Goodbye",
       "group": "batch5-modules",
-      "sourceTest": "Tests/test_batch5_goodbye.py"
+      "sourceTest": "Tests/test_batch5_goodbye.py",
+      "releaseBuild": {
+        "manifestSHA256": "121935d40e927ee12acd8887f1a9803701e237cf079f7b2a70f189dec44363a9",
+        "binarySHA256": "840162b2341238246b5cd028641df410d414a71771d02331a76d390d363966d7"
+      }
     },
     "history-D37-D38": {
       "directory": "GrayFocus",
       "group": "batch5-modules",
-      "sourceTest": "Tests/test_batch5_grayfocus.py"
+      "sourceTest": "Tests/test_batch5_grayfocus.py",
+      "releaseBuild": {
+        "manifestSHA256": "9259d2371f5795af9d67be4be56184f43de0cc6c9f4d2928bc24a9c0a7187cbb",
+        "binarySHA256": "a04a02bc56fe3211d9acd7e4e269c77af4092aad27248c417a1f04a200ef0378"
+      }
     },
     "history-D43": {
       "directory": "LightWin",
       "group": "batch8-modules",
-      "sourceTest": "Tests/test_batch8_light_win.py"
+      "sourceTest": "Tests/test_batch8_light_win.py",
+      "releaseBuild": {
+        "manifestSHA256": "0f41c0a8f31621baa62172546ac7ca607fdfb6b0dbf80c32b06b29c52b99ff12",
+        "binarySHA256": "b39aa8cd6d23b38112b32044993ab6b54ba7e52578ba463c34feed21f4d8450b"
+      }
     },
     "history-D44": {
       "directory": "MEMiniMe",
-      "group": "batch2-modules"
+      "group": "batch2-modules",
+      "releaseBuild": {
+        "manifestSHA256": "4d88b8b30002db73585c5255c43a51e6342d8ee14304f0d5a9be5378f3efc6e6",
+        "binarySHA256": "3aec9bca7815ffe995f006b33dd788195886fac3a8907f787a0bca58bf110af8"
+      }
     },
     "history-D47-D48": {
       "directory": "MoreMenu",
@@ -130,6 +178,10 @@
         "manifestSHA256": "6030df6a26ffb82753ec256325427631f31ea082af6f313da6bab5c61b4fd5cb",
         "binarySHA256": "3060aafb915d9d728c263ee416b1fa6fb4e355fc3864ca73c05d4cd8b9ee593a",
         "receipts": "batch3-modules"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "6030df6a26ffb82753ec256325427631f31ea082af6f313da6bab5c61b4fd5cb",
+        "binarySHA256": "29cfa6cc68a533713bc47cdbd6c91d3a258df90bf3513e77e61282ce2df950f2"
       }
     },
     "history-D54": {
@@ -139,17 +191,29 @@
         "manifestSHA256": "15facdc020e288373840440cda5d01e9d39ec8eda124e00021b9f56eeceaaa14",
         "binarySHA256": "5aa00a6def9bf55b89755ec6e24b4dd407e6e71b2cd72434dc27a6e4ec154850",
         "receipts": "classic-window-modules"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "15facdc020e288373840440cda5d01e9d39ec8eda124e00021b9f56eeceaaa14",
+        "binarySHA256": "f3a2169bf8096355e0ee72483bf400ad000f907f06ce61c2ab57b68fabdb9bff"
       }
     },
     "history-D58": {
       "directory": "NoTitleBarTerminal",
       "group": "batch6-modules",
-      "sourceTest": "Tests/test_batch6_notitlebar_terminal.py"
+      "sourceTest": "Tests/test_batch6_notitlebar_terminal.py",
+      "releaseBuild": {
+        "manifestSHA256": "b20f029b38562a8cfdcf8d81da8d2d641b0a17ff2986c72d207445443ccdbdec",
+        "binarySHA256": "e262cdd4cfe9002115f86d2c2241addb1c6ee44c8661af83bf73838cb634ad6d"
+      }
     },
     "history-D60": {
       "directory": "PDFExcerpt",
       "group": "batch10-modules",
-      "sourceTest": "Tests/test_batch10_pdf_excerpt.py"
+      "sourceTest": "Tests/test_batch10_pdf_excerpt.py",
+      "releaseBuild": {
+        "manifestSHA256": "0dc999c118712ff8d30aca6d7941c6e47be73ba1348035b2d9ac35c21cf59cae",
+        "binarySHA256": "30fb189a59e490486da498fcbc0d266e80204b2b9137ecc79952732101fcd79b"
+      }
     },
     "history-D63": {
       "directory": "PreviewNoSidebar",
@@ -157,12 +221,20 @@
       "fixture": {
         "manifestSHA256": "f5dabacffcbb88350fb91ac351f954223691be999136589093d03a60c7a88693",
         "binarySHA256": "ef6eda87c29f43b30031a9440cf6f1d3817dcc225ffccff6a214d9e5669da1b5"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "f5dabacffcbb88350fb91ac351f954223691be999136589093d03a60c7a88693",
+        "binarySHA256": "85110e270b9de78a8f4dbd3c2ed88f20a6e47b7e5c19731d11b9edc1e1009b78"
       }
     },
     "history-D67": {
       "directory": "ScrollbarsOnTheLeft",
       "group": "batch6-modules",
-      "sourceTest": "Tests/test_batch6_scrollbars_left.py"
+      "sourceTest": "Tests/test_batch6_scrollbars_left.py",
+      "releaseBuild": {
+        "manifestSHA256": "1250225c8d9a67543b9537f69b1b14d0e85650f61817f6e83ba7e7cbcfc0b4df",
+        "binarySHA256": "15eb512e8248e250b29e3f6903f9716746b31493679bf5faf69a3966a779b22f"
+      }
     },
     "history-D73": {
       "directory": "TerminalCopyOnSelect",
@@ -170,35 +242,63 @@
       "fixture": {
         "manifestSHA256": "f05c91cc0573ec4173695092baa504f62009ec6d200f630ef93872b05d694fef",
         "binarySHA256": "72787391a4bf47fba265727d47855ba4c0ef78c452b60654897a021787514b13"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "f05c91cc0573ec4173695092baa504f62009ec6d200f630ef93872b05d694fef",
+        "binarySHA256": "76e705623e35823485f85bc2c3f5c40e4d165a00b041d07efd5643b5c833c8ca"
       }
     },
     "history-D78": {
       "directory": "WinBuddy",
-      "group": "batch2-modules"
+      "group": "batch2-modules",
+      "releaseBuild": {
+        "manifestSHA256": "19bc95918b15b5821a19f89b949dd4aec054c71a2255aac76a1e36fb4e1e19dd",
+        "binarySHA256": "0df591f24f7d36b07ca3853ab53db10a307bb001a0794dac07b1e57889a2ea35"
+      }
     },
     "history-D80": {
       "directory": "ZestyWin",
       "group": "batch5-modules",
-      "sourceTest": "Tests/test_batch5_zestywin.py"
+      "sourceTest": "Tests/test_batch5_zestywin.py",
+      "releaseBuild": {
+        "manifestSHA256": "e56845fc202dd2352587074eac16d4ffc842d9d0b31222a18bbefa11d29be173",
+        "binarySHA256": "fc338709d83d5796ebc150f7fd9698f53ebb6daf051d6444c558cd58ad9db27f"
+      }
     },
     "history-03fc3c4d5abbf171": {
       "directory": "FFS",
       "group": "batch5-modules",
-      "sourceTest": "Tests/test_batch5_ffs.py"
+      "sourceTest": "Tests/test_batch5_ffs.py",
+      "releaseBuild": {
+        "manifestSHA256": "7fd4e6491a9cc82bf0a1b562535af8315ca4a1575fd570460606698cccf61b28",
+        "binarySHA256": "a25f80ed2c03a5f71249b114bc7a4332ed6804e913c3390a5687be758b523752"
+      }
     },
     "history-82f6f6e4fa7a9a14": {
       "directory": "TrafficLightsDisabler",
       "group": "batch7-modules",
-      "sourceTest": "Tests/test_batch7_traffic_lights_disabler.py"
+      "sourceTest": "Tests/test_batch7_traffic_lights_disabler.py",
+      "releaseBuild": {
+        "manifestSHA256": "d2411d68d41200f25ea1cdfacb71da4a892a90e1216d9dd7f423fcbc2f5bb99b",
+        "binarySHA256": "526aea040aefd703971eaaf674c253ec3656df809864feb824433b22f4c03a30"
+      }
     },
     "history-477e1042a6b8b346": {
       "directory": "LessWidgets",
-      "group": "batch2-modules"
+      "group": "batch2-modules",
+      "releaseBuild": {
+        "manifestSHA256": "5212bb91d184f7b98f12f65d8a1a530e2cae44ccb5885b0926f6e440e8780070",
+        "binarySHA256": "c1f1b1478dc2bc55965a394e308ca7dc4e7843da688bea49267b091b0bb36892"
+      }
     },
     "history-98c7e854805c08c2": {
       "directory": "Menufela",
       "group": "batch7-modules",
-      "sourceTest": "Tests/test_batch7_menufela.py"
+      "sourceTest": "Tests/test_batch7_menufela.py",
+      "releaseBuild": {
+        "manifestSHA256": "598d6100592b6457bf5f8e264195631a9742f58b39638d9bd595a62ff8b2489d",
+        "binarySHA256": "d436fb5110ea2577d394c62ea92531949d1a1f4bbabf05b848f19bee148a1d37"
+      }
     },
     "history-06860af5a1fc771f": {
       "directory": "MenuFinder",
@@ -207,46 +307,82 @@
         "manifestSHA256": "9514d1aa66cc3694b85d0154b3b9bb9f599427647127f27a64cef7e280d6952e",
         "binarySHA256": "da16c2b20830e847619b7e5b9cbc690002b92e9917d69477f4f233075219fbaf",
         "receipts": "batch3-modules"
+      },
+      "releaseBuild": {
+        "manifestSHA256": "9514d1aa66cc3694b85d0154b3b9bb9f599427647127f27a64cef7e280d6952e",
+        "binarySHA256": "51ccdd7b66f1a70fea3220d4284aaa408202c83cc212c42423897797746a29be"
       }
     },
     "history-032e48535ffdafac": {
       "directory": "QTXAutoPlayFullscreen",
       "group": "batch11-modules",
-      "sourceTest": "Tests/test_batch11_qtx_auto_play_fullscreen.py"
+      "sourceTest": "Tests/test_batch11_qtx_auto_play_fullscreen.py",
+      "releaseBuild": {
+        "manifestSHA256": "ee66d586881985e4bd8da68788983c2facdf36715636995a6c115db413c85730",
+        "binarySHA256": "d6ce30f4ffc4f5b669d982cc37e91acf447d7f717b3e28c0dfceef314ecd3446"
+      }
     },
     "history-dd8ab0fe9c3e05e2": {
       "directory": "LegacyFullScreen",
       "group": "batch8-modules",
-      "sourceTest": "Tests/test_batch8_legacy_fullscreen.py"
+      "sourceTest": "Tests/test_batch8_legacy_fullscreen.py",
+      "releaseBuild": {
+        "manifestSHA256": "383bcc5ea4060310b6751cbbe7c7a23d514a9157dd3e17a9a74b8238f8458ffb",
+        "binarySHA256": "d8a51d16a791de2376f52c2145e3d3a01372256ba358a3cd3071c47ae86dd1c9"
+      }
     },
     "history-8eb4296104ed33a9": {
       "directory": "StickerColorPicker",
       "group": "batch11-modules",
-      "sourceTest": "Tests/test_batch11_sticker_color_picker.py"
+      "sourceTest": "Tests/test_batch11_sticker_color_picker.py",
+      "releaseBuild": {
+        "manifestSHA256": "ffddfb069fc30f7159a98f862c09b3dd702e3a63b9783573ab884aa2af44bc13",
+        "binarySHA256": "322abc6d6627775569735f7afd64fc0e55b869f5791b0b3cd44b8b640ba22e86"
+      }
     },
     "history-04f99bf18f54087c": {
       "directory": "StopStoplightLight",
-      "group": "batch2-modules"
+      "group": "batch2-modules",
+      "releaseBuild": {
+        "manifestSHA256": "57035692ed6ee8eb7a3d3dd3b970761ba66193f3569394c506294a745a38503d",
+        "binarySHA256": "d07b429989526434bc2890ebabd01c4e0340a5d2ab9b0e4f98d122cc2bce097d"
+      }
     },
     "history-0292e33210559a3d": {
       "directory": "SwapOptCmd",
       "group": "batch9-modules",
-      "sourceTest": "Tests/test_batch9_swap_opt_cmd.py"
+      "sourceTest": "Tests/test_batch9_swap_opt_cmd.py",
+      "releaseBuild": {
+        "manifestSHA256": "50eb0d7fb392899c188310792da31e32049d9c06ff90feba684945e637571916",
+        "binarySHA256": "3f1532b99ed29a9adb65b446c34d406c1dd7e2962ad4b182f530331f173f6362"
+      }
     },
     "history-ec1bf0eee58307a0": {
       "directory": "TerminalSelTabOnBell",
       "group": "batch10-modules",
-      "sourceTest": "Tests/test_batch10_terminal_sel_tab_on_bell.py"
+      "sourceTest": "Tests/test_batch10_terminal_sel_tab_on_bell.py",
+      "releaseBuild": {
+        "manifestSHA256": "a5dab4e9a94429ef68c9542dd21d872d1fd0bd00fb5d2dbe5ffe3991ac63916b",
+        "binarySHA256": "6a6d89c9e46a46b75401c2a8f0839bd41bb3135f3de4c6843c128cdd1060f69b"
+      }
     },
     "history-02dc4aa33c846feb": {
       "directory": "WindowBlur",
       "group": "batch9-modules",
-      "sourceTest": "Tests/test_batch9_window_blur.py"
+      "sourceTest": "Tests/test_batch9_window_blur.py",
+      "releaseBuild": {
+        "manifestSHA256": "12af2f56e8b411c5e1d44fd24cd48ab96d69e94bfe3c833c3aaa63ec3bcda86a",
+        "binarySHA256": "ab3368b7920867d86baaa23d001497015317f9071c2272e38d9f52e35ae6c691"
+      }
     },
     "history-484f03cb016def38": {
       "directory": "WindowInverter",
       "group": "batch7-modules",
-      "sourceTest": "Tests/test_batch7_window_inverter.py"
+      "sourceTest": "Tests/test_batch7_window_inverter.py",
+      "releaseBuild": {
+        "manifestSHA256": "142e9a4528a70d9272e4c3513410aa435d406de1debe9152d21280a5213d31c1",
+        "binarySHA256": "3933bbad626a07f9d1370dce6c5e2784776f0f115584af3cfe55a03b7d386768"
+      }
     }
   },
   "receiptSets": {

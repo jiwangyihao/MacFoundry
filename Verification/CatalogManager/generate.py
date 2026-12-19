@@ -73,11 +73,15 @@ def native_associations(entries, root, summary):
                      binaryVerification='build/ecosystem-modules/index.json',
                      manifestSHA256=source['manifestSHA256'])
         fixture = binding.get('fixture')
+        release_build = binding.get('releaseBuild')
+        current_release = release_build and release_build['manifestSHA256'] == source['manifestSHA256']
         current_fixture = fixture and fixture['manifestSHA256'] == source['manifestSHA256']
-        if current_fixture:
+        if current_release:
+            proof['binarySHA256'] = release_build['binarySHA256']
+        elif current_fixture:
             proof['binarySHA256'] = fixture['binarySHA256']
         proof['host'] = host
-        if current_fixture:
+        if current_fixture and (not current_release or release_build['binarySHA256'] == fixture['binarySHA256']):
             if 'receipts' in fixture:
                 proof['receiptSHA256'] = ledger['receiptSets'][fixture['receipts']]
             # A shared report is not a grant to the entire group or a rebuilt binary.

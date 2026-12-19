@@ -48,14 +48,15 @@ class EcosystemCatalogTests(unittest.TestCase):
     def test_historical_fixture_is_not_current_binary_evidence(self):
         proof = next(row['native']['verification'] for row in self.entries
                      if row.get('native', {}).get('directory') == 'FinderSidebar')
-        self.assertNotIn('binarySHA256', proof)
         self.assertNotIn('directSDK', proof)
+        self.assertNotIn('receiptSHA256', proof)
         historical = proof['historicalFixture']
         self.assertEqual(historical['manifestSHA256'],
                          'c0415e8231005aa1c2d84c49b7f45c46f9c804501c96fc7362b2d67aad6e0229')
         self.assertEqual(historical['binarySHA256'],
                          '064e173eb7d83682f1ada93ff87c6bb3621fbf79f8c3025ffb06e36f88eae302')
         self.assertNotEqual(historical['manifestSHA256'], proof['manifestSHA256'])
+        self.assertNotEqual(historical['binarySHA256'], proof.get('binarySHA256'))
 
     def test_missing_and_duplicate_entries_fail_closed(self):
         removed = self.entries.pop()

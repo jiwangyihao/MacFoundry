@@ -128,6 +128,56 @@ def _copy_app_bundle(app_src, dst_parent):
     return dst
 
 
+def _stage_ecosystem_modules(repo, stage):
+    """Stage verified build/ecosystem-modules packages into a formal release tree."""
+    eco_dir = repo / "build" / "ecosystem-modules"
+    if not eco_dir.exists() and not eco_dir.is_symlink():
+        return 0
+    if eco_dir.resolve() != eco_dir or not eco_dir.is_dir():
+        raise ValueError(f"Invalid or linked ecosystem modules directory: {eco_dir}")
+    index_path = eco_dir / "index.json"
+    if index_path.resolve() != index_path or not index_path.is_file():
+        raise ValueError(f"Missing, linked or non-regular ecosystem index: {index_path}")
+    index = json.loads(index_path.read_bytes())
+    rows = index.get("modules") if isinstance(index, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Invalid ecosystem build index modules")
+    expected_dirs = set()
+    dst_root = stage / "build" / "ecosystem-modules"
+    dst_root.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(index_path, dst_root / "index.json")
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid ecosystem build index record")
+        directory = row.get("directory")
+        entry_dylib = row.get("entryDylib")
+        if (not isinstance(directory, str) or not directory or "/" in directory or directory.startswith(".") or
+                not isinstance(entry_dylib, str) or not entry_dylib or "/" in entry_dylib):
+            raise ValueError(f"Invalid ecosystem index entry: {directory!r}")
+        if directory in expected_dirs:
+            raise ValueError(f"Duplicate ecosystem index directory: {directory}")
+        expected_dirs.add(directory)
+        src_pkg = eco_dir / directory
+        if src_pkg.resolve() != src_pkg or not src_pkg.is_dir():
+            raise ValueError(f"Missing or linked ecosystem package directory: {src_pkg}")
+        extra = {p.name for p in src_pkg.iterdir()} - {"module.json", entry_dylib}
+        if extra:
+            raise ValueError(f"Unindexed files in ecosystem package {directory}: {sorted(extra)}")
+        dst_pkg = dst_root / directory
+        dst_pkg.mkdir(parents=True, exist_ok=True)
+        for fname, key in (("module.json", "manifestSHA256"), (entry_dylib, "binarySHA256")):
+            src_file = src_pkg / fname
+            if src_file.resolve() != src_file or not src_file.is_file() or not src_file.stat().st_size:
+                raise ValueError(f"Missing or invalid ecosystem package file: {src_file}")
+            if sha256_file(src_file) != row.get(key):
+                raise ValueError(f"Ecosystem package hash mismatch for {directory}/{fname}")
+            shutil.copy2(src_file, dst_pkg / fname)
+    extra_top = {p.name for p in eco_dir.iterdir()} - {"index.json", *expected_dirs}
+    if extra_top:
+        raise ValueError(f"Unindexed entries in ecosystem output: {sorted(extra_top)}")
+    return len(expected_dirs)
+
+
 def stage_release_tree(repo_root, stage_dir, include_app=None, *, binaries=OPTIONAL_BUILD_ARTIFACTS):
     repo = Path(repo_root).resolve()
     stage = Path(stage_dir)
@@ -164,7 +214,8 @@ def stage_release_tree(repo_root, stage_dir, include_app=None, *, binaries=OPTIO
         dst_app = _copy_app_bundle(include_app, stage)
         included_app = dst_app.name
 
-    return {"includedBinaries": included_binaries, "includedApp": included_app}
+    eco_count = _stage_ecosystem_modules(repo, stage) if binaries else 0
+    return {"includedBinaries": included_binaries, "includedApp": included_app, "includedEcosystemModules": eco_count}
 
 
 def _validate_source_index(source_index):
@@ -348,7 +399,7 @@ def build_deterministic_tarball(stage_dir, top_prefix, out_tar_gz, mtime=FIXED_M
     return out_path
 
 
-def build_macos_dmg(stage_dir, version, out_dmg, include_app=None):
+def build_macos_dmg(stage_dir, version, out_dmg, include_app=None, *, sign_identity=None):
     """Create and verify a compressed macOS UDZO DMG via hdiutil."""
     out_path = Path(out_dmg)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -385,17 +436,40 @@ def build_macos_dmg(stage_dir, version, out_dmg, include_app=None):
         c_proc = subprocess.run(create_cmd, capture_output=True, text=True, timeout=180)
         if c_proc.returncode != 0:
             raise RuntimeError(f"hdiutil create failed (exit {c_proc.returncode}): {c_proc.stderr or c_proc.stdout}")
+        signed_fp = None
+        if sign_identity is not None:
+            spec = importlib.util.spec_from_file_location(
+                "_macfoundry_sign_manager", Path(__file__).with_name("sign_manager.py"))
+            signer = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(signer)
+            signed_fp = signer.resolve_identity(sign_identity)
+            s_proc = subprocess.run(
+                ["/usr/bin/codesign", "--force", "--sign", signed_fp, "--timestamp=none", str(out_path)],
+                capture_output=True, text=True, timeout=120,
+            )
+            if s_proc.returncode != 0:
+                raise RuntimeError(f"codesign DMG failed (exit {s_proc.returncode}): {s_proc.stderr or s_proc.stdout}")
+            sv_proc = subprocess.run(
+                ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(out_path)],
+                capture_output=True, text=True, timeout=120,
+            )
+            if sv_proc.returncode != 0:
+                raise RuntimeError(f"codesign verify DMG failed (exit {sv_proc.returncode}): {sv_proc.stderr or sv_proc.stdout}")
 
         v_proc = subprocess.run(["/usr/bin/hdiutil", "verify", str(out_path)], capture_output=True, text=True, timeout=120)
         if v_proc.returncode != 0:
             raise RuntimeError(f"hdiutil verify failed (exit {v_proc.returncode}): {v_proc.stderr or v_proc.stdout}")
 
-        return {
+        result = {
             "dmgPath": str(out_path),
             "volumeName": vol_name,
             "verified": True,
             "verifyOutput": (v_proc.stdout or v_proc.stderr).strip(),
+            "signed": signed_fp is not None,
         }
+        if signed_fp is not None:
+            result["signingIdentity"] = signed_fp
+        return result
 
 
 def render_homebrew_formula(version, tarball_sha256, repo_slug=DEFAULT_REPO_SLUG):
@@ -472,6 +546,7 @@ def package_release(
     skip_dmg=False,
     platform_name=None,
     unsigned_validation=False,
+    sign_dmg=None,
 ):
     validate_version(version)
     plat = platform_name if platform_name is not None else sys.platform
@@ -485,6 +560,8 @@ def package_release(
             raise ValueError('--unsigned-validation requires --include-app build/manager-app/unsigned/MacFoundry.app')
         if homebrew_out is not None:
             raise ValueError('Unsigned validation cannot write a Homebrew formula')
+        if sign_dmg is not None:
+            raise ValueError('Unsigned validation cannot sign a DMG')
     out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -521,7 +598,7 @@ def package_release(
         dmg_sha = None
         if not skip_dmg and plat == "darwin":
             volume_version = f'{version} unsigned' if unsigned_validation else version
-            dmg_res = build_macos_dmg(stage_dir, volume_version, dmg_path, include_app=include_app)
+            dmg_res = build_macos_dmg(stage_dir, volume_version, dmg_path, include_app=include_app, sign_identity=sign_dmg)
             dmg_sha = sha256_file(dmg_path)
             dmg_info = {"created": True, "sha256": dmg_sha, **dmg_res}
         elif plat != "darwin":
@@ -581,10 +658,11 @@ def main(argv=None):
     ap.add_argument('--unsigned-validation', action='store_true', help='Package the isolated unsigned Manager for validation only, without Homebrew assets')
     ap.add_argument("--repo-slug", default=None, help="GitHub owner/repo slug")
     ap.add_argument("--skip-dmg", action="store_true", help="Skip macOS DMG generation even on darwin")
+    ap.add_argument("--sign-dmg", default=None, help="Sign the generated macOS DMG with this certificate identity before checksumming")
     ap.add_argument("--json", action="store_true", help="Print JSON summary")
     args = ap.parse_args(argv)
     if args.check_stage is not None:
-        if (any(value is not None for value in (args.version, args.output_dir, args.homebrew_out, args.repo_slug)) or
+        if (any(value is not None for value in (args.version, args.output_dir, args.homebrew_out, args.repo_slug, args.sign_dmg)) or
                 args.unsigned_validation or args.skip_dmg):
             ap.error("--check-stage cannot be combined with packaging options")
         if args.include_app is None:
@@ -616,6 +694,7 @@ def main(argv=None):
         homebrew_out=args.homebrew_out,
         skip_dmg=args.skip_dmg,
         unsigned_validation=args.unsigned_validation,
+        sign_dmg=args.sign_dmg,
     )
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
