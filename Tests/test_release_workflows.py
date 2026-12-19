@@ -635,5 +635,10 @@ xcrun() {
         self.invoke(TRUSTED, 'tag', prelude=peel, success=False)
         self.assertFalse((self.root/'unexpected').exists())
 
+    def test_trusted_release_builds_frida_probes_for_core_binaries_and_rollback(self):
+        build_runs = [s.get('run', '') for s in job(TRUSTED)['steps'] if 'build-ecosystem-modules' in s.get('run', '')]
+        self.assertEqual(len(build_runs), 1)
+        self.assertIn('frida-probes', build_runs[0])
+
 if __name__ == '__main__':
     unittest.main()

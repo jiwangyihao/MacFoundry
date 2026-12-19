@@ -251,14 +251,14 @@ def _service_fields(output, service_target):
     if depth:
         raise ValueError("incomplete service field")
     state = fields.get("state")
-    if state not in ("running", "waiting", "not running", "spawn scheduled", "exited", "exiting", "throttled"):
+    if state not in ("running", "waiting", "not running", "spawn scheduled", "exited", "exiting", "throttled", "SIGTERMed", "SIGKILLed", "removing"):
         raise ValueError("missing or unrecognized service state")
     pid = fields.get("pid")
     if pid is not None:
         if not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or int(pid) > 2**31 - 1:
             raise ValueError(f"invalid pid: {pid[:32]}")
         pid = int(pid)
-    elif state in ("running", "exiting"):
+    elif state in ("running", "exiting", "SIGTERMed", "SIGKILLed"):
         raise ValueError(f"missing pid for {state} service")
     last_exit = fields.get("last exit code")
     if last_exit is not None:

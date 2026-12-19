@@ -69,6 +69,10 @@ window-enhancer:
 build-ecosystem-modules:
 	python3 Scripts/build_ecosystem_modules.py
 
+.PHONY: frida-probes
+frida-probes:
+	$(MAKE) -f Verification/Frida/build.mk build/frida-verification/DockHealthProbe build/frida-verification/TaskPortProbe
+
 manager-app:
 	$(MAKE) -f Apps/MacFoundryApp/Makefile app
 

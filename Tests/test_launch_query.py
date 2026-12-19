@@ -187,6 +187,27 @@ class LaunchQueryTests(unittest.TestCase):
         self.assertEqual(self.launchctl.call_args_list, [PRINT, BOOTOUT, PRINT])
         self.pid_alive.assert_not_called()
 
+    def test_sigtermed_and_removing_states_poll_until_absence(self):
+        for transient in (
+            (0, "state = SIGTERMed\npid = 4242\nlast exit code = (never exited)\n", ""),
+            (0, "state = SIGKILLed\npid = 4242\n", ""),
+            (0, "state = removing\n", ""),
+        ):
+            with self.subTest(transient=transient[1].strip()):
+                manager = self.manager(RUNNING, OK, transient, MISSING)
+                with patch("ew_framework.launchagent.time.sleep"):
+                    result = manager.stop(wait_stop=1)
+                self.assertIs(result["stopped"], True, result)
+                self.assertEqual(result["exitCode"], 0)
+                self.assertEqual(self.launchctl.call_args_list, [PRINT, BOOTOUT, PRINT, PRINT])
+                self.pid_alive.assert_called_once_with(4242)
+
+    def test_sigtermed_without_pid_remains_unconfirmed(self):
+        for state in ("SIGTERMed", "SIGKILLed"):
+            with self.subTest(state=state):
+                bad = (0, f"state = {state}\n", "")
+                self.assert_unconfirmed(self.manager(RUNNING, OK, bad).stop(wait_stop=0), "pid")
+
 
 if __name__ == "__main__":
     unittest.main()
