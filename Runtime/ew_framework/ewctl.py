@@ -289,15 +289,43 @@ def _integer(value, expected):
     return type(value) is int and value == expected
 
 
-def _fresh_dock_time(value):
+def _dock_time(value):
     if not isinstance(value, str):
         return None
     try:
         at = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if at.tzinfo and 0 <= (datetime.now(timezone.utc) - at).total_seconds() * 1000 <= NATIVE_STATUS_MAX_AGE_MS:
-        return at
+    return at if at.tzinfo else None
+
+
+def _fresh_dock_snapshot(value):
+    at = _dock_time(value)
+    return at is not None and 0 <= (datetime.now(timezone.utc) - at).total_seconds() * 1000 <= NATIVE_STATUS_MAX_AGE_MS
+
+
+def _already_logged(events, offset, event):
+    # Whole-second timestamps can coincide. Check the overlapping log suffix
+    # before the cursor for a replay, without scanning the lifetime of the log.
+    observed = _dock_time(event["timestampUTC"])
+    size = 8192
+    while offset:
+        start = max(0, offset - size)
+        lines = os.pread(events.fileno(), offset - start, start).splitlines(keepends=True)
+        if start:
+            if len(lines) < 2:
+                size *= 2
+                continue
+            offset = start + len(lines.pop(0))  # revisit the potentially partial first row
+        else:
+            offset = 0
+        for line in reversed(lines):
+            row = json.loads(line)
+            if _dock_time(row["timestampUTC"]) < observed:
+                return False
+            if all(row[key] == event[key] for key in ("moduleId", "target", "host", "cycle", "event")):
+                return True
+    return False
 
 
 def _dock_identity(record):
@@ -322,8 +350,10 @@ def _clean_dock_unload(details):
                 and all(part["dlcloseAttempted"] is True and _integer(part["dlcloseReturn"], 0)
                         and part["stillResidentAfterDlclose"] is False for part in (details, result))
                 and _integer(native["returnCode"], 0) and _integer(data["protocolVersion"], 1)
-                and data["barrierOk"] is True and _integer(data["stashedRemaining"], 0))
-    except (KeyError, TypeError):
+                and data["barrierOk"] is True and _integer(data["stashedRemaining"], 0)
+                and _integer(data["restoredCount"], details["restoredCount"]) and data["restoredCount"] >= 0
+                and json.loads(native["raw"]) == data)
+    except (KeyError, TypeError, ValueError):
         return False
 
 
@@ -797,8 +827,8 @@ class EwctlController:
         finally:
             os.close(fd)
 
-    def _dock_state_version(self):
-        path = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID) / "state.json"
+    @staticmethod
+    def _file_version(path):
         try:
             info = path.stat()
         except FileNotFoundError:
@@ -808,11 +838,11 @@ class EwctlController:
             return exc
         return info.st_dev, info.st_ino, info.st_mtime_ns
 
+    def _dock_state_version(self):
+        return self._file_version(self.registry.module_dir(BUILTIN_DOCK_MODULE_ID) / "state.json")
+
     @staticmethod
     def _save_dock_disabled(path, state):
-        if (state.get("state") == "disabled" and not state["enabled"] and _integer(state.get("activeHooks"), 0)
-                and "unloadPending" not in state and "unloadRequest" not in state):
-            return
         state.update(enabled=False, state="disabled", activeHooks=0)
         state.pop("unloadPending", None)
         state.pop("unloadRequest", None)
@@ -958,7 +988,14 @@ class EwctlController:
                         raise RuntimeError("Dock intent changed during stop")
                     if version is not None:
                         state = load_module_state(path, BUILTIN_DOCK_MODULE_ID)
-                        self._save_dock_disabled(path, state)
+                        # A service exit is not an acknowledgement from this Dock instance.
+                        if state.get("unloadPending") or state.get("state") == "disable_requested":
+                            result["unloadPending"] = True
+                        elif state["enabled"] or state.get("activeHooks"):
+                            state.update(enabled=False, state="disable_requested", unloadPending=True)
+                            state.pop("unloadRequest", None)
+                            save_module_state(path, state)
+                            result["unloadPending"] = True
             except (OSError, RuntimeError) as exc:
                 result["error"] = f"Dock stop not committed: {exc}"
                 ok = False
@@ -1206,30 +1243,31 @@ class EwctlController:
         host = snapshot.get("host")
         writer = snapshot.get("writerIdentity")
         if (snapshot.get("moduleId") == self.cfg.module_id and snapshot.get("target") == DOCK_BUNDLE_ID
-                and snapshot.get("moduleKind") == DOCK_ZERO_SLOT and _fresh_dock_time(snapshot.get("updatedAtUTC"))
+                and snapshot.get("moduleKind") == DOCK_ZERO_SLOT and _fresh_dock_snapshot(snapshot.get("updatedAtUTC"))
                 and _dock_identity(host) and _dock_identity(writer) and host["uid"] == writer["uid"] == self._uid()
                 and host.get("targetBundleId") == host.get("signingIdentifier") == DOCK_BUNDLE_ID
                 and host.get("cdhash") and _integer(snapshot.get("watchedDockPid"), host["pid"])):
             return snapshot
 
-    def _dock_unload_request(self, before, revoked):
-        # No request ID is emitted. Bind a new approval transition to the active
-        # instance and the append boundary *after* revocation. Anything already
-        # in the log cannot acknowledge this call. Timestamps have only second
-        # precision: do not resolve a same-second replay by guessing its order.
+    def _dock_unload_request(self, ledger):
+        # Capture the live instance and append boundary BEFORE either binding
+        # is revoked: the daemon can finish while the second write is in flight.
+        before = self._dock_snapshot()
         if not before or before.get("loaded") is not True or before.get("admitted") is not True:
             return None
         try:
             session = before["activeSession"]
-            probe, dylib = revoked[self.cfg.module_id], revoked[self.cfg.dylib_module_id]
-            if (session["moduleId"] != self.cfg.module_id or session["moduleKind"] != DOCK_ZERO_SLOT
+            probe, dylib = (ledger["approvals"][approval_key(mid, DOCK_BUNDLE_ID)]
+                            for mid in (self.cfg.module_id, self.cfg.dylib_module_id))
+            if (probe["status"] != "approved" or dylib["status"] != "approved"
+                    or session["moduleId"] != self.cfg.module_id or session["moduleKind"] != DOCK_ZERO_SLOT
                     or session["host"] != before["host"] or session["codeSha256"] != probe["code_sha256"]
                     or session["dylibSha256"] != dylib["code_sha256"]):
                 return None
             counters = before["counters"]
             info = self.cfg.events_path.stat()
-            return {"moduleId": self.cfg.module_id, "host": before["host"], "writerIdentity": before["writerIdentity"],
-                    "requestedAtUTC": probe["revoked_at"], "dylibRevokedAtUTC": dylib["revoked_at"],
+            return {"moduleId": self.cfg.module_id, "dylibModuleId": self.cfg.dylib_module_id,
+                    "host": before["host"], "writerIdentity": before["writerIdentity"],
                     "cycle": counters["reconcileCycles"], "unloadAttempts": counters["unloadAttempts"],
                     "unloadSuccesses": counters["unloadSuccesses"], "eventsDevice": info.st_dev,
                     "eventsInode": info.st_ino, "eventsOffset": info.st_size}
@@ -1240,7 +1278,7 @@ class EwctlController:
         request = state.get("unloadRequest")
         if not isinstance(request, dict) or request.get("moduleId") != self.cfg.module_id:
             return False
-        requested = _fresh_dock_time(request.get("requestedAtUTC"))
+        requested = _dock_time(request.get("requestedAtUTC"))
         if not requested:
             return False
         after = self._dock_snapshot()
@@ -1259,17 +1297,10 @@ class EwctlController:
                                for k in ("cycle", "unloadAttempts", "unloadSuccesses", "eventsOffset"))
                     or not all(_integer(counters[k], request[k] + 1) for k in ("unloadAttempts", "unloadSuccesses"))):
                 return False
-            ledger = AdmissionStore(self.cfg.store_path).load_raw()
-            if not ledger["env_opt_in"]:
-                return False
-            for mid, digest, at in ((self.cfg.module_id, "probeSha256", "requestedAtUTC"),
-                                    (self.cfg.dylib_module_id, "dylibSha256", "dylibRevokedAtUTC")):
-                entry = ledger["approvals"][approval_key(mid, DOCK_BUNDLE_ID)]
-                if (entry["status"] != "revoked" or entry["code_sha256"] != state[digest]
-                        or entry["revoked_at"] != request[at] or not _fresh_dock_time(request[at])):
-                    return False
-            updated = _fresh_dock_time(after["updatedAtUTC"])
-            confirmed = False
+            # Only the current snapshot expires. The request and completed event
+            # are historical records ordered by the log cursor and daemon cycles.
+            updated = _dock_time(after["updatedAtUTC"])
+            last_cycle = None
             with self.cfg.events_path.open("rb") as events:
                 info = os.fstat(events.fileno())
                 if (info.st_dev, info.st_ino) != (request["eventsDevice"], request["eventsInode"]):
@@ -1281,33 +1312,62 @@ class EwctlController:
                     event = json.loads(line)
                     if event["moduleId"] != self.cfg.module_id:
                         continue
-                    if confirmed and event["event"] == "admission_denied":
-                        continue
                     cycle = event["cycle"]
-                    observed = _fresh_dock_time(event["timestampUTC"])
-                    if (confirmed or event["event"] != "session_unloaded" or event["decisionCode"] != "module_revoked"
-                            or event["target"] != DOCK_BUNDLE_ID or event["host"] != request["host"]
-                            or not observed or not requested < observed <= updated
-                            or type(cycle) is not int or not request["cycle"] < cycle <= counters["reconcileCycles"]
-                            or after["lastAction"] != ("unloaded_denied" if cycle == counters["reconcileCycles"] else "denied")
-                            or not _clean_dock_unload(event["details"])):
+                    observed = _dock_time(event["timestampUTC"])
+                    if (event["decisionCode"] != "module_revoked" or event["target"] != DOCK_BUNDLE_ID
+                            or event["host"] != request["host"] or not observed or not requested <= observed <= updated
+                            or type(cycle) is not int or not request["cycle"] < cycle <= counters["reconcileCycles"]):
                         return False
-                    confirmed = True
-            return confirmed
-        except (OSError, ValueError, KeyError, TypeError, OverflowError, StoreCorruptionError):
+                    if last_cycle is None:
+                        if (event["event"] != "session_unloaded" or not _clean_dock_unload(event["details"])
+                                or after["lastAction"] != ("unloaded_denied" if cycle == counters["reconcileCycles"] else "denied")
+                                or _already_logged(events, request["eventsOffset"], event)):
+                            return False
+                    elif event["event"] != "admission_denied" or cycle != last_cycle + 1:
+                        return False
+                    last_cycle = cycle
+            return last_cycle == counters["reconcileCycles"]
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            return False
+
+    def _dock_approvals_unchanged(self, state):
+        request = state["unloadRequest"]
+        try:
+            ledger = AdmissionStore(self.cfg.store_path).load_raw()
+            if not ledger["env_opt_in"] or request["dylibModuleId"] != self.cfg.dylib_module_id:
+                return False
+            for mid, digest, at in ((self.cfg.module_id, "probeSha256", "requestedAtUTC"),
+                                    (self.cfg.dylib_module_id, "dylibSha256", "dylibRevokedAtUTC")):
+                entry = ledger["approvals"][approval_key(mid, DOCK_BUNDLE_ID)]
+                if (entry["status"] != "revoked" or entry["code_sha256"] != state[digest]
+                        or entry["revoked_at"] != request[at] or not _dock_time(request[at])):
+                    return False
+            if "builtinRevokedAtUTC" in request:
+                builtin = ledger["approvals"][approval_key(BUILTIN_DOCK_MODULE_ID, DOCK_BUNDLE_ID)]
+                if builtin["status"] != "revoked" or builtin["revoked_at"] != request["builtinRevokedAtUTC"]:
+                    return False
+            return True
+        except (KeyError, TypeError, StoreCorruptionError):
             return False
 
     def _consume_dock_unload(self):
         path = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID) / "state.json"
         if not path.is_file():
             return
+        version = self._dock_state_version()
         state = load_module_state(path, BUILTIN_DOCK_MODULE_ID)
-        if (state["enabled"] or state.get("unloadPending") is not True or state.get("state") != "disable_requested"
-                or not self._dock_unload_confirmed(state)):
+        if state["enabled"] or state.get("unloadPending") is not True or state.get("state") != "disable_requested":
+            return
+        admission = self._file_version(self.cfg.store_path)
+        if not self._dock_unload_confirmed(state):
             return
         try:
             with self._dock_state_file() as current:
-                if current and load_module_state(current, BUILTIN_DOCK_MODULE_ID) == state:
+                # Serialize with other Dock intents and revalidate both atomic
+                # files after parsing the event stream, not just the old snapshot.
+                if (current and load_module_state(current, BUILTIN_DOCK_MODULE_ID) == state
+                        and self._dock_approvals_unchanged(state) and self._dock_state_version() == version
+                        and self._file_version(self.cfg.store_path) == admission):
                     self._save_dock_disabled(current, state)
         except OSError as exc:
             raise RuntimeError(f"Could not persist confirmed Dock unload: {exc}") from exc
@@ -1320,7 +1380,7 @@ class EwctlController:
         try:
             with self._dock_state_file() as path:
                 ledger = store.load_raw()
-                before = self._dock_snapshot() if path and ledger["env_opt_in"] else None
+                request = self._dock_unload_request(ledger) if path and ledger["env_opt_in"] else None
                 revoked = {}
                 complete = False
                 try:
@@ -1342,8 +1402,11 @@ class EwctlController:
                         if revoked or state["enabled"] or state.get("unloadPending") is not True or state.get("state") != "disable_requested":
                             state.update(enabled=False, state="disable_requested", unloadPending=True)
                             state.pop("unloadRequest", None)
-                            request = self._dock_unload_request(before, revoked) if complete else None
-                            if request:
+                            if request and complete and len(revoked) == 2:
+                                request["requestedAtUTC"] = revoked[self.cfg.module_id]["revoked_at"]
+                                request["dylibRevokedAtUTC"] = revoked[self.cfg.dylib_module_id]["revoked_at"]
+                                if res.get("revoked"):
+                                    request["builtinRevokedAtUTC"] = res["revoked"][0]["revoked_at"]
                                 state["unloadRequest"] = request
                             save_module_state(path, state)
         except OSError as exc:

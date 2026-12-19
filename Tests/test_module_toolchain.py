@@ -34,6 +34,7 @@ if str(RUNTIME_DIR) not in sys.path:
     sys.path.insert(0, str(RUNTIME_DIR))
 
 from ew_framework.admission import AdmissionStore, ValidationError, default_store_path
+from ew_framework.daemon import ActiveSession, FridaPersistentBackend, HostIdentity, ReconcileDaemon
 from ew_framework.ewctl import BUILTIN_DOCK_MODULE_ID, EwctlController, run_ewctl
 from ew_framework.ipc import ModuleIPCServer, default_ipc_socket_path, default_module_state, save_module_state
 from ew_framework.launchagent import ServiceConfig
@@ -46,8 +47,9 @@ from ew_framework.manifest import (
     validate_config,
     validate_manifest,
 )
+from ew_framework.probes import DOCK_ZERO_SLOT, ProbeSpec
 from ew_framework.registry import ModuleRegistry, default_modules_dir
-from Tests.test_ewctl_and_debounce import _FakeAppSessions
+from Tests.test_ewctl_and_debounce import _FakeAppSessions, _make_fake_handle
 
 
 def _sample_manifest(
@@ -829,7 +831,7 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
             self.assertTrue(ctrl.disable(wait_stop=1.0)["disabled"])
             self.assertFalse(store.status()["env_opt_in"])
             self.assertFalse(loaded["on"])
-            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "disabled")
+            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "disable_requested")
 
     def test_dock_off_and_revoke_fail_without_global_fallback(self):
         for args in (["toggle-module", BUILTIN_DOCK_MODULE_ID, "--off"], ["revoke", BUILTIN_DOCK_MODULE_ID]):
@@ -899,30 +901,39 @@ class DockTerminalPersistenceTests(unittest.TestCase):
         self.active = dict(default_module_state(self.mid, dylib, probe), enabled=True, state="active",
                            activeHooks=1, configVersion=7)
         save_module_state(self.path, self.active)
-        host = dict(pid=719, uid=501, startTime="100.000001", executable="/fixture/Dock", cdhash="a" * 40,
-                    targetBundleId=cfg.target_bundle_id, signingIdentifier=cfg.target_bundle_id)
-        session = dict(host=host, moduleId=cfg.module_id, moduleKind="dock_zero_slot", codeSha256=probe, dylibSha256=dylib)
-        self.before = dict(moduleId=cfg.module_id, target=cfg.target_bundle_id, moduleKind="dock_zero_slot",
-                           host=host, watchedDockPid=719, loaded=True, admitted=True, activeSession=session,
-                           updatedAtUTC="2026-12-14T12:00:00Z", counters=dict(reconcileCycles=10, unloadAttempts=0, unloadSuccesses=0),
-                           writerIdentity=dict(pid=9001, uid=501, startTime="90.000001", executable="/fixture/watch"))
-        cfg.status_path.write_text(json.dumps(self.before))
-        decision = dict(allowed=False, code="module_revoked", moduleId=cfg.module_id, targetBundleId=cfg.target_bundle_id,
-                        actualSha256=probe, storePath=str(cfg.store_path))
-        self.after = dict(self.before, loaded=False, admitted=False, activeSession=None, lastAction="unloaded_denied",
-                          lastDecision=decision, updatedAtUTC="2026-12-14T12:00:02Z",
-                          counters=dict(reconcileCycles=11, unloadAttempts=1, unloadSuccesses=1))
-        close = dict(dlcloseAttempted=True, dlcloseReturn=0, stillResidentAfterDlclose=False)
-        native = dict(returnCode=0, data=dict(protocolVersion=1, barrierOk=True, stashedRemaining=0, restoredCount=1))
-        result = dict(close, protocolVersion=1, uninstalled=True, hooksDetached=True, dlcloseError=None,
-                      postDlcloseNoloadHandle=None, moduleUninstall=native)
-        details = dict(close, reason="admission_denied:module_revoked", errors=[], wasAlreadyDetached=False,
-                       sessionDetached=True, observerStopped=True, postUnloadRPCRejected=True, uninstallResult=result)
-        self.event = dict(event="session_unloaded", moduleId=cfg.module_id, target=cfg.target_bundle_id,
-                          host=host, timestampUTC="2026-12-14T12:00:02Z", cycle=11, decisionCode="module_revoked", details=details)
-        # Old result in the same second as the request, even with matching host and cycle.
-        self.prefix = json.dumps(dict(self.event, timestampUTC=self.now)) + "\n"
-        cfg.events_path.write_text(self.prefix)
+        # Feed only the native reply through a fake handle. Use the real backend
+        # result serializer and daemon JSON/JSONL writers, never its loader.
+        handle = _make_fake_handle()
+        data = dict(protocolVersion=1, restoredCount=1, prunedDead=0, stashedRemaining=0, tileCountAfter=5,
+                    barrierOk=True, hideOps=1, restoreOps=1, dropOps=0)
+        exports = handle["script"].exports_sync
+        exports.uninstall = Mock(return_value=dict(
+            protocolVersion=1, uninstalled=True, hooksDetached=True,
+            moduleUninstall=dict(returnCode=0, raw=json.dumps(data), data=data), dlcloseAttempted=True,
+            dlcloseReturn=0, dlcloseError=None, stillResidentAfterDlclose=False, postDlcloseNoloadHandle=None))
+        exports.status = Mock(side_effect=RuntimeError("offline script is unloaded"))
+        exports.sdk_status = Mock(return_value=dict(returnCode=0, nativePid=719, runtimePid=719,
+                                                    data=dict(state="enabled", activeHooks=1, faultCount=0)))
+        host = HostIdentity(cfg.target_bundle_id, 719, 501, "100.000001", "a" * 40, "/fixture/Dock", cfg.target_bundle_id)
+        spec = ProbeSpec(cfg.module_id, DOCK_ZERO_SLOT, cfg.module_path, cfg.target_bundle_id,
+                         dylib_module_id=cfg.dylib_module_id, dylib_path=cfg.dylib_path)
+        writer = dict(pid=9001, uid=501, startTime="90.000001", executable="/fixture/watch")
+        with patch("ew_framework.daemon.process_identity", return_value=writer):
+            self.daemon = ReconcileDaemon(self.store, spec, None, object.__new__(FridaPersistentBackend),
+                                          status_path=cfg.status_path, events_path=cfg.events_path)
+        loaded_at = "2026-12-14T12:00:00Z"
+        self.daemon.active = ActiveSession(host, cfg.module_id, DOCK_ZERO_SLOT, probe, dylib, loaded_at,
+                                           {"loaded": True, "nativePid": host.pid}, handle)
+        self.daemon.last_host = host
+        self.daemon.last_decision = self.store.evaluate(cfg.module_id, cfg.target_bundle_id, module_path=cfg.module_path).to_dict()
+        self.daemon.counters.update(reconcileCycles=10, loadAttempts=1, loadSuccesses=1)
+        self.daemon.last_action = "loaded"
+        with patch("ew_framework.daemon.utc_now", return_value=loaded_at):
+            self.daemon._record_event("loaded", host, "allowed", {"codeSha256": probe, "dylibSha256": dylib,
+                                                                "receipt": self.daemon.active.receipt})
+            self.daemon._write_status()
+        self.before = json.loads(cfg.status_path.read_text())
+        self.prefix = cfg.events_path.read_text()
         self.stop = dict(stopped=True, exitCode=0, processExited=True, bootoutExitCode=0, fridaCacheLeftovers=[])
         mgr = Mock()
         mgr.stop.return_value = self.stop
@@ -930,7 +941,13 @@ class DockTerminalPersistenceTests(unittest.TestCase):
                                    "policy": {"corrupt": False}, "admission": {"env_opt_in": True, "corrupt": False}}
         self.ctrl = EwctlController(cfg, manager=mgr, uid_fn=lambda: 501, observer_sessions=_FakeAppSessions())
 
-    def request(self, revoke=False):
+    def complete_at(self, stamp):
+        with patch("ew_framework.daemon.utc_now", return_value=stamp):
+            self.daemon.reconcile_once()
+        self.after = json.loads(self.cfg.status_path.read_text())
+        self.event = json.loads(self.cfg.events_path.read_text().splitlines()[-1])
+
+    def request(self, revoke=False, *, complete=True):
         result = self.ctrl.revoke_module(self.mid) if revoke else self.ctrl.toggle_module(self.mid, False)
         self.assertTrue(result["unloadPending"])
         self.assertFalse(result["serviceStopped"])
@@ -940,6 +957,8 @@ class DockTerminalPersistenceTests(unittest.TestCase):
             self.assertFalse(result["disabledAfterRevoke"])
             self.assertEqual(result["revokedCount"], 1)
         self.pending = self.path.read_bytes()
+        if complete:
+            self.complete_at("2026-12-14T12:00:02Z")
 
     def publish(self, *events, status=None):
         self.cfg.events_path.write_text(self.prefix + "".join(json.dumps(e) + "\n" for e in events))
@@ -986,13 +1005,43 @@ class DockTerminalPersistenceTests(unittest.TestCase):
 
     def test_revoke_module_status_commits_later_denied_cycle_without_reapproval(self):
         self.request(revoke=True)
-        counts = dict(self.after["counters"], reconcileCycles=12)
-        self.publish(self.event, dict(self.event, event="admission_denied", cycle=12),
-                     status=dict(self.after, counters=counts, lastAction="denied"))
+        self.clock.now.return_value = datetime(2026, 12, 14, 12, 1, 12, tzinfo=timezone.utc)
+        with patch("ew_framework.daemon.utc_now", return_value="2026-12-14T12:01:12Z"):
+            self.daemon.reconcile_once()
         module = self.ctrl.module_status(self.mid)
         self.assertFalse(module["approved"])
         self.assertEqual(module["runtimeState"]["state"], "disabled")
         self.assert_disabled()
+
+    def test_same_second_unload_during_first_revocation_is_not_lost(self):
+        revoke = AdmissionStore.revoke_module
+
+        def complete_during_revoke(store, mid, **kwargs):
+            result = revoke(store, mid, **kwargs)
+            if mid == self.cfg.module_id:
+                self.complete_at(self.now)
+            return result
+
+        with patch.object(AdmissionStore, "revoke_module", complete_during_revoke):
+            self.request(revoke=True, complete=False)
+        self.assertEqual(self.ctrl.status()["modules"]["dockZeroSlot"]["runtimeState"], "disabled")
+        self.assert_disabled()
+        self.ctrl.list_modules()
+        self.assert_disabled()
+
+    def test_same_second_old_event_replayed_after_new_request_is_not_a_receipt(self):
+        self.request(complete=False)
+        self.complete_at(self.now)
+        self.prefix = self.cfg.events_path.read_text()
+        # The old active snapshot and exact earlier result are both replayed.
+        for mid, path in ((self.cfg.module_id, self.cfg.module_path), (self.cfg.dylib_module_id, self.cfg.dylib_path)):
+            self.store.approve_module(mid, self.cfg.target_bundle_id, module_path=path, module_kind=DOCK_ZERO_SLOT)
+        save_module_state(self.path, self.active)
+        self.cfg.status_path.write_text(json.dumps(self.before))
+        self.request(complete=False)
+        self.publish(self.event)
+        self.assertTrue(self.ctrl.module_status(self.mid)["runtimeState"]["unloadPending"])
+        self.assertEqual(self.path.read_bytes(), self.pending)
 
     def test_brief_status_consumes_before_revision_without_enumerating_modules(self):
         self.request()
@@ -1002,7 +1051,7 @@ class DockTerminalPersistenceTests(unittest.TestCase):
         self.assert_disabled()
         self.assertEqual(brief["modulesRevision"], self.ctrl.status()["modulesRevision"])
 
-    def test_same_pid_new_start_missing_identity_replay_and_expired_receipts_stay_pending(self):
+    def test_same_pid_new_start_missing_identity_replay_and_expired_snapshot_stay_pending(self):
         self.request()
         other_host = dict(self.event["host"], startTime="101.000001")
         other_writer = dict(self.after["writerIdentity"], startTime="91.000001")
@@ -1013,7 +1062,6 @@ class DockTerminalPersistenceTests(unittest.TestCase):
             ("missing start", dict(self.event, host={"pid": 719}), self.after),
             ("wrong target", dict(self.event, target="com.example.Other"), self.after),
             ("wrong reason", dict(self.event, decisionCode=None), self.after),
-            ("same-second replay", json.loads(self.prefix), self.after),
             ("old cycle", dict(self.event, cycle=10), self.after),
             ("future cycle", dict(self.event, cycle=12), self.after),
             ("predates revoke", dict(self.event, timestampUTC="2026-12-14T12:00:00Z"), self.after),
@@ -1029,8 +1077,8 @@ class DockTerminalPersistenceTests(unittest.TestCase):
         self.publish(self.event, self.event)
         self.ctrl.status()
         self.assertEqual(self.path.read_bytes(), self.pending)
-        self.clock.now.return_value = datetime(2026, 12, 14, 12, 0, 7, tzinfo=timezone.utc)
-        self.publish(self.event, status=dict(self.after, updatedAtUTC="2026-12-14T12:00:07Z"))
+        self.clock.now.return_value = datetime(2026, 12, 14, 12, 0, 8, tzinfo=timezone.utc)
+        self.publish(self.event)
         self.assertEqual(self.ctrl.list_modules()["modules"][0]["runtimeState"], "disable_requested")
         self.assertEqual(self.path.read_bytes(), self.pending)
 
@@ -1042,7 +1090,8 @@ class DockTerminalPersistenceTests(unittest.TestCase):
                              ("uninstallResult.hooksDetached", False), ("uninstallResult.dlcloseReturn", 1),
                              ("uninstallResult.moduleUninstall.returnCode", -5),
                              ("uninstallResult.moduleUninstall.data.barrierOk", None),
-                             ("uninstallResult.moduleUninstall.data.stashedRemaining", 1)):
+                             ("uninstallResult.moduleUninstall.data.stashedRemaining", 1),
+                             ("uninstallResult.moduleUninstall.raw", "{}"), ("restoredCount", 2)):
             with self.subTest(field=field):
                 event = json.loads(json.dumps(self.event))
                 part = event["details"]
@@ -1099,6 +1148,21 @@ class DockTerminalPersistenceTests(unittest.TestCase):
         self.ctrl.status()
         self.assertEqual(self.path.read_bytes(), self.pending)
 
+    def test_reapproval_between_verification_and_commit_keeps_pending(self):
+        self.request(revoke=True)
+        real = self.ctrl._dock_unload_confirmed
+
+        def concurrent_approval(state):
+            verified = real(state)
+            self.assertTrue(verified)
+            self.store.approve_module(self.cfg.module_id, self.cfg.target_bundle_id, module_path=self.cfg.module_path)
+            return verified
+
+        with patch.object(self.ctrl, "_dock_unload_confirmed", side_effect=concurrent_approval):
+            self.assertTrue(self.ctrl.module_status(self.mid)["runtimeState"]["unloadPending"])
+        self.assertEqual(self.path.read_bytes(), self.pending)
+        self.assertTrue(self.store.evaluate(self.cfg.module_id, self.cfg.target_bundle_id, module_path=self.cfg.module_path).allowed)
+
     def test_partial_revoke_preserves_unconfirmed_state_and_hooks(self):
         revoke = AdmissionStore.revoke_module
 
@@ -1110,12 +1174,12 @@ class DockTerminalPersistenceTests(unittest.TestCase):
         with patch.object(AdmissionStore, "revoke_module", partial):
             with self.assertRaisesRegex(RuntimeError, "second binding denied"):
                 self.ctrl.revoke_module(self.mid)
-        self.publish(self.event)
+        self.complete_at(self.now)
         self.assertTrue(self.ctrl.module_status(self.mid)["runtimeState"]["unloadPending"])
         self.assertEqual(json.loads(self.path.read_text())["activeHooks"], 1)
 
-    def test_global_disable_requires_every_step_and_persistence(self):
-        self.request()
+    def test_global_disable_requires_every_step_but_cannot_confirm_module_unload(self):
+        self.request(complete=False)
         for target, name, outcome in (
             (AdmissionStore, "env_disable", PermissionError("gate denied")),
             (AdmissionStore, "env_disable", {"env_opt_in": False, "corrupt": True}),
@@ -1136,18 +1200,27 @@ class DockTerminalPersistenceTests(unittest.TestCase):
                 self.assertFalse(out["disabled"])
                 self.assertNotIn("disabledAtUTC", out)
                 self.assertEqual(self.path.read_bytes(), self.pending)
+        result = self.ctrl.disable()
+        self.assertTrue(result["disabled"], result)
+        self.assertEqual(result["exitCode"], 0)
+        self.assertTrue(result["unloadPending"])
+        self.assertEqual(self.path.read_bytes(), self.pending)
+
+    def test_global_stop_with_active_hooks_records_only_pending_or_reports_write_failure(self):
+        original = self.path.read_bytes()
         with patch("ew_framework.ewctl.save_module_state", side_effect=PermissionError("read-only")):
             failed = self.ctrl.disable()
             self.assertFalse(failed["disabled"])
             self.assertIn("read-only", failed["error"])
-            self.assertEqual(self.path.read_bytes(), self.pending)
+            self.assertEqual(self.path.read_bytes(), original)
         result = self.ctrl.disable()
         self.assertTrue(result["disabled"], result)
         self.assertEqual(result["exitCode"], 0)
-        self.assert_disabled()
+        state = json.loads(self.path.read_text())
+        self.assertEqual((state["state"], state["unloadPending"], state["activeHooks"]), ("disable_requested", True, 1))
 
     def test_stale_global_stop_cannot_clobber_new_enable(self):
-        self.request()
+        self.request(complete=False)
 
         def stop(**kwargs):
             save_module_state(self.path, self.active)
@@ -1158,7 +1231,7 @@ class DockTerminalPersistenceTests(unittest.TestCase):
         self.assertTrue(json.loads(self.path.read_text())["enabled"])
 
     def test_rollback_and_uninstall_propagate_nested_stop_failure(self):
-        self.request()
+        self.request(complete=False)
         self.store.env_disable()
         failed = dict(self.stop, exitCode=1, fridaCacheLeftovers=["leftover"])
         self.ctrl.mgr.rollback.return_value = dict(rolledBack=True, envOptInAfter=False, daemonExited=True,
@@ -1169,6 +1242,15 @@ class DockTerminalPersistenceTests(unittest.TestCase):
                 result = method()
                 self.assertFalse(result[flag])
                 self.assertNotEqual(result["exitCode"], 0)
+                self.assertEqual(self.path.read_bytes(), self.pending)
+        self.ctrl.mgr.rollback.return_value = dict(rolledBack=True, envOptInAfter=False, daemonExited=True,
+            plistRemoved=True, exitCode=0, steps=[dict(step="stop_daemon", ok=True, result=self.stop)])
+        self.ctrl.mgr.uninstall.return_value = dict(uninstalled=True, exitCode=0, plistRemoved=True, stop=self.stop)
+        for method, flag in ((self.ctrl.rollback, "rolledBack"), (self.ctrl.uninstall, "uninstalled")):
+            with self.subTest(success=flag):
+                result = method()
+                self.assertTrue(result[flag], result)
+                self.assertTrue(result["unloadPending"])
                 self.assertEqual(self.path.read_bytes(), self.pending)
 
 
