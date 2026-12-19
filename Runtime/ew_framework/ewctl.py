@@ -37,6 +37,7 @@ from .launchagent import (
     LaunchAgentManager,
     ServiceConfig,
     default_venv_python,
+    stop_succeeded,
 )
 from .policy import (
     ALLOWED_POLICY_MODES,
@@ -355,12 +356,6 @@ def _clean_dock_unload(details):
                 and json.loads(native["raw"]) == data)
     except (KeyError, TypeError, ValueError):
         return False
-
-
-def _stop_succeeded(result):
-    return (isinstance(result, dict) and result.get("stopped") is True and not result.get("error")
-            and _integer(result.get("exitCode"), 0) and result.get("processExited") is True
-            and _integer(result.get("bootoutExitCode"), 0) and result.get("fridaCacheLeftovers") == [])
 
 
 class EwctlController:
@@ -1019,14 +1014,15 @@ class EwctlController:
         try:
             stop_res = self.mgr.stop(wait_stop=wait_stop)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-            stop_res = {"stopped": False, "error": str(exc)}
+            stop_res = {"stopped": False, "processExited": False, "exitCode": 1, "error": str(exc)}
             observer_stop = None
         else:
             try:
                 observer_stop = self.observer_sessions.stop()
             except (RuntimeError, OSError, ValueError) as exc:
                 observer_stop = {"stopped": False, "error": str(exc)}
-        ok = (env_disabled and _stop_succeeded(stop_res) and isinstance(observer_stop, dict)
+        plist_preserved = self.cfg.plist_path.is_file()
+        ok = (env_disabled and stop_succeeded(stop_res, plist_exists=plist_preserved) and isinstance(observer_stop, dict)
               and observer_stop.get("stopped") is True and not observer_stop.get("error")
               and _integer(observer_stop.get("exitCode", 0), 0))
         result = {
@@ -1035,7 +1031,7 @@ class EwctlController:
             "exitCode": 0 if ok else 1,
             "envOptInAfter": False if env_disabled else None,
             "envDisableError": env_err,
-            "plistPreserved": self.cfg.plist_path.is_file(),
+            "plistPreserved": plist_preserved,
             "plistPath": str(self.cfg.plist_path),
             "stop": stop_res,
             "observerSession": observer_stop,
@@ -1085,25 +1081,29 @@ class EwctlController:
                      if step.get("step") == "stop_daemon" and step.get("ok") is True), None)
         ok = (res.get("rolledBack") is True and _integer(res.get("exitCode"), 0)
               and res.get("envOptInAfter") is False and res.get("daemonExited") is True
-              and res.get("plistRemoved") is True and _stop_succeeded(stop))
+              and res.get("plistRemoved") is True and stop_succeeded(stop))
         return self._finish_dock_stop(res, "rolledBack", version, ok)
 
     def uninstall(self, purge_state=False, wait_stop=10.0):
         version = self._dock_state_version()
         store = AdmissionStore(self.cfg.store_path)
         env_disabled = None
+        env_error = None
         try:
             if store.path.exists():
                 st = store.env_disable(note="ewctl uninstall")
                 env_disabled = st.get("env_opt_in") is False and not st.get("corrupt") and not st.get("error")
-        except (OSError, RuntimeError, ValueError):
+                if not env_disabled:
+                    env_error = st.get("error") or "Environment disable not confirmed"
+        except (OSError, RuntimeError, ValueError) as exc:
+            env_error = f"{type(exc).__name__}: {exc}"
             env_disabled = False
-        res = self.mgr.uninstall(purge_state=purge_state, wait_stop=wait_stop)
+        res = self.mgr.uninstall(purge_state=purge_state, wait_stop=wait_stop, env_disable_error=env_error)
         res["command"] = "uninstall"
         res["envDisabled"] = env_disabled
         ok = (env_disabled is not False and res.get("uninstalled") is True
               and _integer(res.get("exitCode"), 0) and res.get("plistRemoved") is True
-              and _stop_succeeded(res.get("stop")))
+              and stop_succeeded(res.get("stop"), plist_exists=res.get("plistExisted")))
         return self._finish_dock_stop(res, "uninstalled", version, ok)
 
     def policy(

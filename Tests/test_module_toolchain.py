@@ -934,7 +934,8 @@ class DockTerminalPersistenceTests(unittest.TestCase):
             self.daemon._write_status()
         self.before = json.loads(cfg.status_path.read_text())
         self.prefix = cfg.events_path.read_text()
-        self.stop = dict(stopped=True, exitCode=0, processExited=True, bootoutExitCode=0, fridaCacheLeftovers=[])
+        self.stop = dict(stopped=True, exitCode=0, processExited=True,
+                         bootoutCalled=True, bootoutExitCode=0, fridaCacheLeftovers=[])
         mgr = Mock()
         mgr.stop.return_value = self.stop
         mgr.status.return_value = {"launchctl": {"loaded": True}, "daemon": {"loaded": False},

@@ -4,6 +4,7 @@ Uses only per-user ~/Library/LaunchAgents/<label>.plist and launchctl
 bootstrap/bootout/print gui/<uid> (zero sudo). Enforces fail-closed two-gate
 preflight before service start and ordered one-click rollback.
 """
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -265,6 +266,42 @@ def _default_frida_caches():
     if not tmp.exists():
         return []
     return sorted(str(p) for p in tmp.glob("ew-frida-*"))
+
+
+def stop_succeeded(result, *, plist_exists=False):
+    """Accept only a clean bootout or an explicitly confirmed absent service."""
+    if not (isinstance(result, dict) and result.get("stopped") is True and not result.get("error")
+            and type(result.get("exitCode")) is int and result["exitCode"] == 0
+            and result.get("processExited") is True and result.get("fridaCacheLeftovers") == []):
+        return False
+    if result.get("bootoutCalled") is True:
+        return type(result.get("bootoutExitCode")) is int and result["bootoutExitCode"] == 0
+    return (result.get("bootoutCalled") is False and not plist_exists
+            and "bootoutExitCode" in result and result["bootoutExitCode"] is None
+            and result.get("wasLoaded") is False and result.get("previousPid") is None
+            and result.get("absenceConfirmed") is True)
+
+
+def _skipped(step, reason):
+    return {"step": step, "ok": False, "skipped": True, "reason": reason}
+
+
+@contextmanager
+def _pending_removals():
+    # Keep the original inodes until every requested step succeeds. Never copy
+    # potentially large logs or overwrite a replacement created during cleanup.
+    with ExitStack() as backups, ExitStack() as restore:
+        def remove(path):
+            if not path.exists():
+                return False
+            directory = backups.enter_context(tempfile.TemporaryDirectory(dir=path.parent))
+            saved = Path(directory) / path.name
+            os.link(path, saved, follow_symlinks=False)
+            path.unlink()
+            restore.callback(os.link, saved, path, follow_symlinks=False)
+            return True
+
+        yield remove, restore.pop_all
 
 
 class LaunchAgentManager:
@@ -554,98 +591,143 @@ class LaunchAgentManager:
         health = h_fn(dock_pid)
         return dock_pid, pf, health
 
+    def _stop_and_remove_plist(self, wait_stop, steps, remove):
+        try:
+            stop = self.stop(wait_stop=wait_stop)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            stop = {"error": f"{type(exc).__name__}: {exc}"}
+        path = self.cfg.plist_path
+        existed = path.is_file()
+        confirmed = stop_succeeded(stop, plist_exists=existed)
+        if not confirmed:
+            if not isinstance(stop, dict):
+                stop = {}
+            error = stop.get("error") or stop.get("bootoutOutput") or "Daemon stop not confirmed"
+            rc = stop.get("exitCode")
+            stop = dict(stop, stopped=False, processExited=False, error=error,
+                        exitCode=rc if type(rc) is int and rc else 1)
+        steps.append({"step": "stop_daemon", "ok": confirmed, "result": stop, "error": stop.get("error")})
+
+        failed = next((step for step in steps if not step["ok"]), None)
+        plist = {"step": "remove_plist", "ok": False, "existed": existed, "plistPath": str(path)}
+        if failed:
+            plist.update(_skipped("remove_plist", failed["step"] + "_failed"))
+        else:
+            try:
+                remove(path)
+                plist["ok"] = not path.exists()
+                if not plist["ok"]:
+                    plist["error"] = "LaunchAgent plist still exists"
+            except OSError as exc:
+                plist["error"] = f"{type(exc).__name__}: {exc}"
+        steps.append(plist)
+        return stop, plist
+
     def rollback(self, wait_stop=10.0, check_dock_health=True):
-        steps = []
-        # 1. Disable Gate 1 (env_opt_in=False) so even a racing restart refuses to load.
-        store = AdmissionStore(self.cfg.store_path)
-        env_disabled = False
+        # Disable Gate 1 first; still attempt stop if disabling failed, but
+        # never remove evidence or signal Dock after a failed prerequisite.
         env_err = None
         try:
-            st = store.env_disable(note="service rollback")
-            env_disabled = st["env_opt_in"] is False
-        except Exception as exc:
+            st = AdmissionStore(self.cfg.store_path).env_disable(note="service rollback")
+            if st.get("env_opt_in") is not False or st.get("corrupt") or st.get("error"):
+                env_err = st.get("error") or "Environment disable not confirmed"
+        except (OSError, RuntimeError, ValueError) as exc:
             env_err = f"{type(exc).__name__}: {exc}"
-        steps.append({"step": "env_disable", "ok": env_disabled, "error": env_err})
-
-        # 2. Bootout LaunchAgent and wait for clean daemon exit.
-        stop_res = self.stop(wait_stop=wait_stop)
-        steps.append({"step": "stop_daemon", "ok": stop_res["stopped"], "result": stop_res})
-
-        # 3. Remove LaunchAgent plist.
-        plist_removed = False
-        plist_existed = self.cfg.plist_path.is_file()
-        if plist_existed:
-            self.cfg.plist_path.unlink()
-            plist_removed = not self.cfg.plist_path.exists()
-        else:
-            plist_removed = True
-        steps.append({"step": "remove_plist", "ok": plist_removed, "existed": plist_existed, "plistPath": str(self.cfg.plist_path)})
-
-        # 4. Verify native Apple Dock AX health; bounded recovery ONLY if confirmed unresponsive.
-        dock_health = None
-        dock_pid = None
+        steps = [{"step": "env_disable", "ok": env_err is None, "error": env_err}]
+        dock_health = dock_pid = recovery_result = None
         recovery_attempted = False
-        recovery_result = None
-        dock_healthy = True
-        if check_dock_health:
-            try:
-                dock_pid, pf, dock_health = self._observe_dock_health()
-                dock_healthy = bool(dock_health.get("responsive") is True)
-                steps.append({"step": "dock_health_check", "ok": dock_healthy, "dockPid": dock_pid, "health": dock_health})
-                if dock_health.get("axTrusted") is True and dock_health.get("axError") == -25204:
-                    recovery_attempted = True
-                    kill_fn = self._dock_kill or (lambda pid: subprocess.run(["/bin/kill", "-TERM", str(pid)], capture_output=True, text=True, timeout=4).returncode)
-                    kill_rc = kill_fn(dock_pid)
-                    time.sleep(0.5)
-                    after_pid, _, after_health = self._observe_dock_health()
-                    dock_healthy = bool(after_health.get("responsive") is True)
-                    recovery_result = {"signaledPid": dock_pid, "killExitCode": kill_rc, "afterDockPid": after_pid, "afterHealth": after_health}
-                    steps.append({"step": "bounded_dock_recovery", "ok": dock_healthy, "result": recovery_result})
-            except Exception as exc:
-                dock_healthy = False
-                steps.append({"step": "dock_health_check", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        with _pending_removals() as (remove, commit):
+            stop, plist = self._stop_and_remove_plist(wait_stop, steps, remove)
+            rolled_back = plist["ok"]
+            if check_dock_health and not rolled_back:
+                reason = plist.get("reason", "remove_plist_failed")
+                steps.extend((_skipped("dock_health_check", reason), _skipped("bounded_dock_recovery", reason)))
+            elif check_dock_health:
+                step = {"step": "dock_health_check", "ok": False}
+                steps.append(step)
+                try:
+                    dock_pid, _, dock_health = self._observe_dock_health()
+                    step.update(ok=dock_health.get("responsive") is True, dockPid=dock_pid, health=dock_health)
+                    if (dock_health.get("responsive") is False and dock_health.get("axTrusted") is True
+                            and dock_health.get("axError") == -25204):
+                        recovery_attempted = True
+                        recovery_result = {"signaledPid": dock_pid}
+                        step = {"step": "bounded_dock_recovery", "ok": False, "result": recovery_result}
+                        steps.append(step)
+                        kill_fn = self._dock_kill or (lambda pid: subprocess.run(["/bin/kill", "-TERM", str(pid)], capture_output=True, text=True, timeout=4).returncode)
+                        kill_rc = kill_fn(dock_pid)
+                        recovery_result["killExitCode"] = kill_rc
+                        if kill_rc == 0:
+                            time.sleep(0.5)
+                            after_pid, _, after_health = self._observe_dock_health()
+                            recovery_result.update(afterDockPid=after_pid, afterHealth=after_health)
+                            step["ok"] = after_health.get("responsive") is True
+                        else:
+                            step["error"] = f"Dock recovery exited with {kill_rc}"
+                except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                    step["error"] = f"{type(exc).__name__}: {exc}"
+                rolled_back = step["ok"]
+                if not rolled_back and not recovery_attempted:
+                    steps.append(_skipped("bounded_dock_recovery", "dock_unresponsiveness_not_confirmed"))
+            if rolled_back:
+                commit()
+            elif plist["ok"] and plist["existed"]:
+                plist["restored"] = True
 
-        caches = self._caches()
-        rolled_back = env_disabled and stop_res["stopped"] and plist_removed and dock_healthy and (not caches)
-        return {
+        result = {
             "schemaVersion": 1,
-            "rolledBackAtUTC": _utc_now(),
             "rolledBack": rolled_back,
             "exitCode": 0 if rolled_back else 1,
             "label": self.cfg.label,
             "domain": self.domain,
-            "envOptInAfter": False if env_disabled else None,
-            "daemonExited": stop_res["stopped"],
-            "plistRemoved": plist_removed,
+            "envOptInAfter": False if env_err is None else None,
+            "daemonExited": stop["stopped"],
+            "plistRemoved": rolled_back,
             "dockPid": dock_pid,
             "dockHealth": dock_health,
             "dockRecoveryAttempted": recovery_attempted,
             "dockRecovery": recovery_result,
-            "fridaCacheLeftovers": caches,
+            "fridaCacheLeftovers": stop.get("fridaCacheLeftovers"),
             "steps": steps,
         }
+        if rolled_back:
+            result["rolledBackAtUTC"] = _utc_now()
+        return result
 
-    def uninstall(self, purge_state=False, wait_stop=10.0):
-        stop_res = self.stop(wait_stop=wait_stop)
-        plist_existed = self.cfg.plist_path.is_file()
-        if plist_existed:
-            self.cfg.plist_path.unlink()
-        plist_removed = not self.cfg.plist_path.exists()
+    def uninstall(self, purge_state=False, wait_stop=10.0, *, env_disable_error=None):
+        steps = []
+        if env_disable_error:
+            steps.append({"step": "env_disable", "ok": False, "error": env_disable_error})
         purged = []
-        if purge_state:
-            for p in (self.cfg.status_path, self.cfg.events_path, self.cfg.stdout_log, self.cfg.stderr_log):
-                if p.is_file():
-                    p.unlink()
-                    purged.append(str(p))
-        ok = stop_res["stopped"] and plist_removed and not stop_res["fridaCacheLeftovers"]
+        with _pending_removals() as (remove, commit):
+            stop, plist = self._stop_and_remove_plist(wait_stop, steps, remove)
+            ok = plist["ok"]
+            if purge_state and not ok:
+                steps.append(_skipped("purge_state", plist.get("reason", "remove_plist_failed")))
+            elif purge_state:
+                try:
+                    for path in (self.cfg.status_path, self.cfg.events_path, self.cfg.stdout_log, self.cfg.stderr_log):
+                        if remove(path):
+                            purged.append(str(path))
+                    steps.append({"step": "purge_state", "ok": True})
+                except OSError as exc:
+                    ok = False
+                    steps.append({"step": "purge_state", "ok": False, "path": str(path),
+                                  "error": f"{type(exc).__name__}: {exc}"})
+                    purged.clear()
+                    if plist["existed"]:
+                        plist["restored"] = True
+            if ok:
+                commit()
         return {
             "uninstalled": ok,
             "exitCode": 0 if ok else 1,
             "label": self.cfg.label,
             "domain": self.domain,
-            "plistExisted": plist_existed,
-            "plistRemoved": plist_removed,
+            "plistExisted": plist["existed"],
+            "plistRemoved": ok,
             "ledgerPreserved": True,
             "purgedRuntimeFiles": purged,
-            "stop": stop_res,
+            "stop": stop,
+            "steps": steps,
         }
