@@ -26,7 +26,7 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DIR = REPO_ROOT / "Runtime"
@@ -34,8 +34,9 @@ if str(RUNTIME_DIR) not in sys.path:
     sys.path.insert(0, str(RUNTIME_DIR))
 
 from ew_framework.admission import AdmissionStore, ValidationError, default_store_path
-from ew_framework.ewctl import EwctlController, run_ewctl
-from ew_framework.ipc import ModuleIPCServer, default_ipc_socket_path, default_module_state
+from ew_framework.daemon import ActiveSession, FridaPersistentBackend, HostIdentity, ReconcileDaemon
+from ew_framework.ewctl import BUILTIN_DOCK_MODULE_ID, EwctlController, run_ewctl
+from ew_framework.ipc import ModuleIPCServer, default_ipc_socket_path, default_module_state, save_module_state
 from ew_framework.launchagent import ServiceConfig
 from ew_framework.manifest import (
     ManifestConflictError,
@@ -46,8 +47,9 @@ from ew_framework.manifest import (
     validate_config,
     validate_manifest,
 )
+from ew_framework.probes import DOCK_ZERO_SLOT, ProbeSpec
 from ew_framework.registry import ModuleRegistry, default_modules_dir
-from Tests.test_ewctl_and_debounce import _FakeAppSessions
+from Tests.test_ewctl_and_debounce import _FakeAppSessions, _make_fake_handle
 
 
 def _sample_manifest(
@@ -616,7 +618,6 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                 self.assertEqual(mf["license"], "MPL-2.0")
 
     def test_builtin_dock_zero_slot_install_enable_list_and_toggle_linkage(self):
-        from ew_framework.ewctl import BUILTIN_DOCK_MODULE_ID
         from ew_framework.launchagent import DEFAULT_SERVICE_LABEL, LaunchAgentManager
 
         self.assertEqual(DEFAULT_SERVICE_LABEL, "com.macfoundry.dock-watch")
@@ -830,11 +831,9 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
             self.assertTrue(ctrl.disable(wait_stop=1.0)["disabled"])
             self.assertFalse(store.status()["env_opt_in"])
             self.assertFalse(loaded["on"])
-            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "disabled")
+            self.assertEqual(ctrl.list_modules()["modules"][0]["runtimeState"], "disable_requested")
 
     def test_dock_off_and_revoke_fail_without_global_fallback(self):
-        from ew_framework.ewctl import BUILTIN_DOCK_MODULE_ID
-
         for args in (["toggle-module", BUILTIN_DOCK_MODULE_ID, "--off"], ["revoke", BUILTIN_DOCK_MODULE_ID]):
             with self.subTest(args=args), tempfile.TemporaryDirectory() as td:
                 factory, path, modules = self._controller_factory(Path(td), self._make_fake_runner())
@@ -864,6 +863,395 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                 for mid in (ctrl.cfg.module_id, ctrl.cfg.dylib_module_id):
                     self.assertEqual(store.evaluate(mid, ctrl.cfg.target_bundle_id, code_sha256="a" * 64).code,
                                      "module_revoked")
+
+
+class DockTerminalPersistenceTests(unittest.TestCase):
+    mid = BUILTIN_DOCK_MODULE_ID
+    now = "2026-12-14T12:00:01Z"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.directory = root / "modules" / self.mid
+        self.directory.mkdir(parents=True)
+        self.path = self.directory / "state.json"
+        self.cfg = cfg = ServiceConfig(
+            repo_root=root, modules_dir=root / "modules", state_dir=root / "state",
+            launch_agents_dir=root / "LA", log_dir=root / "logs",
+            module_path=self.directory / "DockZeroSlotProbe.js",
+            dylib_path=self.directory / "libew_dock_zero_slot_arm64e.dylib",
+        ).resolved()
+        (self.directory / "module.json").write_bytes((REPO_ROOT / "Modules/DockZeroSlot/module.json").read_bytes())
+        cfg.module_path.write_bytes(b"offline probe")
+        cfg.dylib_path.write_bytes(b"offline module")
+        clock = patch("ew_framework.ewctl.datetime", wraps=datetime)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+        self.clock.now.return_value = datetime(2026, 12, 14, 12, 0, 2, tzinfo=timezone.utc)
+        stamp = patch("ew_framework.admission.utc_now", return_value=self.now)
+        stamp.start()
+        self.addCleanup(stamp.stop)
+        self.store = AdmissionStore(cfg.store_path)
+        self.store.env_enable()
+        probe, dylib, _ = [self.store.approve_module(mid, cfg.target_bundle_id, module_path=path,
+                                                     module_kind="dock_zero_slot")["code_sha256"]
+                           for mid, path in ((cfg.module_id, cfg.module_path), (cfg.dylib_module_id, cfg.dylib_path),
+                                             (self.mid, cfg.dylib_path))]
+        self.active = dict(default_module_state(self.mid, dylib, probe), enabled=True, state="active",
+                           activeHooks=1, configVersion=7)
+        save_module_state(self.path, self.active)
+        # Feed only the native reply through a fake handle. Use the real backend
+        # result serializer and daemon JSON/JSONL writers, never its loader.
+        handle = _make_fake_handle()
+        data = dict(protocolVersion=1, restoredCount=1, prunedDead=0, stashedRemaining=0, tileCountAfter=5,
+                    barrierOk=True, hideOps=1, restoreOps=1, dropOps=0)
+        exports = handle["script"].exports_sync
+        exports.uninstall = Mock(return_value=dict(
+            protocolVersion=1, uninstalled=True, hooksDetached=True,
+            moduleUninstall=dict(returnCode=0, raw=json.dumps(data), data=data), dlcloseAttempted=True,
+            dlcloseReturn=0, dlcloseError=None, stillResidentAfterDlclose=False, postDlcloseNoloadHandle=None))
+        exports.status = Mock(side_effect=RuntimeError("offline script is unloaded"))
+        exports.sdk_status = Mock(return_value=dict(returnCode=0, nativePid=719, runtimePid=719,
+                                                    data=dict(state="enabled", activeHooks=1, faultCount=0)))
+        host = HostIdentity(cfg.target_bundle_id, 719, 501, "100.000001", "a" * 40, "/fixture/Dock", cfg.target_bundle_id)
+        spec = ProbeSpec(cfg.module_id, DOCK_ZERO_SLOT, cfg.module_path, cfg.target_bundle_id,
+                         dylib_module_id=cfg.dylib_module_id, dylib_path=cfg.dylib_path)
+        writer = dict(pid=9001, uid=501, startTime="90.000001", executable="/fixture/watch")
+        with patch("ew_framework.daemon.process_identity", return_value=writer):
+            self.daemon = ReconcileDaemon(self.store, spec, None, object.__new__(FridaPersistentBackend),
+                                          status_path=cfg.status_path, events_path=cfg.events_path)
+        loaded_at = "2026-12-14T12:00:00Z"
+        self.daemon.active = ActiveSession(host, cfg.module_id, DOCK_ZERO_SLOT, probe, dylib, loaded_at,
+                                           {"loaded": True, "nativePid": host.pid}, handle)
+        self.daemon.last_host = host
+        self.daemon.last_decision = self.store.evaluate(cfg.module_id, cfg.target_bundle_id, module_path=cfg.module_path).to_dict()
+        self.daemon.counters.update(reconcileCycles=10, loadAttempts=1, loadSuccesses=1)
+        self.daemon.last_action = "loaded"
+        with patch("ew_framework.daemon.utc_now", return_value=loaded_at):
+            self.daemon._record_event("loaded", host, "allowed", {"codeSha256": probe, "dylibSha256": dylib,
+                                                                "receipt": self.daemon.active.receipt})
+            self.daemon._write_status()
+        self.before = json.loads(cfg.status_path.read_text())
+        self.prefix = cfg.events_path.read_text()
+        self.stop = dict(stopped=True, exitCode=0, processExited=True, bootoutExitCode=0, fridaCacheLeftovers=[])
+        mgr = Mock()
+        mgr.stop.return_value = self.stop
+        mgr.status.return_value = {"launchctl": {"loaded": True}, "daemon": {"loaded": False},
+                                   "policy": {"corrupt": False}, "admission": {"env_opt_in": True, "corrupt": False}}
+        self.ctrl = EwctlController(cfg, manager=mgr, uid_fn=lambda: 501, observer_sessions=_FakeAppSessions())
+
+    def complete_at(self, stamp):
+        with patch("ew_framework.daemon.utc_now", return_value=stamp):
+            self.daemon.reconcile_once()
+        self.after = json.loads(self.cfg.status_path.read_text())
+        self.event = json.loads(self.cfg.events_path.read_text().splitlines()[-1])
+
+    def request(self, revoke=False, *, complete=True):
+        result = self.ctrl.revoke_module(self.mid) if revoke else self.ctrl.toggle_module(self.mid, False)
+        self.assertTrue(result["unloadPending"])
+        self.assertFalse(result["serviceStopped"])
+        state = json.loads(self.path.read_text())
+        self.assertEqual((state["state"], state["activeHooks"]), ("disable_requested", 1))
+        if revoke:
+            self.assertFalse(result["disabledAfterRevoke"])
+            self.assertEqual(result["revokedCount"], 1)
+        self.pending = self.path.read_bytes()
+        if complete:
+            self.complete_at("2026-12-14T12:00:02Z")
+
+    def publish(self, *events, status=None):
+        self.cfg.events_path.write_text(self.prefix + "".join(json.dumps(e) + "\n" for e in events))
+        self.cfg.status_path.write_text(json.dumps(self.after if status is None else status))
+
+    def assert_disabled(self):
+        state = json.loads(self.path.read_text())
+        self.assertEqual((state["enabled"], state["state"], state["activeHooks"]), (False, "disabled", 0))
+        self.assertFalse(state.get("unloadPending"))
+        self.assertNotIn("unloadRequest", state)
+        self.assertEqual(state["configVersion"], 7)
+
+    def test_toggle_consumes_only_appended_terminal_result_once_and_isolates_other_modules(self):
+        other = "org.example.other"
+        folder = self.directory.parent / other
+        folder.mkdir()
+        (folder / "module.json").write_text(json.dumps(_sample_manifest(other, entry_dylib="other.dylib")))
+        (folder / "other.dylib").write_bytes(b"other")
+        path = folder / "state.json"
+        save_module_state(path, dict(default_module_state(other), state="disable_requested", unloadPending=True))
+        untouched = path.read_bytes()
+        self.request()
+        self.ctrl.toggle_module(self.mid, False)
+        self.assertEqual(self.path.read_bytes(), self.pending)
+        self.publish()
+        self.assertEqual(self.ctrl.status()["modules"]["dockZeroSlot"]["runtimeState"], "disable_requested")
+        self.assertEqual(self.path.read_bytes(), self.pending)
+        self.publish(dict(self.event, moduleId=other), self.event)
+        item = next(m for m in self.ctrl.list_modules()["modules"] if m["id"] == self.mid)
+        self.assertEqual(item["runtimeState"], "disabled")
+        self.assertTrue(item["approved"])
+        self.assert_disabled()
+        self.assertEqual(path.read_bytes(), untouched)
+        inode = self.path.stat().st_ino
+        self.ctrl.mgr.status.return_value["daemon"].update(
+            loaded=True, windowStreamReady=True, watchedDockPid=719, nativeStatusPid=719,
+            nativeStatusAgeMs=0, nativeStatus={"state": "enabled", "activeHooks": 1})
+        self.assertEqual(self.ctrl.module_status(self.mid)["runtimeState"]["state"], "disabled")
+        self.assertEqual(self.ctrl.status()["modules"]["activeIds"], [])
+        self.assertEqual(self.path.stat().st_ino, inode)
+        self.assertTrue(self.store.status()["env_opt_in"])
+        self.ctrl.mgr.stop.assert_not_called()
+        self.assertEqual(self.ctrl.observer_sessions.calls, [])
+
+    def test_revoke_module_status_commits_later_denied_cycle_without_reapproval(self):
+        self.request(revoke=True)
+        self.clock.now.return_value = datetime(2026, 12, 14, 12, 1, 12, tzinfo=timezone.utc)
+        with patch("ew_framework.daemon.utc_now", return_value="2026-12-14T12:01:12Z"):
+            self.daemon.reconcile_once()
+        module = self.ctrl.module_status(self.mid)
+        self.assertFalse(module["approved"])
+        self.assertEqual(module["runtimeState"]["state"], "disabled")
+        self.assert_disabled()
+
+    def test_same_second_unload_during_first_revocation_is_not_lost(self):
+        revoke = AdmissionStore.revoke_module
+
+        def complete_during_revoke(store, mid, **kwargs):
+            result = revoke(store, mid, **kwargs)
+            if mid == self.cfg.module_id:
+                self.complete_at(self.now)
+            return result
+
+        with patch.object(AdmissionStore, "revoke_module", complete_during_revoke):
+            self.request(revoke=True, complete=False)
+        self.assertEqual(self.ctrl.status()["modules"]["dockZeroSlot"]["runtimeState"], "disabled")
+        self.assert_disabled()
+        self.ctrl.list_modules()
+        self.assert_disabled()
+
+    def test_same_second_old_event_replayed_after_new_request_is_not_a_receipt(self):
+        self.request(complete=False)
+        self.complete_at(self.now)
+        self.prefix = self.cfg.events_path.read_text()
+        # The old active snapshot and exact earlier result are both replayed.
+        for mid, path in ((self.cfg.module_id, self.cfg.module_path), (self.cfg.dylib_module_id, self.cfg.dylib_path)):
+            self.store.approve_module(mid, self.cfg.target_bundle_id, module_path=path, module_kind=DOCK_ZERO_SLOT)
+        save_module_state(self.path, self.active)
+        self.cfg.status_path.write_text(json.dumps(self.before))
+        self.request(complete=False)
+        self.publish(self.event)
+        self.assertTrue(self.ctrl.module_status(self.mid)["runtimeState"]["unloadPending"])
+        self.assertEqual(self.path.read_bytes(), self.pending)
+
+    def test_brief_status_consumes_before_revision_without_enumerating_modules(self):
+        self.request()
+        self.publish(self.event)
+        brief = self.ctrl.status(include_modules=False)
+        self.assertNotIn("modules", brief)
+        self.assert_disabled()
+        self.assertEqual(brief["modulesRevision"], self.ctrl.status()["modulesRevision"])
+
+    def test_same_pid_new_start_missing_identity_replay_and_expired_snapshot_stay_pending(self):
+        self.request()
+        other_host = dict(self.event["host"], startTime="101.000001")
+        other_writer = dict(self.after["writerIdentity"], startTime="91.000001")
+        for label, event, status in (
+            ("reused Dock PID", dict(self.event, host=other_host), self.after),
+            ("new Dock", self.event, dict(self.after, host=other_host)),
+            ("new writer", self.event, dict(self.after, writerIdentity=other_writer)),
+            ("missing start", dict(self.event, host={"pid": 719}), self.after),
+            ("wrong target", dict(self.event, target="com.example.Other"), self.after),
+            ("wrong reason", dict(self.event, decisionCode=None), self.after),
+            ("old cycle", dict(self.event, cycle=10), self.after),
+            ("future cycle", dict(self.event, cycle=12), self.after),
+            ("predates revoke", dict(self.event, timestampUTC="2026-12-14T12:00:00Z"), self.after),
+            ("future", dict(self.event, timestampUTC="2026-12-14T12:00:03Z"), self.after),
+            ("invalid", dict(self.event, timestampUTC=None), self.after),
+            ("still live", self.event, self.before),
+            ("missing counter", self.event, dict(self.after, counters={})),
+        ):
+            with self.subTest(label=label):
+                self.publish(event, status=status)
+                self.assertTrue(self.ctrl.module_status(self.mid)["runtimeState"]["unloadPending"])
+                self.assertEqual(self.path.read_bytes(), self.pending)
+        self.publish(self.event, self.event)
+        self.ctrl.status()
+        self.assertEqual(self.path.read_bytes(), self.pending)
+        self.clock.now.return_value = datetime(2026, 12, 14, 12, 0, 8, tzinfo=timezone.utc)
+        self.publish(self.event)
+        self.assertEqual(self.ctrl.list_modules()["modules"][0]["runtimeState"], "disable_requested")
+        self.assertEqual(self.path.read_bytes(), self.pending)
+
+    def test_refuses_incomplete_ambiguous_or_failed_native_results(self):
+        self.request()
+        for field, value in (("errors", ["failed"]), ("wasAlreadyDetached", True), ("sessionDetached", 1),
+                             ("postUnloadRPCRejected", False), ("observerStopped", False), ("dlcloseReturn", False),
+                             ("stillResidentAfterDlclose", True), ("uninstallResult", None),
+                             ("uninstallResult.hooksDetached", False), ("uninstallResult.dlcloseReturn", 1),
+                             ("uninstallResult.moduleUninstall.returnCode", -5),
+                             ("uninstallResult.moduleUninstall.data.barrierOk", None),
+                             ("uninstallResult.moduleUninstall.data.stashedRemaining", 1),
+                             ("uninstallResult.moduleUninstall.raw", "{}"), ("restoredCount", 2)):
+            with self.subTest(field=field):
+                event = json.loads(json.dumps(self.event))
+                part = event["details"]
+                *parents, key = field.split(".")
+                for parent in parents:
+                    part = part[parent]
+                if value is None:
+                    del part[key]
+                else:
+                    part[key] = value
+                self.publish(event)
+                self.assertEqual(self.ctrl.status()["modules"]["dockZeroSlot"]["runtimeState"], "disable_requested")
+                self.assertEqual(self.path.read_bytes(), self.pending)
+        self.publish(self.event)
+        self.cfg.events_path.write_text(self.prefix + "{broken\n")
+        self.ctrl.list_modules()
+        self.assertEqual(self.path.read_bytes(), self.pending)
+
+    def test_confirmation_write_failure_leaves_retryable_record(self):
+        self.request()
+        self.publish(self.event)
+        with patch("ew_framework.ewctl.save_module_state", side_effect=PermissionError("read-only")):
+            rc, out, _ = _run_ewctl_json(["module-status", self.mid, "--json"], controller_factory=lambda _: self.ctrl)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("read-only", out["error"])
+        self.assertEqual(self.path.read_bytes(), self.pending)
+        self.ctrl.status()
+        self.assert_disabled()
+
+    def test_missing_request_evidence_cannot_be_reconstructed_or_erased_by_uninstall(self):
+        self.cfg.status_path.write_text(json.dumps(dict(self.before, activeSession=None)))
+        self.request()
+        self.publish(self.event)
+        self.assertIn("missing", self.ctrl.module_status(self.mid)["runtimeState"]["reason"])
+        with self.assertRaises(ValidationError):
+            self.ctrl.uninstall_module(self.mid)
+        self.assertEqual(self.path.read_bytes(), self.pending)
+
+    def test_old_consumer_cannot_overwrite_new_intent_or_reapproved_gate(self):
+        self.request()
+        self.publish(self.event)
+        real = self.ctrl._dock_unload_confirmed
+
+        def concurrent_enable(state):
+            verified = real(state)
+            save_module_state(self.path, self.active)
+            return verified
+
+        with patch.object(self.ctrl, "_dock_unload_confirmed", side_effect=concurrent_enable):
+            self.assertTrue(self.ctrl.module_status(self.mid)["enabled"])
+        self.assertEqual(json.loads(self.path.read_text())["state"], "active")
+        self.path.write_bytes(self.pending)
+        self.store.approve_module(self.cfg.module_id, self.cfg.target_bundle_id, module_path=self.cfg.module_path)
+        self.ctrl.status()
+        self.assertEqual(self.path.read_bytes(), self.pending)
+
+    def test_reapproval_between_verification_and_commit_keeps_pending(self):
+        self.request(revoke=True)
+        real = self.ctrl._dock_unload_confirmed
+
+        def concurrent_approval(state):
+            verified = real(state)
+            self.assertTrue(verified)
+            self.store.approve_module(self.cfg.module_id, self.cfg.target_bundle_id, module_path=self.cfg.module_path)
+            return verified
+
+        with patch.object(self.ctrl, "_dock_unload_confirmed", side_effect=concurrent_approval):
+            self.assertTrue(self.ctrl.module_status(self.mid)["runtimeState"]["unloadPending"])
+        self.assertEqual(self.path.read_bytes(), self.pending)
+        self.assertTrue(self.store.evaluate(self.cfg.module_id, self.cfg.target_bundle_id, module_path=self.cfg.module_path).allowed)
+
+    def test_partial_revoke_preserves_unconfirmed_state_and_hooks(self):
+        revoke = AdmissionStore.revoke_module
+
+        def partial(store, mid, **kwargs):
+            if mid == self.cfg.dylib_module_id:
+                raise PermissionError("second binding denied")
+            return revoke(store, mid, **kwargs)
+
+        with patch.object(AdmissionStore, "revoke_module", partial):
+            with self.assertRaisesRegex(RuntimeError, "second binding denied"):
+                self.ctrl.revoke_module(self.mid)
+        self.complete_at(self.now)
+        self.assertTrue(self.ctrl.module_status(self.mid)["runtimeState"]["unloadPending"])
+        self.assertEqual(json.loads(self.path.read_text())["activeHooks"], 1)
+
+    def test_global_disable_requires_every_step_but_cannot_confirm_module_unload(self):
+        self.request(complete=False)
+        for target, name, outcome in (
+            (AdmissionStore, "env_disable", PermissionError("gate denied")),
+            (AdmissionStore, "env_disable", {"env_opt_in": False, "corrupt": True}),
+            (self.ctrl.mgr, "stop", OSError("service stop failed")),
+            (self.ctrl.mgr, "stop", dict(self.stop, stopped=False)),
+            (self.ctrl.mgr, "stop", dict(self.stop, exitCode=1)),
+            (self.ctrl.mgr, "stop", dict(self.stop, processExited=False)),
+            (self.ctrl.mgr, "stop", dict(self.stop, bootoutExitCode=1)),
+            (self.ctrl.mgr, "stop", {"stopped": True}),
+            (self.ctrl.observer_sessions, "stop", {"stopped": 1}),
+            (self.ctrl.observer_sessions, "stop", {"stopped": False}),
+            (self.ctrl.observer_sessions, "stop", OSError("observer stop failed")),
+        ):
+            behavior = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
+            with self.subTest(outcome=outcome), patch.object(target, name, **behavior):
+                rc, out, _ = _run_ewctl_json(["disable", "--json"], controller_factory=lambda _: self.ctrl)
+                self.assertNotEqual(rc, 0)
+                self.assertFalse(out["disabled"])
+                self.assertNotIn("disabledAtUTC", out)
+                self.assertEqual(self.path.read_bytes(), self.pending)
+        result = self.ctrl.disable()
+        self.assertTrue(result["disabled"], result)
+        self.assertEqual(result["exitCode"], 0)
+        self.assertTrue(result["unloadPending"])
+        self.assertEqual(self.path.read_bytes(), self.pending)
+
+    def test_global_stop_with_active_hooks_records_only_pending_or_reports_write_failure(self):
+        original = self.path.read_bytes()
+        with patch("ew_framework.ewctl.save_module_state", side_effect=PermissionError("read-only")):
+            failed = self.ctrl.disable()
+            self.assertFalse(failed["disabled"])
+            self.assertIn("read-only", failed["error"])
+            self.assertEqual(self.path.read_bytes(), original)
+        result = self.ctrl.disable()
+        self.assertTrue(result["disabled"], result)
+        self.assertEqual(result["exitCode"], 0)
+        state = json.loads(self.path.read_text())
+        self.assertEqual((state["state"], state["unloadPending"], state["activeHooks"]), ("disable_requested", True, 1))
+
+    def test_stale_global_stop_cannot_clobber_new_enable(self):
+        self.request(complete=False)
+
+        def stop(**kwargs):
+            save_module_state(self.path, self.active)
+            return self.stop
+
+        self.ctrl.mgr.stop.side_effect = stop
+        self.assertFalse(self.ctrl.disable()["disabled"])
+        self.assertTrue(json.loads(self.path.read_text())["enabled"])
+
+    def test_rollback_and_uninstall_propagate_nested_stop_failure(self):
+        self.request(complete=False)
+        self.store.env_disable()
+        failed = dict(self.stop, exitCode=1, fridaCacheLeftovers=["leftover"])
+        self.ctrl.mgr.rollback.return_value = dict(rolledBack=True, envOptInAfter=False, daemonExited=True,
+            plistRemoved=True, exitCode=0, steps=[dict(step="stop_daemon", ok=True, result=failed)])
+        self.ctrl.mgr.uninstall.return_value = dict(uninstalled=True, exitCode=0, plistRemoved=True, stop=failed)
+        for method, flag in ((self.ctrl.rollback, "rolledBack"), (self.ctrl.uninstall, "uninstalled")):
+            with self.subTest(flag=flag):
+                result = method()
+                self.assertFalse(result[flag])
+                self.assertNotEqual(result["exitCode"], 0)
+                self.assertEqual(self.path.read_bytes(), self.pending)
+        self.ctrl.mgr.rollback.return_value = dict(rolledBack=True, envOptInAfter=False, daemonExited=True,
+            plistRemoved=True, exitCode=0, steps=[dict(step="stop_daemon", ok=True, result=self.stop)])
+        self.ctrl.mgr.uninstall.return_value = dict(uninstalled=True, exitCode=0, plistRemoved=True, stop=self.stop)
+        for method, flag in ((self.ctrl.rollback, "rolledBack"), (self.ctrl.uninstall, "uninstalled")):
+            with self.subTest(success=flag):
+                result = method()
+                self.assertTrue(result[flag], result)
+                self.assertTrue(result["unloadPending"])
+                self.assertEqual(self.path.read_bytes(), self.pending)
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Real arm64e clang/codesign toolchain verification runs on macOS")
