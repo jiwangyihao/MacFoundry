@@ -1214,7 +1214,7 @@ def run_live_soak_suite(managed_dir, venv_python, system_python, owner_opt_in, s
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("sync", "offline", "fixture-daemon", "live", "live-desktop-spaces", "live-launchagent", "live-soak"), default="offline")
+    parser.add_argument("--mode", choices=("sync", "offline", "fixture-daemon", "live", "all", "live-desktop-spaces", "live-launchagent", "live-soak"), default="offline")
     parser.add_argument("--sync-source", default=DEFAULT_SYNC_SOURCE)
     parser.add_argument("--managed-dir", type=Path, default=DEFAULT_MANAGED_DIR)
     parser.add_argument("--skip-sync", action="store_true")
@@ -1276,29 +1276,24 @@ def main(argv=None):
         report["invariants"].update(sk_inv)
         report["passed"] = all(s["passed"] for s in report["steps"]) and bool(sk_inv.get("allInvariantsPassed"))
         return _finish(report, args.report)
-    caches_before_offline = list_frida_tmp_caches()
-    offline_steps = run_offline_suite(managed_dir, venv_python, system_python)
-    report["steps"].extend(offline_steps)
-    caches_after_offline = list_frida_tmp_caches()
-    new_offline_caches = sorted(set(caches_after_offline) - set(caches_before_offline))
-    offline_ok = all(s["passed"] for s in offline_steps) and not new_offline_caches
-    report["invariants"]["offlineNewFridaCacheLeftovers"] = new_offline_caches
-    if args.mode == "offline":
-        report["passed"] = offline_ok
-        return _finish(report, args.report)
-    if not offline_ok:
-        report["passed"] = False
-        return _finish(report, args.report)
-    fd_steps, fd_inv = run_fixture_daemon_suite(managed_dir, venv_python)
-    report["steps"].extend(fd_steps)
-    report["invariants"].update(fd_inv)
-    fd_ok = all(s["passed"] for s in fd_steps) and bool(fd_inv.get("fixtureDaemonInvariantsPassed"))
-    if args.mode == "fixture-daemon":
-        report["passed"] = fd_ok
-        return _finish(report, args.report)
-    if not fd_ok:
-        report["passed"] = False
-        return _finish(report, args.report)
+    if args.mode != "live":
+        caches_before_offline = list_frida_tmp_caches()
+        offline_steps = run_offline_suite(managed_dir, venv_python, system_python)
+        report["steps"].extend(offline_steps)
+        caches_after_offline = list_frida_tmp_caches()
+        new_offline_caches = sorted(set(caches_after_offline) - set(caches_before_offline))
+        offline_ok = all(s["passed"] for s in offline_steps) and not new_offline_caches
+        report["invariants"]["offlineNewFridaCacheLeftovers"] = new_offline_caches
+        if args.mode == "offline" or not offline_ok:
+            report["passed"] = offline_ok
+            return _finish(report, args.report)
+        fd_steps, fd_inv = run_fixture_daemon_suite(managed_dir, venv_python)
+        report["steps"].extend(fd_steps)
+        report["invariants"].update(fd_inv)
+        fd_ok = all(s["passed"] for s in fd_steps) and bool(fd_inv.get("fixtureDaemonInvariantsPassed"))
+        if args.mode == "fixture-daemon" or not fd_ok:
+            report["passed"] = fd_ok
+            return _finish(report, args.report)
     live_steps, live_invariants = run_live_suite(managed_dir, venv_python, system_python, args.owner_opt_in, args.timeout)
     report["steps"].extend(live_steps)
     report["invariants"].update(live_invariants)

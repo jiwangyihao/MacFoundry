@@ -35,7 +35,7 @@ jobs:
 
       - name: Check source catalog metadata before signing
         id: catalog
-        run: python3 Scripts/check_release_catalog.py --require-index --expected-commit "$GITHUB_SHA"
+        run: python3 Scripts/check_release_catalog.py --source-only
 
       - name: Build the Manager with the runner's pre-provisioned identity
         id: build

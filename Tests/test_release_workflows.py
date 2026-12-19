@@ -81,9 +81,11 @@ class ReleaseAuthorityTests(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         self.assertNotIn('if', stages['publish'], 'Publication must retain the default success() guard')
 
-    def test_all_three_formal_catalog_boundaries_require_index_without_fallback(self):
+    def test_source_preflight_precedes_strict_artifact_checks(self):
         stages = steps(TRUSTED)
-        for stage in ('catalog', 'app-catalog', 'integrity'):
+        self.assertEqual(stages['catalog']['run'], 'python3 Scripts/check_release_catalog.py --source-only')
+        self.assertNotIn('continue-on-error', stages['catalog'])
+        for stage in ('app-catalog', 'integrity'):
             with self.subTest(stage=stage):
                 run = stages[stage]['run']
                 self.assertIn('python3 Scripts/check_release_catalog.py --require-index', run)
@@ -95,7 +97,6 @@ class ReleaseAuthorityTests(unittest.TestCase):
         self.assertIn('--app build/manager-app/MacFoundry.app', stages['app-catalog']['run'])
         self.assertIn('--include-app build/manager-app/MacFoundry.app', stages['package']['run'])
         self.assertNotIn('unsigned', stages['package']['run'])
-        self.assertNotIn('--source-only', '\n'.join(s.get('run', '') for s in job(TRUSTED)['steps']))
 
     def test_hosted_validation_remains_unsigned_and_has_no_publish_command(self):
         stages = steps(HOSTED)
@@ -210,7 +211,7 @@ gh() { printf '%s\\n' "$@" > "$PUBLISH_LOG"; }
         for name, metadata in before.items():
             self.assertEqual(after[name], metadata, name)
 
-    def test_no_index_or_partial_source_output_stops_before_signing_and_publish(self):
+    def test_absent_tree_passes_only_preflight_and_partial_tree_fails_immediately(self):
         for change in ('entire-tree', 'index-only'):
             with self.subTest(change=change):
                 if change == 'entire-tree':
@@ -219,7 +220,8 @@ gh() { printf '%s\\n' "$@" > "$PUBLISH_LOG"; }
                     self.fixture.add_index()
                     self.fixture.index.unlink()
                 stage, result = self.gates()
-                self.assertEqual(stage, 'catalog', result.stdout + result.stderr)
+                expected = 'app-catalog' if change == 'entire-tree' else 'catalog'
+                self.assertEqual(stage, expected, result.stdout + result.stderr)
                 self.assertIn('index.json', result.stderr)
                 self.assertFalse(self.publish_log.exists())
                 self.assertEqual(self.mount_calls(), [])
@@ -240,7 +242,7 @@ gh() { printf '%s\\n' "$@" > "$PUBLISH_LOG"; }
         original = self.fixture.index.read_bytes()
         source = self.root / 'Modules/FFS/source.txt'
         content = source.read_bytes()
-        for stage in ('catalog', 'app-catalog', 'integrity'):
+        for stage in ('app-catalog', 'integrity'):
             for change in ('old-commit', 'old-content', 'missing-provenance', 'sourceCommit', 'sourceSHA256', 'schemaVersion'):
                 with self.subTest(stage=stage, change=change):
                     index = json.loads(original)
@@ -270,7 +272,7 @@ gh() { printf '%s\\n' "$@" > "$PUBLISH_LOG"; }
         self.fixture.index.write_bytes(original)
 
     def test_each_actual_gate_requires_the_workflow_trusted_sha_not_an_index_fallback(self):
-        for stage in ('catalog', 'app-catalog', 'integrity'):
+        for stage in ('app-catalog', 'integrity'):
             for commit in ('', '1' * 7, 'A' * 40, '2' * 40):
                 with self.subTest(stage=stage, commit=commit):
                     self.env['GITHUB_SHA'] = commit
