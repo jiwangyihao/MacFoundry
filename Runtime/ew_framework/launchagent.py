@@ -212,28 +212,89 @@ def build_launchagent_plist(config):
         "StandardErrorPath": str(cfg.stderr_log),
     }
 
-def parse_launchctl_print(returncode, stdout, stderr):
-    if returncode != 0:
-        return {"loaded": False, "pid": None, "lastExitCode": None, "state": "unloaded", "rawError": (stderr or stdout).strip()[:300]}
-    pid = None
-    last_exit = None
-    state = "loaded"
-    for line in stdout.splitlines():
-        s = line.strip()
-        if s.startswith("pid ="):
-            try:
-                pid = int(s.split("=", 1)[1].strip())
-            except ValueError:
-                pass
-        elif s.startswith("last exit code ="):
-            val = s.split("=", 1)[1].strip()
-            try:
-                last_exit = int(val)
-            except ValueError:
-                last_exit = val
-        elif s.startswith("state ="):
-            state = s.split("=", 1)[1].strip()
-    return {"loaded": True, "pid": pid, "lastExitCode": last_exit, "state": state, "rawError": None}
+_MISSING_SERVICE = re.compile(
+    r'(?:Bad request\.\r?\n)?Could not find service'
+    r'(?: "([A-Za-z0-9.-]+)"(?: in domain for user gui: ([0-9]+))?)?'
+)
+
+
+def _service_fields(output, service_target):
+    # A service record can contain coalitions with their own state and PID.
+    lines = output.strip().splitlines()
+    if lines and lines[0].endswith(" = {"):
+        if service_target is not None and lines[0] != f"{service_target} = {{":
+            raise ValueError("unexpected service target")
+        if lines[-1].strip() != "}":
+            raise ValueError("incomplete service record")
+        lines.pop()
+        del lines[0]
+    fields = {}
+    depth = 0
+    for line in lines:
+        line = line.strip()
+        if line.endswith("{"):
+            depth += 1
+        elif line == "}":
+            if not depth:
+                raise ValueError("unexpected end of service record")
+            depth -= 1
+        elif not depth and line:
+            key, sep, value = line.partition("=")
+            key = key.strip()
+            if not sep:
+                raise ValueError("malformed service field")
+            if key in ("state", "pid", "last exit code"):
+                if key in fields:
+                    raise ValueError(f"duplicate {key}")
+                fields[key] = value.strip()
+    if depth:
+        raise ValueError("incomplete service field")
+    state = fields.get("state")
+    if state not in ("running", "waiting", "not running", "spawn scheduled", "exited", "exiting", "throttled"):
+        raise ValueError("missing or unrecognized service state")
+    pid = fields.get("pid")
+    if pid is not None:
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or int(pid) > 2**31 - 1:
+            raise ValueError(f"invalid pid: {pid[:32]}")
+        pid = int(pid)
+    elif state in ("running", "exiting"):
+        raise ValueError(f"missing pid for {state} service")
+    last_exit = fields.get("last exit code")
+    if last_exit is not None:
+        try:
+            last_exit = int(last_exit)
+        except ValueError:
+            pass  # launchctl also reports e.g. (never exited).
+    return state, pid, last_exit
+
+
+def parse_launchctl_print(returncode, stdout, stderr, *, service_target=None):
+    """Only an explicit missing-service diagnostic establishes loaded=False."""
+    result = {"loaded": None, "pid": None, "lastExitCode": None, "state": "unknown",
+              "queryExitCode": returncode, "rawError": None}
+    if not isinstance(stdout, str) or not isinstance(stderr, str):
+        result["rawError"] = "Invalid launchctl print output"
+        return result
+    if type(returncode) is not int or returncode != 0 or stderr.strip():
+        message = stderr.strip() or stdout.strip()
+        result["rawError"] = message[:300] or f"launchctl print failed (exit {returncode})"
+        if type(returncode) is int and returncode == 113 and not (stderr.strip() and stdout.strip()):
+            missing = _MISSING_SERVICE.fullmatch(message)
+            if missing:
+                label, uid = missing.groups()
+                if service_target is not None:
+                    domain, _, expected_label = service_target.rpartition("/")
+                    if (label and label != expected_label) or (uid and domain != f"gui/{uid}"):
+                        return result
+                result.update(loaded=False, state="unloaded")
+        return result
+    try:
+        state, pid, last_exit = _service_fields(stdout, service_target)
+    except ValueError as exc:
+        result["rawError"] = f"Invalid launchctl print output: {exc}"
+    else:
+        result.update(loaded=True, pid=pid, lastExitCode=last_exit, state=state)
+    return result
 
 
 def _default_launchctl(args, timeout=10.0):
@@ -439,9 +500,18 @@ class LaunchAgentManager:
             "status": st,
         }
 
+    def _service_command(self, command, target):
+        try:
+            rc, out, err = self._launchctl([command, target])
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            return getattr(exc, "returncode", None), "", f"{type(exc).__name__}: {exc}"
+        return rc, out, err
+
+    def _query_service(self, target):
+        return parse_launchctl_print(*self._service_command("print", target), service_target=target)
+
     def status(self):
-        rc, out, err = self._launchctl(["print", self.service_target])
-        lc = parse_launchctl_print(rc, out, err)
+        lc = self._query_service(self.service_target)
         daemon_st = self._read_daemon_status()
         admission_st = AdmissionStore(self.cfg.store_path).status()
         policy_st = ZeroSlotPolicyStore(self.cfg.policy_path).status()
@@ -508,33 +578,50 @@ class LaunchAgentManager:
         result['daemon']['windowStreamReady'] = bool(lc.get('loaded') and window_stream_ready(result['daemon'], watch))
         return result
 
+    def _wait_for_stop(self, target, previous_pid, wait_stop):
+        deadline = time.monotonic() + max(0.0, float(wait_stop))
+        while True:
+            now = self._query_service(target)
+            if now["loaded"] is None:
+                return f"launchctl print after bootout: {now['rawError']}"
+            if now["loaded"] is False:
+                try:
+                    if previous_pid is None or self._pid_alive(previous_pid) is False:
+                        return None
+                except OSError as exc:
+                    return f"Cannot verify exit of pid {previous_pid}: {exc}"
+            if time.monotonic() >= deadline:
+                if now["loaded"]:
+                    return f"{target} still loaded after bootout (pid {now['pid']})"
+                return f"Exit of pid {previous_pid} not confirmed after bootout"
+            time.sleep(0.1)
+
     def stop(self, wait_stop=10.0):
-        rc_before, out_before, err_before = self._launchctl(["print", self.service_target])
-        before = parse_launchctl_print(rc_before, out_before, err_before)
-        known_pid = before.get("pid")
-        bootout_rc = 0
+        target = self.service_target
+        before = self._query_service(target)
+        known_pid = before["pid"]
+        bootout_rc = None
         bootout_msg = ""
         bootout_called = False
-        if before["loaded"] or self.cfg.plist_path.is_file():
+        if before["loaded"] is None:
+            error = f"launchctl print before bootout: {before['rawError']}"
+        elif before["loaded"] is False and not self.cfg.plist_path.is_file():
+            error = None  # Already absent; no bootout was needed or observed.
+        else:
             bootout_called = True
-            bootout_rc, b_out, b_err = self._launchctl(["bootout", self.service_target])
+            bootout_rc, b_out, b_err = self._service_command("bootout", target)
             bootout_msg = (b_err or b_out).strip()
-        deadline = time.monotonic() + max(0.0, float(wait_stop))
-        exited = False
-        while True:
-            rc_now, out_now, err_now = self._launchctl(["print", self.service_target])
-            now = parse_launchctl_print(rc_now, out_now, err_now)
-            pid_gone = (known_pid is None) or (not self._pid_alive(known_pid))
-            if (not now["loaded"]) and pid_gone:
-                exited = True
-                break
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(0.1)
+            if type(bootout_rc) is not int or bootout_rc != 0:
+                error = f"launchctl bootout failed (exit {bootout_rc}): {bootout_msg}"
+            else:
+                error = self._wait_for_stop(target, known_pid, wait_stop)
         caches = self._caches()
+        confirmed = error is None
         return {
-            "stopped": exited,
-            "exitCode": 0 if (exited and not caches) else 1,
+            "stopped": confirmed,
+            "exitCode": 0 if (confirmed and not caches) else 1,
+            "error": error,
+            "absenceConfirmed": confirmed,
             "label": self.cfg.label,
             "domain": self.domain,
             "wasLoaded": before["loaded"],
@@ -542,7 +629,7 @@ class LaunchAgentManager:
             "bootoutCalled": bootout_called,
             "bootoutExitCode": bootout_rc,
             "bootoutOutput": bootout_msg,
-            "processExited": exited,
+            "processExited": confirmed,
             "fridaCacheLeftovers": caches,
         }
 

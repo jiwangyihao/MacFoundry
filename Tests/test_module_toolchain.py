@@ -656,7 +656,10 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
 
             def fake_lc(args, timeout=10.0):
                 if args[0] == "print":
-                    return (0, "state = running\npid = 9001\n", "") if loaded["on"] else (113, "", "not found")
+                    if loaded["on"]:
+                        return 0, "state = running\npid = 9001\n", ""
+                    _, uid, label = args[1].split("/")
+                    return 113, "", f'Could not find service "{label}" in domain for user gui: {uid}'
                 if args[0] == "bootstrap":
                     loaded["on"] = True
                     cfg.state_dir.mkdir(parents=True, exist_ok=True)
