@@ -390,6 +390,10 @@ def run_live_suite(managed_dir, venv_python, system_python, owner_opt_in, timeou
     if not owner_opt_in:
         steps.append({"name": "live-owner-opt-in-guard", "passed": False, "exitCode": 2, "error": "--mode live requires explicit --owner-opt-in"})
         return steps, invariants
+    build_steps = _ensure_live_binaries(managed_dir)
+    steps.extend(build_steps)
+    if not all(s["passed"] for s in build_steps):
+        return steps, invariants
     ips_before = list_all_ips()
     caches_before = list_frida_tmp_caches()
     pre_step = run_step("live-preflight-before", [managed_dir / "build/ew-preflight"], cwd=managed_dir, timeout=15, parse_json=True)

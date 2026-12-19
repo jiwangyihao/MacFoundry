@@ -36,3 +36,30 @@ class RegressionModes(unittest.TestCase):
                 self.assertEqual([step['name'] for step in data['steps']], expected)
                 self.assertEqual(data['passed'], failure is None)
                 self.assertEqual(code, int(failure is not None))
+
+    def test_run_live_suite_ensures_binaries_before_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            managed = Path(tmp)
+            seen = []
+            def fake_ensure(path):
+                seen.append(('ensure', path))
+                return [{'name': 'ensure-core-binaries', 'passed': False, 'exitCode': 2}]
+            def fail_step(name, *_args, **_kwargs):
+                seen.append(('step', name))
+                raise AssertionError(f'unexpected step after build failure: {name}')
+            with patch.object(regression, '_ensure_live_binaries', side_effect=fake_ensure), \
+                 patch.object(regression, 'run_step', side_effect=fail_step):
+                steps, invariants = regression.run_live_suite(managed, managed / 'py', managed / 'syspy', True, 30.0)
+            self.assertEqual(seen, [('ensure', managed)])
+            self.assertEqual([s['name'] for s in steps], ['ensure-core-binaries'])
+            self.assertEqual(invariants, {})
+
+    def test_run_live_suite_owner_opt_in_guard_precedes_binary_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            managed = Path(tmp)
+            with patch.object(regression, '_ensure_live_binaries') as ensure:
+                steps, invariants = regression.run_live_suite(managed, managed / 'py', managed / 'syspy', False, 30.0)
+            ensure.assert_not_called()
+            self.assertEqual(steps[0]['name'], 'live-owner-opt-in-guard')
+            self.assertEqual(steps[0]['exitCode'], 2)
+            self.assertEqual(invariants, {})
