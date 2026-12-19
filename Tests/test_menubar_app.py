@@ -439,6 +439,7 @@ FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: resul
                 },
                 "rollback": {
                     "rolledBack": True,
+                    "exitCode": 0,
                     "envOptInAfter": False,
                     "daemonExited": True,
                     "plistRemoved": True,

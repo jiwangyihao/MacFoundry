@@ -406,9 +406,34 @@ final class EwctlBridge: @unchecked Sendable {
         await runEwctl(subcommand: ["disable", "--note", note], timeout: 25.0)
     }
 
-    func rollbackService() async -> Result<RollbackReport, Error> {
+    struct RollbackFailure: Error {
+        let report: RollbackReport?
+        let detail: String
+    }
+
+    func rollbackService() async -> Result<RollbackReport, RollbackFailure> {
         let res = await runEwctl(subcommand: ["rollback"], timeout: 30.0)
-        return decodeJSON(RollbackReport.self, from: res, allowNonzeroExit: true)
+        // Nonzero exits can carry the most useful audit steps, never a confirmation.
+        let stderr = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exit = "CLI exit \(res.exitCode)"
+        switch decodeJSON(RollbackReport.self, from: res, allowNonzeroExit: true) {
+        case .success(let report):
+            let issue = report.verificationFailure
+            if res.exitCode == 0 && issue == nil { return .success(report) }
+            let detail = [exit, issue, stderr].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            return .failure(RollbackFailure(report: report, detail: detail))
+        case .failure(let error):
+            let reason: String
+            if res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                reason = stderr.isEmpty ? "Empty rollback receipt" : stderr
+            } else if let body = try? JSONDecoder().decode([String: JSONValue].self, from: Data(res.stdout.utf8)),
+                      let message = body["error"]?.stringValue, !message.isEmpty {
+                reason = message
+            } else {
+                reason = "Invalid rollback receipt: \(stderr.isEmpty ? error.localizedDescription : stderr)"
+            }
+            return .failure(RollbackFailure(report: nil, detail: "\(exit) · \(reason)"))
+        }
     }
 
     enum ModuleListResult: Sendable {

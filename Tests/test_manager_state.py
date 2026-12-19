@@ -123,6 +123,10 @@ import Foundation
         func record() {
             rows.append(["title": store.banner?.title ?? "", "detail": store.banner?.detail ?? "",
                          "warning": store.banner?.severity == .warning, "stale": store.isStale,
+                         "error": store.banner?.severity == .error, "success": store.banner?.severity == .success,
+                         "safe": store.safeModeTriggered, "sheet": store.showRollbackResult,
+                         "receipt": store.lastRollbackReport?.auditSummary ?? "",
+                         "sheetTitle": store.rollbackNotice?.title ?? "", "busy": store.isPerformingAction,
                          "refreshing": store.isRefreshing, "updated": store.lastUpdated != nil,
                          "doctor": store.doctor != nil, "status": store.status != nil,
                          "badge": store.badgeState.rawValue, "states": store.modules.map { $0.runtimeState ?? "" },
@@ -132,6 +136,22 @@ import Foundation
         await store.refreshAll(); record()
         var output: [String: Any] = ["reason": bridge.resolution.error ?? ""]
         switch CommandLine.arguments.dropFirst(2).first {
+        case "rollback":
+            for response in CommandLine.arguments.dropFirst(3) {
+                if response.hasPrefix("status:") {
+                    try String(response.dropFirst(7)).write(to: root.appendingPathComponent("phase"), atomically: true, encoding: .utf8)
+                    await store.refreshStatus(); record()
+                    continue
+                }
+                if response == "remove-fixture" {
+                    let cli = root.appendingPathComponent("home/.local/share/MacFoundry/runtime/Scripts/macfoundry")
+                    try FileManager.default.moveItem(at: cli, to: root.appendingPathComponent("removed-fixture"))
+                } else {
+                    try response.write(to: root.appendingPathComponent("rollback.json"), atomically: true, encoding: .utf8)
+                }
+                await store.executeEmergencyRollback(); record()
+                await store.refreshStatus(); record()
+            }
         case "dock-off":
             guard let dock = store.modules.first(where: \.isDockModule) else {
                 throw CocoaError(.fileReadCorruptFile)
@@ -262,6 +282,10 @@ import json, sys
 args = sys.argv[1:sys.argv.index('--json')]
 with open({str(self.root / 'calls')!r}, 'a') as calls:
     print(json.dumps(args), file=calls)
+if args == ['rollback']:
+    with open({str(self.root / 'rollback.json')!r}) as f:
+        reply = json.load(f)
+    sys.stdout.write(reply['stdout']); sys.stderr.write(reply['stderr']); sys.exit(reply['exit'])
 if {fail_doctor!r} and args[0] == 'doctor':
     sys.stderr.write('isolated doctor failure'); sys.exit(9)
 if {legacy!r} and args[0] in ('list-modules', 'approve', 'revoke', 'toggle-module'):
@@ -276,6 +300,8 @@ if {stream_ready is not None and not legacy!r}:
     confirmed = step == 'confirmed'
     if args[0] == 'status':
         payload['daemon']['windowStreamReady'] = step != 'disconnected'
+        if step == 'stopped':
+            payload['launchctl']['loaded'] = payload['daemon']['loaded'] = payload['admission']['env_opt_in'] = False
         payload['modulesRevision'] = 'updated' if confirmed else 'initial'
     elif args[0] == 'list-modules' and step != 'initial':
         payload['modules'][0].update(enabled=False, runtimeState='disabled' if confirmed else 'disable_requested',
@@ -288,6 +314,103 @@ print(json.dumps(payload))
         calls = map(json.loads, (self.root / 'calls').read_text().splitlines())
         return [args for args in calls if args[0] not in ('doctor', 'status', 'list-modules')
                 and args != ['policy', 'show']]
+
+    @staticmethod
+    def rollback_reply(*, exit_code=0, stderr='', stdout=None, **changes):
+        stop = dict(stopped=True, processExited=True, exitCode=0, bootoutExitCode=0, fridaCacheLeftovers=[])
+        receipt = dict(command='rollback', rolledBack=True, exitCode=0, envOptInAfter=False,
+                       daemonExited=True, plistRemoved=True, fridaCacheLeftovers=[], dockHealth={'responsive': True},
+                       steps=[dict(step='env_disable', ok=True), dict(step='stop_daemon', ok=True, result=stop),
+                              dict(step='remove_plist', ok=True), dict(step='dock_health_check', ok=True)])
+        receipt.update(changes)
+        return json.dumps({'stdout': json.dumps(receipt) if stdout is None else stdout, 'stderr': stderr, 'exit': exit_code})
+
+    def assert_rollback_failure(self, row, diagnostic, *, report=True, badge='Disabled'):
+        self.assertFalse(row['safe'] or row['success'] or row['busy'] or row['refreshing'], row)
+        self.assertEqual(row['badge'], badge)
+        self.assertTrue(row['error'])
+        self.assertIn('回滚未确认', row['title'])
+        self.assertIn(diagnostic, row['detail'])
+        self.assertNotRegex(row['title'] + row['detail'], 'Safe Mode Active|Rollback Complete|LaunchAgent unloaded|已卸载|已验证')
+        self.assertEqual(row['sheet'], report)
+        self.assertEqual(bool(row['receipt']), report)
+        if report:
+            self.assertNotIn('已验证', row['sheetTitle'])
+            self.assertEqual(row['sheetTitle'], row['title'])
+
+    def test_rollback_success_then_failed_steps_replace_confirmation(self):
+        self.matching_cli()
+        failed = self.rollback_reply(rolledBack=False, daemonExited=False, exitCode=1, exit_code=1,
+                                     steps=[dict(step='stop_daemon', ok=False, error='isolated stop failure')])
+        rows = self.probe('rollback', self.rollback_reply(), failed)['rows']
+        self.assertEqual(self.mutations(), [['rollback'], ['rollback']])
+        for row in rows[1:3]:
+            self.assertTrue(row['safe'] and row['success'] and row['sheet'])
+            self.assertEqual(row['badge'], 'Safe Mode')
+            self.assertIn('应急回滚已验证', row['title'])
+            self.assertEqual(row['sheetTitle'], row['title'])
+            self.assertIn('daemonExited=true', row['receipt'])
+        for row in rows[3:]:
+            self.assert_rollback_failure(row, 'stop_daemon: isolated stop failure')
+            self.assertIn('CLI exit 1', row['detail'])
+            self.assertIn('daemonExited=false', row['receipt'])
+
+    def test_rollback_rejects_conflicting_receipts(self):
+        self.matching_cli()
+        for changes, diagnostic in [
+            (dict(rolledBack=False), 'rolledBack=false'), (dict(exitCode=3), 'exitCode=3'),
+            (dict(exitCode=None), 'exitCode=unknown'), (dict(command='disable'), 'disable'),
+            (dict(envOptInAfter=True), 'envOptInAfter=true'), (dict(daemonExited=False), 'daemonExited=false'),
+            (dict(plistRemoved=None), 'plistRemoved=unknown'), (dict(plistRemoved=False), 'plistRemoved=false'),
+            (dict(error='Dock stop not committed'), 'Dock stop not committed'),
+            (dict(unloadPending=True), 'unloadPending=true'), (dict(fridaCacheLeftovers=['leftover']), 'leftover'),
+            (dict(dockHealth={'responsive': False}), 'Dock responsiveness'),
+            (dict(dockHealth={'responsive': True, 'axError': 2}), 'Dock axError=2'),
+            (dict(steps=[dict(step='remove_plist', ok=True, exitCode=3)]), 'remove_plist: exitCode=3'),
+            (dict(steps=[dict(step='remove_plist', ok=False)]), 'remove_plist: ok=false'),
+            (dict(steps=[dict(step='stop_daemon', ok=True, result={'exitCode': 2})]), 'stop_daemon: exitCode=2'),
+            (dict(exit_code=9, stderr='isolated execution failure'), 'CLI exit 9'),
+        ]:
+            with self.subTest(changes=changes):
+                for row in self.probe('rollback', self.rollback_reply(**changes))['rows'][1:]:
+                    self.assert_rollback_failure(row, diagnostic)
+
+    def test_rollback_execution_and_decode_errors_clear_success(self):
+        self.matching_cli()
+        for reply, diagnostic in [
+            (self.rollback_reply(exit_code=7, stdout='', stderr='fixture refused rollback'), 'fixture refused rollback'),
+            (self.rollback_reply(exit_code=1, stdout='{"error":"fixture exception"}'), 'fixture exception'),
+            (self.rollback_reply(stdout='not-json'), 'Invalid rollback receipt'),
+            (self.rollback_reply(rolledBack='true'), 'Invalid rollback receipt'),
+            (self.rollback_reply(stdout=''), 'Empty rollback receipt'),
+        ]:
+            with self.subTest(diagnostic=diagnostic):
+                rows = self.probe('rollback', self.rollback_reply(), reply)['rows']
+                self.assertTrue(rows[2]['safe'] and rows[2]['sheet'])
+                for row in rows[3:]:
+                    self.assert_rollback_failure(row, diagnostic, report=False)
+
+    def test_rollback_launch_error_after_success(self):
+        self.matching_cli()
+        rows = self.probe('rollback', self.rollback_reply(), 'remove-fixture')['rows']
+        self.assertTrue(rows[2]['safe'])
+        for row in rows[3:]:
+            self.assert_rollback_failure(row, 'CLI exit 127', report=False, badge='Stale')
+            self.assertTrue(row['stale'])
+
+    def test_rollback_contradicted_by_refreshed_service(self):
+        self.matching_cli(stream_ready=True)
+        for row in self.probe('rollback', self.rollback_reply())['rows'][1:]:
+            self.assertFalse(row['stale'])
+            self.assert_rollback_failure(row, 'launchctl.loaded=true', badge='Active')
+
+    def test_rollback_later_resident_status_retracts_success(self):
+        self.matching_cli(stream_ready=True)
+        rows = self.probe('rollback', 'status:stopped', self.rollback_reply(), 'status:disconnected', 'status:stopped')['rows']
+        self.assertEqual([row['badge'] for row in rows],
+                         ['Active', 'Disabled', 'Safe Mode', 'Safe Mode', 'Resident', 'Disabled'])
+        self.assert_rollback_failure(rows[4], 'launchctl.loaded=true', badge='Resident')
+        self.assert_rollback_failure(rows[5], 'launchctl.loaded=true')
 
     def test_dock_receipt_survives_service_refresh(self):
         dock = 'com.macfoundry.dock-zero-slot'

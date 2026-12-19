@@ -44,11 +44,11 @@ struct MainWorkbenchView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This disables Gate 1 (env_opt_in=false), unloads the LaunchAgent daemon, removes the LaunchAgent plist, restores all hidden Dock slots, and verifies native Apple Dock AX responsiveness.")
+            Text("This requests Gate 1 disablement, LaunchAgent shutdown, plist removal and a Dock health check. Review the result to confirm what succeeded.")
         }
         .sheet(isPresented: $store.showRollbackResult) {
-            if let report = store.lastRollbackReport {
-                RollbackAuditSheet(report: report)
+            if let report = store.lastRollbackReport, let notice = store.rollbackNotice {
+                RollbackAuditSheet(report: report, notice: notice)
             }
         }
         .sheet(item: $store.pendingApprovalModule) { mod in
@@ -237,28 +237,32 @@ struct MainWorkbenchView: View {
 
 struct RollbackAuditSheet: View {
     let report: RollbackReport
+    let notice: BannerNotice
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: report.rolledBack ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                Image(systemName: notice.severity == .success ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 26))
-                    .foregroundStyle(report.rolledBack ? Color.green : Color.orange)
+                    .foregroundStyle(notice.severity == .success ? Color.green : Color.red)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(report.rolledBack ? "Emergency Rollback Verified / 应急回滚已验证" : "Rollback Audit Warnings / 回滚存在警告")
+                    Text(notice.title)
                         .font(.headline)
-                    Text("Gate 1 env_opt_in=\(report.envOptInAfter == false ? "false" : "unknown") · daemonExited=\(report.daemonExited == true ? "true" : "false") · plistRemoved=\(report.plistRemoved == true ? "true" : "false")")
+                    Text(notice.detail).font(.caption).textSelection(.enabled)
+                    Text("Receipt: \(report.auditSummary)")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(report.steps) { step in
+                ForEach(report.steps.indices, id: \.self) { index in
+                    let step = report.steps[index]
+                    let succeeded = step.failure == nil
                     HStack {
-                        Image(systemName: step.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                            .foregroundStyle(step.ok ? Color.green : Color.red)
+                        Image(systemName: succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .foregroundStyle(succeeded ? Color.green : Color.red)
                         Text(step.step)
                             .font(.system(.caption, design: .monospaced, weight: .semibold))
                         Spacer()

@@ -401,13 +401,29 @@ struct PolicyReport: Codable, Equatable, Sendable {
 
 // MARK: - ewctl rollback --json
 
-struct RollbackStep: Codable, Identifiable, Equatable, Sendable {
+struct RollbackStep: Codable, Equatable, Sendable {
     let step: String
     let ok: Bool
     let error: String?
+    let exitCode: Int?
     let dockPid: Int?
+    let result: [String: JSONValue]?
 
-    var id: String { step }
+    var failure: String? {
+        if let error, !error.isEmpty { return "\(step): \(error)" }
+        guard ok else { return "\(step): ok=false" }
+        if let exitCode, exitCode != 0 { return "\(step): exitCode=\(exitCode)" }
+        if step == "stop_daemon", let result {
+            if let error = result["error"]?.stringValue, !error.isEmpty { return "\(step): \(error)" }
+            // A successful step flag cannot override a failed nested stop receipt.
+            for (key, expected) in [("exitCode", JSONValue.int(0)), ("bootoutExitCode", .int(0)),
+                                    ("stopped", .bool(true)), ("processExited", .bool(true)),
+                                    ("fridaCacheLeftovers", .array([]))] where result[key] != expected {
+                return "\(step): \(key)=\(result[key]?.displayString ?? "unknown")"
+            }
+        }
+        return nil
+    }
 }
 
 struct RollbackReport: Codable, Equatable, Sendable {
@@ -416,14 +432,39 @@ struct RollbackReport: Codable, Equatable, Sendable {
     let rolledBackAtUTC: String?
     let rolledBack: Bool
     let exitCode: Int?
+    let error: String?
+    let unloadPending: Bool?
     let label: String?
     let envOptInAfter: Bool?
     let daemonExited: Bool?
     let plistRemoved: Bool?
     let dockPid: Int?
+    let dockHealth: [String: JSONValue]?
     let dockRecoveryAttempted: Bool?
     let fridaCacheLeftovers: [String]?
     let steps: [RollbackStep]
+
+    var auditSummary: String {
+        "rolledBack=\(rolledBack) · exitCode=\(exitCode.map(String.init) ?? "unknown") · " +
+        "envOptInAfter=\(envOptInAfter.map(String.init) ?? "unknown") · " +
+        "daemonExited=\(daemonExited.map(String.init) ?? "unknown") · plistRemoved=\(plistRemoved.map(String.init) ?? "unknown")"
+    }
+
+    var verificationFailure: String? {
+        if let error, !error.isEmpty { return error }
+        if let command, command != "rollback" { return "Unexpected command: \(command)" }
+        for step in steps {
+            if let failure = step.failure { return failure }
+        }
+        guard rolledBack, exitCode == 0, envOptInAfter == false, daemonExited == true, plistRemoved == true else {
+            return auditSummary
+        }
+        if unloadPending == true { return "Dock unload pending (unloadPending=true)" }
+        if let leftovers = fridaCacheLeftovers, !leftovers.isEmpty { return "fridaCacheLeftovers: \(leftovers.joined(separator: ", "))" }
+        if let dockHealth, dockHealth["responsive"] != .bool(true) { return "Dock responsiveness not confirmed" }
+        if let axError = dockHealth?["axError"], axError != .int(0) { return "Dock axError=\(axError.displayString)" }
+        return nil
+    }
 }
 
 // MARK: - Milestone 6 ewctl list-modules --json (with backward-compatible target decoding)
