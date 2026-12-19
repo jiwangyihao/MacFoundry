@@ -632,6 +632,7 @@ final class EwctlBridge: @unchecked Sendable {
     }
 
     static func computeBadgeState(doctor: DoctorReport?, status: ServiceStatusReport?, safeModeTriggered: Bool, isStale: Bool) -> ManagerBadgeState {
+        if status?.launchctl.isUnknown == true { return .stale }
         if safeModeTriggered {
             return .safeMode
         }

@@ -446,7 +446,10 @@ FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: resul
                     "dockPid": 719,
                     "steps": [
                         {"step": "env_disable", "ok": True},
-                        {"step": "stop_daemon", "ok": True},
+                        {"step": "stop_daemon", "ok": True, "result": {
+                            "stopped": True, "processExited": True, "exitCode": 0,
+                            "bootoutCalled": True, "bootoutExitCode": 0, "fridaCacheLeftovers": [],
+                        }},
                         {"step": "dock_health_check", "ok": True, "dockPid": 719},
                     ],
                 },

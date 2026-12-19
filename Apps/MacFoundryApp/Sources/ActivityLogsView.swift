@@ -37,8 +37,8 @@ struct ActivityLogsView: View {
         return LazyVGrid(columns: columns, spacing: 10) {
             metricCard(
                 title: "LaunchAgent",
-                value: lc?.pid.map { "PID \($0)" } ?? "Stopped",
-                detail: "state=\(lc?.state ?? "unloaded") · plist=\(store.status?.plistExists == true ? "present" : "absent")",
+                value: lc?.displayValue ?? "Unknown",
+                detail: "state=\(lc?.state ?? "unknown") · plist=\(store.status?.plistExists.map { $0 ? "present" : "absent" } ?? "unknown")",
                 symbol: "bolt.shield",
                 tint: (lc?.loaded == true) ? .green : .secondary
             )

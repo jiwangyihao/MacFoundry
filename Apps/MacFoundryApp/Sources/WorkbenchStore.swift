@@ -166,7 +166,7 @@ final class WorkbenchStore: ObservableObject {
         }
         failedParts.subtract(parts)
         failedParts.formUnion(failures)
-        isStale = !failedParts.isEmpty || !pendingParts.isEmpty
+        isStale = !failedParts.isEmpty || !pendingParts.isEmpty || status?.launchctl.isUnknown == true
         if safeModeTriggered, let issue = rollbackStatusIssue {
             safeModeTriggered = false
             let notice = rollbackFailureNotice(issue)
@@ -232,10 +232,13 @@ final class WorkbenchStore: ObservableObject {
 
     private var rollbackStatusIssue: String? {
         guard !failedParts.contains(.status), let status else { return "Could not refresh service status after rollback." }
+        guard !status.launchctl.isUnknown, let loaded = status.launchctl.loaded else {
+            return "launchctl.loaded=unknown · \(status.launchctl.rawError ?? "Service state unavailable")"
+        }
         if let code = status.exitCode, code != 0 { return "Service status exitCode=\(code)" }
         if status.admission.corrupt { return "Gate 1 status is corrupt." }
-        if status.launchctl.loaded || status.daemon.loaded || status.admission.envOptIn || status.plistExists == true {
-            return "Current status: launchctl.loaded=\(status.launchctl.loaded), daemon.loaded=\(status.daemon.loaded), " +
+        if loaded || status.daemon.loaded || status.admission.envOptIn || status.plistExists == true {
+            return "Current status: launchctl.loaded=\(loaded), daemon.loaded=\(status.daemon.loaded), " +
                 "env_opt_in=\(status.admission.envOptIn), plistExists=\(status.plistExists.map(String.init) ?? "unknown")"
         }
         return nil
@@ -270,7 +273,8 @@ final class WorkbenchStore: ObservableObject {
                 safeModeTriggered = true
                 badgeState = .safeMode
                 rollbackNotice = BannerNotice(severity: .success, title: "Emergency Rollback Verified / 应急回滚已验证",
-                                              detail: "Gate 1 disabled, daemon exited and LaunchAgent plist removed.")
+                                              detail: "Gate 1 is off, the daemon is stopped and the LaunchAgent plist is absent." +
+                                                  (report.dockRecoveryAttempted == true ? " Dock responsiveness verified after recovery." : ""))
             }
         case .failure(let failure):
             lastRollbackReport = failure.report

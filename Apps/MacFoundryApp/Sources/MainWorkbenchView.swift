@@ -97,13 +97,18 @@ struct MainWorkbenchView: View {
             Spacer()
 
             let isResident = store.status?.serviceResident == true
+            let serviceUnknown = store.status?.launchctl.isUnknown == true
             Button {
                 Task { await store.toggleService(enable: !isResident) }
             } label: {
-                Label(isResident ? "Disable" : "Enable", systemImage: isResident ? "pause.circle" : "play.circle")
+                if serviceUnknown {
+                    Label("Unknown", systemImage: "questionmark.circle")
+                } else {
+                    Label(isResident ? "Disable" : "Enable", systemImage: isResident ? "pause.circle" : "play.circle")
+                }
             }
             .buttonStyle(.bordered)
-            .disabled(store.isPerformingAction || store.isRefreshing)
+            .disabled(serviceUnknown || store.isPerformingAction || store.isRefreshing)
             .accessibilityIdentifier("ew.topbar.quickToggle")
 
             Button {

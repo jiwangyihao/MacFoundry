@@ -125,6 +125,7 @@ import Foundation
                          "warning": store.banner?.severity == .warning, "stale": store.isStale,
                          "error": store.banner?.severity == .error, "success": store.banner?.severity == .success,
                          "safe": store.safeModeTriggered, "sheet": store.showRollbackResult,
+                         "launchAgent": store.status?.launchctl.displayValue ?? "",
                          "receipt": store.lastRollbackReport?.auditSummary ?? "",
                          "sheetTitle": store.rollbackNotice?.title ?? "", "busy": store.isPerformingAction,
                          "refreshing": store.isRefreshing, "updated": store.lastUpdated != nil,
@@ -300,8 +301,10 @@ if {stream_ready is not None and not legacy!r}:
     confirmed = step == 'confirmed'
     if args[0] == 'status':
         payload['daemon']['windowStreamReady'] = step != 'disconnected'
-        if step == 'stopped':
+        if step in ('stopped', 'unknown'):
             payload['launchctl']['loaded'] = payload['daemon']['loaded'] = payload['admission']['env_opt_in'] = False
+            if step == 'unknown':
+                payload['launchctl'].update(loaded=None, state='unknown', rawError='isolated print denied', queryExitCode=1)
         payload['modulesRevision'] = 'updated' if confirmed else 'initial'
     elif args[0] == 'list-modules' and step != 'initial':
         payload['modules'][0].update(enabled=False, runtimeState='disabled' if confirmed else 'disable_requested',
@@ -316,12 +319,27 @@ print(json.dumps(payload))
                 and args != ['policy', 'show']]
 
     @staticmethod
-    def rollback_reply(*, exit_code=0, stderr='', stdout=None, **changes):
-        stop = dict(stopped=True, processExited=True, exitCode=0, bootoutExitCode=0, fridaCacheLeftovers=[])
+    def rollback_receipt(*, absent=False, recovered=False):
+        stop = dict(stopped=True, processExited=True, exitCode=0, error=None, fridaCacheLeftovers=[],
+                    wasLoaded=not absent, previousPid=None if absent else 42, absenceConfirmed=True,
+                    bootoutCalled=not absent, bootoutExitCode=None if absent else 0)
+        health = dict(pid=719, axTrusted=True, axError=-25204 if recovered else 0, responsive=not recovered)
         receipt = dict(command='rollback', rolledBack=True, exitCode=0, envOptInAfter=False,
-                       daemonExited=True, plistRemoved=True, fridaCacheLeftovers=[], dockHealth={'responsive': True},
+                       daemonExited=True, plistRemoved=True, fridaCacheLeftovers=[], dockHealth=health, dockPid=719,
+                       dockRecoveryAttempted=recovered, dockRecovery=None,
                        steps=[dict(step='env_disable', ok=True), dict(step='stop_daemon', ok=True, result=stop),
-                              dict(step='remove_plist', ok=True), dict(step='dock_health_check', ok=True)])
+                              dict(step='remove_plist', ok=True, existed=not absent),
+                              dict(step='dock_health_check', ok=not recovered, dockPid=719, health=health)])
+        if recovered:
+            final = dict(pid=888, axTrusted=True, axError=0, responsive=True)
+            receipt['dockRecovery'] = dict(signaledPid=719, killExitCode=0, afterDockPid=888, afterHealth=final)
+            receipt['steps'].append(dict(step='bounded_dock_recovery', ok=True, result=receipt['dockRecovery']))
+        return receipt
+
+    @classmethod
+    def rollback_reply(cls, *, exit_code=0, stderr='', stdout=None, receipt=None, **changes):
+        if receipt is None:
+            receipt = cls.rollback_receipt()
         receipt.update(changes)
         return json.dumps({'stdout': json.dumps(receipt) if stdout is None else stdout, 'stderr': stderr, 'exit': exit_code})
 
@@ -355,6 +373,83 @@ print(json.dumps(payload))
             self.assertIn('CLI exit 1', row['detail'])
             self.assertIn('daemonExited=false', row['receipt'])
 
+    def test_rollback_repeat_confirms_absence_and_bounded_recovery(self):
+        self.matching_cli()
+        repeat = self.rollback_receipt(absent=True)
+        recovered = self.rollback_receipt(absent=True, recovered=True)
+        rows = self.probe('rollback', self.rollback_reply(), self.rollback_reply(receipt=repeat),
+                          self.rollback_reply(receipt=recovered))['rows']
+        self.assertEqual(self.mutations(), [['rollback']] * 3)
+        self.assertEqual([row['badge'] for row in rows], ['Disabled'] + ['Safe Mode'] * 6)
+        for row in rows[1:]:
+            self.assertTrue(row['safe'] and row['success'] and row['sheet'], row)
+            self.assertEqual(row['launchAgent'], 'Stopped')
+            self.assertEqual(row['sheetTitle'], row['title'])
+        self.assertIn('verified after recovery', rows[-1]['detail'])
+
+    def test_rollback_stop_requires_bootout_or_confirmed_absence(self):
+        self.matching_cli()
+        for absent, key, value in [
+            (False, 'bootoutExitCode', 5), (False, 'bootoutExitCode', None), (False, 'bootoutExitCode', False),
+            (False, 'bootoutCalled', None), (False, 'bootoutCalled', 1), (False, 'bootoutCalled', ...),
+            (True, 'bootoutExitCode', 0), (True, 'bootoutExitCode', ...), (True, 'wasLoaded', True),
+            (True, 'wasLoaded', None), (True, 'previousPid', 42), (True, 'absenceConfirmed', False),
+            (True, 'absenceConfirmed', ...), (True, 'absenceConfirmed', 1), (True, 'processExited', False),
+            (True, 'fridaCacheLeftovers', ['leftover']), (True, 'exitCode', 2),
+        ]:
+            with self.subTest(absent=absent, key=key, value=value):
+                receipt = self.rollback_receipt(absent=absent)
+                stop = receipt['steps'][1]['result']
+                if value is ...:
+                    del stop[key]
+                else:
+                    stop[key] = value
+                for row in self.probe('rollback', self.rollback_reply(receipt=receipt))['rows'][1:]:
+                    self.assert_rollback_failure(row, 'stop_daemon: ' + key)
+        receipt = self.rollback_receipt(absent=True)
+        receipt['steps'][2]['existed'] = True
+        for row in self.probe('rollback', self.rollback_reply(receipt=receipt))['rows'][1:]:
+            self.assert_rollback_failure(row, 'absence conflicts')
+
+    def test_rollback_recovery_requires_consistent_final_evidence(self):
+        self.matching_cli()
+        for case in ('missing', 'failed', 'untrusted', 'nonzero', 'mismatch', 'skipped', 'unknown', 'not-attempted'):
+            with self.subTest(case=case):
+                receipt = self.rollback_receipt(recovered=True)
+                recovery = receipt['dockRecovery']
+                if case == 'missing':
+                    del recovery['afterHealth']
+                elif case == 'failed':
+                    recovery['afterHealth']['responsive'] = False
+                elif case == 'untrusted':
+                    recovery['afterHealth']['axTrusted'] = False
+                elif case == 'nonzero':
+                    recovery['killExitCode'] = 9
+                elif case == 'mismatch':
+                    receipt['steps'][-1]['result'] = dict(recovery, afterDockPid=999)
+                elif case == 'skipped':
+                    receipt['steps'][-1].update(ok=False, skipped=True)
+                elif case == 'unknown':
+                    receipt['dockHealth']['axError'] = None
+                else:
+                    receipt['dockRecoveryAttempted'] = False
+                for row in self.probe('rollback', self.rollback_reply(receipt=receipt))['rows'][1:]:
+                    self.assert_rollback_failure(row, 'dock_health_check' if case == 'not-attempted' else 'bounded_dock_recovery')
+                    if case == 'nonzero':
+                        self.assertIn('killExitCode=9', row['detail'])
+
+    def test_rollback_success_then_unknown_is_neither_stopped_nor_safe(self):
+        self.matching_cli(stream_ready=True)
+        rows = self.probe('rollback', 'status:stopped', self.rollback_reply(), 'status:unknown',
+                          self.rollback_reply(receipt=self.rollback_receipt(absent=True)), 'status:stopped')['rows']
+        self.assertEqual([row['badge'] for row in rows],
+                         ['Active', 'Disabled', 'Safe Mode', 'Safe Mode', 'Stale', 'Stale', 'Stale', 'Disabled'])
+        for row in rows[4:7]:
+            self.assertTrue(row['stale'])
+            self.assertEqual(row['launchAgent'], 'Unknown')
+            self.assert_rollback_failure(row, 'isolated print denied', badge='Stale')
+        self.assertFalse(rows[-1]['safe'])
+
     def test_rollback_rejects_conflicting_receipts(self):
         self.matching_cli()
         for changes, diagnostic in [
@@ -368,6 +463,8 @@ print(json.dumps(payload))
             (dict(dockHealth={'responsive': True, 'axError': 2}), 'Dock axError=2'),
             (dict(steps=[dict(step='remove_plist', ok=True, exitCode=3)]), 'remove_plist: exitCode=3'),
             (dict(steps=[dict(step='remove_plist', ok=False)]), 'remove_plist: ok=false'),
+            (dict(steps=[]), 'Missing stop_daemon'),
+            (dict(steps=[dict(step='stop_daemon', ok=True)]), 'stop_daemon: missing result'),
             (dict(steps=[dict(step='stop_daemon', ok=True, result={'exitCode': 2})]), 'stop_daemon: exitCode=2'),
             (dict(exit_code=9, stderr='isolated execution failure'), 'CLI exit 9'),
         ]:
