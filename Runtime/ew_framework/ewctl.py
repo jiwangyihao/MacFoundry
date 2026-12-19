@@ -11,8 +11,10 @@ Strictly ordinary-user (no sudo, no root daemon), preserves Authenticated Root,
 and keeps install / install-module fail-closed.
 """
 import argparse
+from contextlib import contextmanager
 import ctypes
 from datetime import datetime, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -44,7 +46,7 @@ from .policy import (
     ZeroSlotPolicyStore,
 )
 from .probes import DOCK_ZERO_SLOT
-from .ipc import IPCCorruptionError, load_module_state, save_module_state
+from .ipc import IPCCorruptionError, load_module_state, read_json_file, save_module_state
 from .manifest import ALLOWED_CONFLICT_POLICIES, ManifestConflictError, ManifestValidationError
 from .registry import ModuleRegistry
 from .scaffold import ALLOWED_LANGUAGES, DEFAULT_MODULE_TARGET, build_module_dir, scaffold_module
@@ -281,6 +283,54 @@ def _parse_authenticated_root(rc, stdout, stderr):
     if "authenticated root status: disabled" in low:
         return {"state": "disabled", "enabled": False, "output": out.strip()}
     return {"state": "unknown", "enabled": False, "output": out.strip()}
+
+
+def _integer(value, expected):
+    return type(value) is int and value == expected
+
+
+def _fresh_dock_time(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo and 0 <= (datetime.now(timezone.utc) - at).total_seconds() * 1000 <= NATIVE_STATUS_MAX_AGE_MS:
+        return at
+
+
+def _dock_identity(record):
+    return (isinstance(record, dict) and type(record.get("pid")) is int and record["pid"] > 0
+            and type(record.get("uid")) is int and record["uid"] >= 0
+            and all(isinstance(record.get(key), str) and record[key].strip() for key in ("startTime", "executable")))
+
+
+def _clean_dock_unload(details):
+    # The daemon also records session_unloaded on exceptions and increments its
+    # success counter for returned errors. Only the actual terminal result counts.
+    try:
+        result = details["uninstallResult"]
+        native = result["moduleUninstall"]
+        data = native["data"]
+        return (details["reason"] == "admission_denied:module_revoked" and details["errors"] == []
+                and details["wasAlreadyDetached"] is False and details["sessionDetached"] is True
+                and details["observerStopped"] is True and details["postUnloadRPCRejected"] is True
+                and _integer(result["protocolVersion"], 1) and result["uninstalled"] is True
+                and result["hooksDetached"] is True and result["dlcloseError"] is None
+                and result["postDlcloseNoloadHandle"] is None
+                and all(part["dlcloseAttempted"] is True and _integer(part["dlcloseReturn"], 0)
+                        and part["stillResidentAfterDlclose"] is False for part in (details, result))
+                and _integer(native["returnCode"], 0) and _integer(data["protocolVersion"], 1)
+                and data["barrierOk"] is True and _integer(data["stashedRemaining"], 0))
+    except (KeyError, TypeError):
+        return False
+
+
+def _stop_succeeded(result):
+    return (isinstance(result, dict) and result.get("stopped") is True and not result.get("error")
+            and _integer(result.get("exitCode"), 0) and result.get("processExited") is True
+            and _integer(result.get("bootoutExitCode"), 0) and result.get("fridaCacheLeftovers") == [])
 
 
 class EwctlController:
@@ -732,16 +782,53 @@ class EwctlController:
                 "installedPath": installed["installedPath"],
             }
 
-    def _sync_builtin_dock_state(self, *, enabled, state_str, service_status=None):
-        mod_dir = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID)
-        state_path = mod_dir / "state.json"
-        if not mod_dir.is_dir():
+    @contextmanager
+    def _dock_state_file(self):
+        # state.json is atomically replaced. Lock the stable module directory,
+        # not the replaceable inode, and never hold this lock across service calls.
+        directory = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID)
+        if not directory.is_dir():
+            yield None
             return
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield directory / "state.json"
+        finally:
+            os.close(fd)
+
+    def _dock_state_version(self):
+        path = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID) / "state.json"
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            # Do not prevent the requested service stop on a local state read failure.
+            return exc
+        return info.st_dev, info.st_ino, info.st_mtime_ns
+
+    @staticmethod
+    def _save_dock_disabled(path, state):
+        if (state.get("state") == "disabled" and not state["enabled"] and _integer(state.get("activeHooks"), 0)
+                and "unloadPending" not in state and "unloadRequest" not in state):
+            return
+        state.update(enabled=False, state="disabled", activeHooks=0)
+        state.pop("unloadPending", None)
+        state.pop("unloadRequest", None)
+        save_module_state(path, state)
+
+    def _sync_builtin_dock_state(self, *, enabled, state_str, service_status=None):
+        with self._dock_state_file() as state_path:
+            if state_path is None:
+                return
             st = load_module_state(state_path, BUILTIN_DOCK_MODULE_ID)
+            if not enabled and st.get("unloadPending"):
+                return
             st["enabled"] = bool(enabled)
             st["state"] = state_str
             st.pop("unloadPending", None)
+            st.pop("unloadRequest", None)
             st["activeHooks"] = 1 if (enabled and state_str == "active") else 0
             if isinstance(service_status, dict):
                 dm = service_status.get("daemon") or {}
@@ -757,8 +844,6 @@ class EwctlController:
                     "observerRestartCount": dm.get("observerRestartCount", 0),
                 }
             save_module_state(state_path, st)
-        except Exception:
-            pass
 
     def enable(self, note=None, wait_ready=8.0):
         if self._uid() == 0:
@@ -862,28 +947,54 @@ class EwctlController:
             "service": start_res,
         }
 
+    def _finish_dock_stop(self, result, flag, version, ok):
+        if ok:
+            try:
+                if isinstance(version, OSError):
+                    raise version
+                with self._dock_state_file() as path:
+                    if (self._dock_state_version() != version
+                            or AdmissionStore(self.cfg.store_path).load_raw()["env_opt_in"]):
+                        raise RuntimeError("Dock intent changed during stop")
+                    if version is not None:
+                        state = load_module_state(path, BUILTIN_DOCK_MODULE_ID)
+                        self._save_dock_disabled(path, state)
+            except (OSError, RuntimeError) as exc:
+                result["error"] = f"Dock stop not committed: {exc}"
+                ok = False
+        result[flag] = ok
+        if not ok:
+            result.pop(flag + "AtUTC", None)
+            result["exitCode"] = result.get("exitCode") or 1
+        return result
+
     def disable(self, note=None, wait_stop=10.0):
-        reason_note = note or "ewctl disable"
+        version = self._dock_state_version()
         store = AdmissionStore(self.cfg.store_path)
         env_disabled = False
         env_err = None
         try:
-            st = store.env_disable(note=reason_note)
-            env_disabled = st["env_opt_in"] is False
-        except Exception as exc:
+            st = store.env_disable(note=note or "ewctl disable")
+            env_err = st.get("error")
+            env_disabled = st.get("env_opt_in") is False and not st.get("corrupt") and not env_err
+        except (OSError, RuntimeError, ValueError) as exc:
             env_err = f"{type(exc).__name__}: {exc}"
-        stop_res = self.mgr.stop(wait_stop=wait_stop)
         try:
-            observer_stop = self.observer_sessions.stop()
-        except (SessionError, IdentityError, OSError) as exc:
-            observer_stop = {"stopped": False, "error": str(exc)}
-        self._sync_builtin_dock_state(enabled=False, state_str="disabled")
-        ok = env_disabled and bool(stop_res.get("stopped")) and bool(observer_stop.get("stopped"))
-        return {
+            stop_res = self.mgr.stop(wait_stop=wait_stop)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            stop_res = {"stopped": False, "error": str(exc)}
+            observer_stop = None
+        else:
+            try:
+                observer_stop = self.observer_sessions.stop()
+            except (RuntimeError, OSError, ValueError) as exc:
+                observer_stop = {"stopped": False, "error": str(exc)}
+        ok = (env_disabled and _stop_succeeded(stop_res) and isinstance(observer_stop, dict)
+              and observer_stop.get("stopped") is True and not observer_stop.get("error")
+              and _integer(observer_stop.get("exitCode", 0), 0))
+        result = {
             "schemaVersion": 1,
             "command": "disable",
-            "disabledAtUTC": _utc_now(),
-            "disabled": ok,
             "exitCode": 0 if ok else 1,
             "envOptInAfter": False if env_disabled else None,
             "envDisableError": env_err,
@@ -892,6 +1003,10 @@ class EwctlController:
             "stop": stop_res,
             "observerSession": observer_stop,
         }
+        self._finish_dock_stop(result, "disabled", version, ok)
+        if result["disabled"]:
+            result["disabledAtUTC"] = _utc_now()
+        return result
 
     def status(self, include_modules=True):
         st = self.mgr.status()
@@ -903,6 +1018,7 @@ class EwctlController:
         st["admission"]["probeCode"] = probe_dec.code
         st["admission"]["dylibAllowed"] = dylib_dec.allowed
         st["admission"]["dylibCode"] = dylib_dec.code
+        self._consume_dock_unload()
         revision_paths = [self.cfg.store_path, self.registry.modules_dir]
         if self.registry.modules_dir.is_dir():
             revision_paths.extend(path for path in sorted(self.registry.modules_dir.iterdir()) if path.is_dir() and not path.name.startswith('.'))
@@ -925,25 +1041,33 @@ class EwctlController:
         return st
 
     def rollback(self, wait_stop=10.0, skip_dock_health=False):
+        version = self._dock_state_version()
         res = self.mgr.rollback(wait_stop=wait_stop, check_dock_health=not skip_dock_health)
-        self._sync_builtin_dock_state(enabled=False, state_str="disabled")
         res["command"] = "rollback"
-        return res
+        stop = next((step.get("result") for step in res.get("steps", [])
+                     if step.get("step") == "stop_daemon" and step.get("ok") is True), None)
+        ok = (res.get("rolledBack") is True and _integer(res.get("exitCode"), 0)
+              and res.get("envOptInAfter") is False and res.get("daemonExited") is True
+              and res.get("plistRemoved") is True and _stop_succeeded(stop))
+        return self._finish_dock_stop(res, "rolledBack", version, ok)
 
     def uninstall(self, purge_state=False, wait_stop=10.0):
+        version = self._dock_state_version()
         store = AdmissionStore(self.cfg.store_path)
         env_disabled = None
         try:
             if store.path.exists():
                 st = store.env_disable(note="ewctl uninstall")
-                env_disabled = st["env_opt_in"] is False
-        except Exception:
+                env_disabled = st.get("env_opt_in") is False and not st.get("corrupt") and not st.get("error")
+        except (OSError, RuntimeError, ValueError):
             env_disabled = False
         res = self.mgr.uninstall(purge_state=purge_state, wait_stop=wait_stop)
-        self._sync_builtin_dock_state(enabled=False, state_str="disabled")
         res["command"] = "uninstall"
         res["envDisabled"] = env_disabled
-        return res
+        ok = (env_disabled is not False and res.get("uninstalled") is True
+              and _integer(res.get("exitCode"), 0) and res.get("plistRemoved") is True
+              and _stop_succeeded(res.get("stop")))
+        return self._finish_dock_stop(res, "uninstalled", version, ok)
 
     def policy(
         self,
@@ -1072,32 +1196,156 @@ class EwctlController:
             **res,
         }
 
+    def _dock_snapshot(self):
+        try:
+            snapshot = read_json_file(self.cfg.status_path)
+        except IPCCorruptionError:
+            return None
+        if not snapshot or self.cfg.target_bundle_id != DOCK_BUNDLE_ID:
+            return None
+        host = snapshot.get("host")
+        writer = snapshot.get("writerIdentity")
+        if (snapshot.get("moduleId") == self.cfg.module_id and snapshot.get("target") == DOCK_BUNDLE_ID
+                and snapshot.get("moduleKind") == DOCK_ZERO_SLOT and _fresh_dock_time(snapshot.get("updatedAtUTC"))
+                and _dock_identity(host) and _dock_identity(writer) and host["uid"] == writer["uid"] == self._uid()
+                and host.get("targetBundleId") == host.get("signingIdentifier") == DOCK_BUNDLE_ID
+                and host.get("cdhash") and _integer(snapshot.get("watchedDockPid"), host["pid"])):
+            return snapshot
+
+    def _dock_unload_request(self, before, revoked):
+        # No request ID is emitted. Bind a new approval transition to the active
+        # instance and the append boundary *after* revocation. Anything already
+        # in the log cannot acknowledge this call. Timestamps have only second
+        # precision: do not resolve a same-second replay by guessing its order.
+        if not before or before.get("loaded") is not True or before.get("admitted") is not True:
+            return None
+        try:
+            session = before["activeSession"]
+            probe, dylib = revoked[self.cfg.module_id], revoked[self.cfg.dylib_module_id]
+            if (session["moduleId"] != self.cfg.module_id or session["moduleKind"] != DOCK_ZERO_SLOT
+                    or session["host"] != before["host"] or session["codeSha256"] != probe["code_sha256"]
+                    or session["dylibSha256"] != dylib["code_sha256"]):
+                return None
+            counters = before["counters"]
+            info = self.cfg.events_path.stat()
+            return {"moduleId": self.cfg.module_id, "host": before["host"], "writerIdentity": before["writerIdentity"],
+                    "requestedAtUTC": probe["revoked_at"], "dylibRevokedAtUTC": dylib["revoked_at"],
+                    "cycle": counters["reconcileCycles"], "unloadAttempts": counters["unloadAttempts"],
+                    "unloadSuccesses": counters["unloadSuccesses"], "eventsDevice": info.st_dev,
+                    "eventsInode": info.st_ino, "eventsOffset": info.st_size}
+        except (OSError, KeyError, TypeError):
+            return None
+
+    def _dock_unload_confirmed(self, state):
+        request = state.get("unloadRequest")
+        if not isinstance(request, dict) or request.get("moduleId") != self.cfg.module_id:
+            return False
+        requested = _fresh_dock_time(request.get("requestedAtUTC"))
+        if not requested:
+            return False
+        after = self._dock_snapshot()
+        if not after:
+            return False
+        try:
+            decision = after["lastDecision"]
+            counters = after["counters"]
+            if (after["writerIdentity"] != request["writerIdentity"] or after["host"] != request["host"]
+                    or after["loaded"] is not False or after["activeSession"] is not None or after["admitted"] is not False
+                    or after.get("nativeStatus") is not None or decision["allowed"] is not False
+                    or decision["code"] != "module_revoked" or decision["moduleId"] != self.cfg.module_id
+                    or decision["targetBundleId"] != DOCK_BUNDLE_ID or decision["storePath"] != str(self.cfg.store_path)
+                    or decision["actualSha256"] != state["probeSha256"] or type(counters["reconcileCycles"]) is not int
+                    or not all(type(request[k]) is int and request[k] >= 0
+                               for k in ("cycle", "unloadAttempts", "unloadSuccesses", "eventsOffset"))
+                    or not all(_integer(counters[k], request[k] + 1) for k in ("unloadAttempts", "unloadSuccesses"))):
+                return False
+            ledger = AdmissionStore(self.cfg.store_path).load_raw()
+            if not ledger["env_opt_in"]:
+                return False
+            for mid, digest, at in ((self.cfg.module_id, "probeSha256", "requestedAtUTC"),
+                                    (self.cfg.dylib_module_id, "dylibSha256", "dylibRevokedAtUTC")):
+                entry = ledger["approvals"][approval_key(mid, DOCK_BUNDLE_ID)]
+                if (entry["status"] != "revoked" or entry["code_sha256"] != state[digest]
+                        or entry["revoked_at"] != request[at] or not _fresh_dock_time(request[at])):
+                    return False
+            updated = _fresh_dock_time(after["updatedAtUTC"])
+            confirmed = False
+            with self.cfg.events_path.open("rb") as events:
+                info = os.fstat(events.fileno())
+                if (info.st_dev, info.st_ino) != (request["eventsDevice"], request["eventsInode"]):
+                    return False
+                events.seek(request["eventsOffset"])
+                for line in events:
+                    if not line.endswith(b"\n"):
+                        return False
+                    event = json.loads(line)
+                    if event["moduleId"] != self.cfg.module_id:
+                        continue
+                    if confirmed and event["event"] == "admission_denied":
+                        continue
+                    cycle = event["cycle"]
+                    observed = _fresh_dock_time(event["timestampUTC"])
+                    if (confirmed or event["event"] != "session_unloaded" or event["decisionCode"] != "module_revoked"
+                            or event["target"] != DOCK_BUNDLE_ID or event["host"] != request["host"]
+                            or not observed or not requested < observed <= updated
+                            or type(cycle) is not int or not request["cycle"] < cycle <= counters["reconcileCycles"]
+                            or after["lastAction"] != ("unloaded_denied" if cycle == counters["reconcileCycles"] else "denied")
+                            or not _clean_dock_unload(event["details"])):
+                        return False
+                    confirmed = True
+            return confirmed
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, StoreCorruptionError):
+            return False
+
+    def _consume_dock_unload(self):
+        path = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID) / "state.json"
+        if not path.is_file():
+            return
+        state = load_module_state(path, BUILTIN_DOCK_MODULE_ID)
+        if (state["enabled"] or state.get("unloadPending") is not True or state.get("state") != "disable_requested"
+                or not self._dock_unload_confirmed(state)):
+            return
+        try:
+            with self._dock_state_file() as current:
+                if current and load_module_state(current, BUILTIN_DOCK_MODULE_ID) == state:
+                    self._save_dock_disabled(current, state)
+        except OSError as exc:
+            raise RuntimeError(f"Could not persist confirmed Dock unload: {exc}") from exc
+
     def _request_dock_off(self, note, *, revoke=False):
         if self.cfg.target_bundle_id != DOCK_BUNDLE_ID:
             raise ValidationError("Dock Zero-Slot requires the Dock target")
-        # The shared watch rechecks these two bindings on each reconcile. The
-        # installed module approval is separate and survives a plain toggle.
         store = AdmissionStore(self.cfg.store_path)
+        res = {}
         try:
-            approvals = store.load_raw()["approvals"]
-            for mid in (self.cfg.module_id, self.cfg.dylib_module_id):
-                entry = approvals.get(approval_key(mid, DOCK_BUNDLE_ID))
-                if entry and entry["status"] == "approved":
-                    result = store.revoke_module(mid, target_bundle_id=DOCK_BUNDLE_ID, note=note)
-                    if not result["revokedCount"]:
-                        raise RuntimeError(f"Failed to revoke Dock admission for {mid}")
-
-            res = self.registry.revoke_module(
-                BUILTIN_DOCK_MODULE_ID, target_bundle_id=DOCK_BUNDLE_ID, note=note
-            ) if revoke else {}
-            # Neither a saved intent nor a cached daemon snapshot acknowledges native unload.
-            directory = self.registry.module_dir(BUILTIN_DOCK_MODULE_ID)
-            if directory.is_dir():
-                path = directory / "state.json"
-                state = load_module_state(path, BUILTIN_DOCK_MODULE_ID)
-                if state.get("enabled") or not state.get("unloadPending") or state["state"] != "disable_requested":
-                    state.update(enabled=False, state="disable_requested", unloadPending=True)
-                    save_module_state(path, state)
+            with self._dock_state_file() as path:
+                ledger = store.load_raw()
+                before = self._dock_snapshot() if path and ledger["env_opt_in"] else None
+                revoked = {}
+                complete = False
+                try:
+                    for mid in (self.cfg.module_id, self.cfg.dylib_module_id):
+                        entry = ledger["approvals"].get(approval_key(mid, DOCK_BUNDLE_ID))
+                        if entry and entry["status"] == "approved":
+                            result = store.revoke_module(mid, target_bundle_id=DOCK_BUNDLE_ID, note=note)
+                            if not result["revokedCount"]:
+                                raise RuntimeError(f"Failed to revoke Dock admission for {mid}")
+                            revoked[mid] = result["revoked"][0]
+                    if revoke:
+                        # Generic registry revocation writes disabled and zero hooks before confirmation.
+                        res = store.revoke_module(BUILTIN_DOCK_MODULE_ID, target_bundle_id=DOCK_BUNDLE_ID, note=note)
+                        res.update(id=BUILTIN_DOCK_MODULE_ID, disabledAfterRevoke=False, ipcResponse=None)
+                    complete = True
+                finally:
+                    if path and (revoked or complete):
+                        state = load_module_state(path, BUILTIN_DOCK_MODULE_ID)
+                        if revoked or state["enabled"] or state.get("unloadPending") is not True or state.get("state") != "disable_requested":
+                            state.update(enabled=False, state="disable_requested", unloadPending=True)
+                            state.pop("unloadRequest", None)
+                            request = self._dock_unload_request(before, revoked) if complete else None
+                            if request:
+                                state["unloadRequest"] = request
+                            save_module_state(path, state)
         except OSError as exc:
             raise RuntimeError(f"Could not disable Dock Zero-Slot: {exc}") from exc
         return {**res, "enabled": False, "state": "disable_requested", "unloadPending": True,
@@ -1130,14 +1378,16 @@ class EwctlController:
                             and type(age) in (int, float) and 0 <= age <= NATIVE_STATUS_MAX_AGE_MS and not dm.get("nativeStatusError"))
         rt = dict(base_rt or {})
         pending = rt.get("unloadPending") is True
-        is_active = bool(not pending and lc.get("loaded") and ad.get("env_opt_in")
+        is_active = bool(not pending and rt.get("enabled") and lc.get("loaded") and ad.get("env_opt_in")
                          and dm.get("windowStreamReady") is True and native_confirmed)
         if pending:
-            rt.update(enabled=False, state="disable_requested", reason="Dock admission revoked; native unload unconfirmed")
+            reason = ("Awaiting a matching terminal Dock unload receipt" if rt.get("unloadRequest") else
+                      "Dock unload unconfirmed: missing request or instance evidence")
+            rt.update(enabled=False, state="disable_requested", reason=reason)
         else:
             rt["state"] = "active" if is_active else ("enabled" if rt.get("enabled") else "disabled")
             rt["enabled"] = is_active or bool(rt.get("enabled"))
-        rt["activeHooks"] = int(native.get("activeHooks", 0)) if native_confirmed else 0
+        rt["activeHooks"] = int(native.get("activeHooks", 0)) if native_confirmed and (pending or rt.get("enabled")) else 0
         rt["launchctlLoaded"] = bool(lc.get("loaded"))
         rt["launchctlPid"] = lc.get("pid")
         rt["launchctlState"] = lc.get("state")
@@ -1225,6 +1475,7 @@ class EwctlController:
             enriched.append(m)
         return enriched
     def list_modules(self):
+        self._consume_dock_unload()
         modules = self._enriched_modules_list()
         return {
             "schemaVersion": 1,
@@ -1247,13 +1498,14 @@ class EwctlController:
                     )
                 en_res = self.enable(note=f"toggle-module {module_id} --on")
                 ok = bool(en_res.get("enabled"))
+                pending = (st_before.get("runtimeState") or {}).get("unloadPending")
                 return {
                     "schemaVersion": 1,
                     "command": "toggle-module",
                     "updatedAtUTC": _utc_now(),
                     "id": module_id,
                     "enabled": ok,
-                    "state": "active" if ok else "disabled",
+                    "state": "active" if ok else ("disable_requested" if pending else "not_ready"),
                     "deliveredVia": "launchagent",
                     "service": en_res,
                     "exitCode": 0 if ok else int(en_res.get("exitCode", 1)),
@@ -1291,9 +1543,14 @@ class EwctlController:
         }
 
     def module_status(self, module_id):
+        if module_id == BUILTIN_DOCK_MODULE_ID:
+            self._consume_dock_unload()
         res = self.registry.module_status(module_id)
         if module_id == BUILTIN_DOCK_MODULE_ID:
-            svc_st = self.mgr.status()
+            try:
+                svc_st = self.mgr.status()
+            except OSError:
+                svc_st = None
             rt_dict, is_active = self._build_dock_runtime_details(svc_st, res.get("runtimeState"))
             res["runtimeState"] = rt_dict
             if is_active and res.get("approved"):
@@ -1315,6 +1572,11 @@ class EwctlController:
             **res,
         }
     def uninstall_module(self, module_id):
+        if module_id == BUILTIN_DOCK_MODULE_ID:
+            self._consume_dock_unload()
+            directory = self.registry.module_dir(module_id)
+            if directory.is_dir() and not self.registry._disabled_and_unloaded_for_install(directory, module_id):
+                raise ValidationError("Dock unload is not confirmed; keeping the installed module and its state")
         res = self.registry.uninstall_module(module_id)
         return {
             "schemaVersion": 1,
