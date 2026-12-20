@@ -140,13 +140,6 @@ struct MainWorkbenchView: View {
     }
 
     static func uncheckedView(tab: WorkbenchTab) -> some View {
-        let checks: [String]
-        switch tab {
-        case .environment: checks = ["Environment readiness", "Service status", "Permissions"]
-        case .modules: checks = ["Installed modules", "Target approvals", "Running instances"]
-        case .ecosystem: checks = ["Historical index", "Native remakes", "Local packages"]
-        case .activity: checks = ["Service activity", "Resource usage", "Log files"]
-        }
         return VStack(spacing: 0) {
             HStack {
                 Label("MacFoundry Manager", systemImage: "questionmark.circle")
@@ -157,27 +150,43 @@ struct MainWorkbenchView: View {
             Divider()
             tabNavigationBar(.constant(tab))
             Divider()
-            VStack(spacing: 12) {
-                Image(systemName: tab.symbolName).font(.largeTitle)
-                Text(tab.rawValue).font(.title2)
-                Text(tab.subtitle).foregroundStyle(.secondary)
-                ForEach(checks, id: \.self) { name in
-                    HStack {
-                        Text(name)
-                        Spacer()
-                        Label("Not checked / 未检查", systemImage: "questionmark.circle")
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding().frame(width: 520)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            switch tab {
+            case .environment:
+                // ImageRenderer needs the page content, not a native scroll container.
+                Color.clear.overlay(alignment: .top) {
+                    EnvironmentPage(live: nil).fixedSize(horizontal: false, vertical: true)
+                }.clipped()
+            case .modules:
+                uncheckedSummary(tab, checks: ["Installed modules", "Target approvals", "Running instances"])
+            case .ecosystem:
+                uncheckedSummary(tab, checks: ["Historical index", "Native remakes", "Local packages"])
+            case .activity:
+                uncheckedSummary(tab, checks: ["Service activity", "Resource usage", "Log files"])
+            }
             Divider()
             Text("CLI not run · Services, permissions and system effects not checked / 未检查服务、权限或实际系统效果")
                 .font(.caption).padding()
         }
         .frame(width: 980, height: 680)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private static func uncheckedSummary(_ tab: WorkbenchTab, checks: [String]) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: tab.symbolName).font(.largeTitle)
+            Text(tab.rawValue).font(.title2)
+            Text(tab.subtitle).foregroundStyle(.secondary)
+            ForEach(checks, id: \.self) { name in
+                HStack {
+                    Text(name)
+                    Spacer()
+                    Label("Not checked / 未检查", systemImage: "questionmark.circle")
+                        .foregroundStyle(.secondary)
+                }
+                .padding().frame(width: 520)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private static func tabNavigationBar(_ selection: Binding<WorkbenchTab>) -> some View {

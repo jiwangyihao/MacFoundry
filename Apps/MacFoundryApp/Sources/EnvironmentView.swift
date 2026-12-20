@@ -3,52 +3,74 @@ import SwiftUI
 
 struct EnvironmentView: View {
     @ObservedObject var store: WorkbenchStore
-    @State private var copiedCommand: String? = nil
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                readinessBanner
-                checksSection
-                recoveryGuideSection
-            }
-            .padding(16)
+            EnvironmentPage(live: .init(
+                doctor: store.doctor,
+                serviceUnknown: store.status?.launchctl.isUnknown == true,
+                isRefreshing: store.isRefreshing,
+                refresh: { Task { await store.refreshEnvironment() } }
+            ))
         }
         .accessibilityIdentifier("ew.tab.environment")
+    }
+}
+
+struct EnvironmentPage: View {
+    struct Live {
+        let doctor: DoctorReport?
+        let serviceUnknown: Bool
+        let isRefreshing: Bool
+        let refresh: () -> Void
+    }
+
+    let live: Live?
+    @State private var copiedCommand: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            readinessBanner
+            checksSection
+            recoveryGuideSection
+        }
+        .padding(16)
     }
 
     @ViewBuilder
     private var readinessBanner: some View {
-        let serviceUnknown = store.status?.launchctl.isUnknown == true
-        let envReady = !serviceUnknown && store.doctor?.environmentReady == true
-        let allReady = !serviceUnknown && store.doctor?.ready == true
+        let serviceUnknown = live?.serviceUnknown == true
+        let envReady = !serviceUnknown && live?.doctor?.environmentReady == true
+        let allReady = !serviceUnknown && live?.doctor?.ready == true
+        let symbol = allReady ? "checkmark.seal.fill" : (envReady ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+        let color = allReady ? Color.green : (envReady ? Color.blue : Color.orange)
         HStack(spacing: 12) {
-            Image(systemName: allReady ? "checkmark.seal.fill" : (envReady ? "checkmark.shield.fill" : "exclamationmark.triangle.fill"))
+            Image(systemName: live == nil ? "questionmark.circle" : symbol)
                 .font(.system(size: 26))
-                .foregroundStyle(allReady ? Color.green : (envReady ? Color.blue : Color.orange))
+                .foregroundStyle(live == nil ? Color.secondary : color)
             VStack(alignment: .leading, spacing: 3) {
-                Text(serviceUnknown ? "Service Status Unknown / 服务状态未知" :
+                Text(live == nil ? "Environment Not Checked / 环境未检查" : serviceUnknown ? "Service Status Unknown / 服务状态未知" :
                     (allReady ? "Environment & Admission Ready / 环境与准入已就绪" : (envReady ? "Host Environment Ready (Service Disabled) / 环境已就绪（待启用）" : "Environment Setup Required / 环境尚未就绪")))
                     .font(.headline)
-                if let doc = store.doctor {
+                if let doc = live?.doctor {
                     let passCount = doc.checks.filter { $0.ok }.count
                     Text("\(passCount)/\(doc.checks.count) checks passed · Checked \(doc.checkedAtUTC ?? "just now")")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                } else {
+                } else if live != nil {
                     Text("Click Refresh to run read-only MacFoundry (Scripts/macfoundry / ewctl) doctor diagnostics.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             Spacer()
-            Button {
-                Task { await store.refreshEnvironment() }
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
+            if let live {
+                Button(action: live.refresh) {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .disabled(live.isRefreshing)
+                .accessibilityIdentifier("ew.env.refreshButton")
             }
-            .disabled(store.isRefreshing)
-            .accessibilityIdentifier("ew.env.refreshButton")
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
@@ -62,12 +84,12 @@ struct EnvironmentView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            if let checks = store.doctor?.checks, !checks.isEmpty {
+            if let checks = live?.doctor?.checks, !checks.isEmpty {
                 ForEach(checks) { check in
                     checkRow(check)
                 }
             } else {
-                Text("No diagnostic data loaded yet.")
+                Text(live == nil ? "Diagnostics, service and permissions not checked / 诊断、服务和权限均未检查" : "No diagnostic data loaded yet.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(12)
@@ -176,6 +198,7 @@ struct EnvironmentView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
+                .disabled(live == nil)
             }
             .padding(6)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
