@@ -224,7 +224,7 @@ struct ModulesView: View {
                     .font(.caption)
                 }
                 Spacer()
-                if let rt = mod.runtimeState, !rt.isEmpty {
+                if let rt = approval.aggregateState {
                     Text("State: \(rt)")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)

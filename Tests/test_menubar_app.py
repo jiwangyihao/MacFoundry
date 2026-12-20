@@ -148,21 +148,26 @@ class MenubarAppContractTests(unittest.TestCase):
             checks = {check["name"]: check for check in json.loads(result.stdout)["checks"]}
             self.assertEqual(checks["frida_venv"]["details"]["python"], sys.executable)
 
-    @unittest.skipUnless(sys.platform == "darwin", "requires Swift Foundation and CryptoKit")
+    @unittest.skipUnless(shutil.which("swiftc"), "requires Swift Foundation")
     def test_installed_module_target_approval_coverage(self):
         editor, viewer, other = "org.example.Editor", "org.example.Viewer", "org.example.Other"
         dock = "com.apple.dock"
         module = {"id": "org.example.notes", "targets": [viewer, editor], "approved": True}
         legacy = {"id": "dock-zero-slot-probe", "source": "legacy-fallback", "targets": [dock], "approved": True}
+        live = {"bundleId": editor, "pid": 17, "processStart": "start", "approved": True,
+                "state": "active", "activeHooks": 1}
         cases = [
             dict(module, targets=[viewer, {"bundleId": editor}, {"bundleId": viewer, "minOsVersion": "14.0"}],
-                 approvedTargets=[editor, editor, other], enabled=True),
-            dict(module, approvedTargets=[other, viewer, editor, editor]),
-            dict(module, approvedTargets=[other]),
-            module,
+                 approvedTargets=[editor, editor, other], enabled=True, runtimeState="active",
+                 instances=[live, dict(live, pid=18, state="disabled")]),
+            dict(module, approvedTargets=[other, viewer, editor, editor], instances=[live]),
+            dict(module, approvedTargets=[other], instances=[dict(live, processStart=" "),
+                 dict(live, pid=0), dict(live, bundleId=other, state="host_absent")]),
+            dict(module, runtimeState="active"),
             {"id": "missing", "approved": True, "approvedTargets": [editor]},
             dict(module, targets=["", " ", "*"], approvedTargets=["", " ", "*"]),
-            dict(module, targets=[editor], approvedTargets=[editor], approved=False),
+            dict(module, targets=[editor], approvedTargets=[editor], approved=False,
+                 runtimeState={"state": "active", "ipcConnected": False}, instances=[live]),
             dict(module, id="com.macfoundry.dock-zero-slot", targets=[dock]),
             legacy, dict(legacy, approved=False), dict(module, targets=[dock]),
         ]
@@ -177,14 +182,23 @@ let compatibility = modules.suffix(3).map { ModuleApprovalCoverage($0, supportsM
 let result: [String: Any] = [
     "badges": rows.map(\.badgeTitle), "summary": ModuleApprovalCoverage.summary(Array(rows.prefix(3))),
     "labels": rows.map { row in row.targets.map(row.targetLabel) },
+    "statuses": rows.map { row in row.targetStatuses.map { status in
+        [status.id, status.summary] + status.instances.map(row.receiptLabel)
+    } },
+    "aggregate": rows.map { $0.aggregateState ?? "" },
     "compatibility": compatibility.map(\.badgeTitle), "dock": compatibility[0].targetLabel("com.apple.dock")
 ]
 FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result))
 ''', encoding="utf-8")
             exe = Path(tmp) / "coverage"
             sources = APP_DIR / "Sources"
-            subprocess.run(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5",
-                            sources / "Models.swift", sources / "CatalogModels.swift", main, "-o", exe],
+            catalog = sources / "CatalogModels.swift"
+            if sys.platform == "linux":
+                # Only the instance decoder is needed; catalog hashing requires Apple CryptoKit.
+                instances = catalog.read_text().split("struct CatalogEntry:", 1)[0]
+                catalog = Path(tmp) / "Instances.swift"
+                catalog.write_text(instances.replace("import CryptoKit\n", ""))
+            subprocess.run(["swiftc", "-swift-version", "5", sources / "Models.swift", catalog, main, "-o", exe],
                            check=True, timeout=30)
             run = subprocess.run([exe], input=json.dumps(cases), text=True, capture_output=True, timeout=5, check=True)
         result = json.loads(run.stdout)
@@ -195,6 +209,22 @@ FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: resul
                                                [viewer, editor], [viewer, editor], [], []])
         self.assertEqual(result["compatibility"], ["Fully approved", "Unapproved", "Unapproved"])
         self.assertEqual(result["dock"], "✓ " + dock)
+        statuses = result["statuses"]
+        self.assertEqual(statuses[0], [
+            [viewer, "Not approved · Module requested on · No receipt · Runtime unknown"],
+            [editor, "Approved · Module requested on", "Running (active receipt)", "Receipt: disabled"]])
+        self.assertEqual(statuses[1], [
+            [viewer, "Approved · Module requested off · No receipt · Runtime unknown"],
+            [editor, "Approved · Module requested off", "Running (active receipt)"]])
+        missing = "Runtime unknown · Missing process identity"
+        self.assertEqual(statuses[2][1:], [[editor, "Not approved · Module requested off", missing, missing],
+                                          [other, "Not declared · Module requested off", "Receipt: host_absent"]])
+        self.assertEqual(statuses[3], [[target, "Not approved · Module requested off · No receipt · Runtime unknown"]
+                                       for target in (viewer, editor)])
+        self.assertEqual(result["aggregate"][3], "")
+        self.assertEqual(statuses[6], [[editor, "Approved · Module requested off", "Runtime unknown"]])
+        self.assertEqual(result["aggregate"][0], "")
+        self.assertEqual(result["aggregate"][6], "")
 
     @unittest.skipUnless(sys.platform == "darwin", "requires Swift Foundation and CryptoKit")
     def test_offline_manual_session_review_and_live_identity(self):
