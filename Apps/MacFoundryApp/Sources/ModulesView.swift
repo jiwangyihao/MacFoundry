@@ -3,6 +3,65 @@ import SwiftUI
 
 private let moduleCommandsUnavailable = "This CLI cannot approve or revoke targets or toggle individual modules. / 当前 CLI 不支持目标批准、撤销或单项开关。"
 
+struct ModulesPage<Actions: View, Cards: View>: View {
+    let rows: [ModuleApprovalCoverage]?
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let cards: () -> Cards
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let rows {
+                        Text("Installed Modules / 已安装模块 · \(rows.count)")
+                            .font(.headline)
+                        Text(ModuleApprovalCoverage.summary(rows))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Installed Modules / 已安装模块")
+                            .font(.headline)
+                        Text("Not checked / 未检查")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                actions()
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2), lineWidth: 1))
+
+            if let rows, !rows.isEmpty {
+                cards()
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    if rows == nil {
+                        Text("Module inventory not checked / 未检查模块清单")
+                            .font(.headline)
+                        Text("Target approvals and running instances were not checked. / 未检查目标批准情况和运行实例。")
+                    } else {
+                        Text("No modules discovered yet / 暂未发现已安装模块")
+                            .font(.headline)
+                        Text("Import a built module directory, then review its digest and approve each intended target. Enabling intent is separate from live execution.")
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+            }
+        }
+        .padding(16)
+    }
+}
+
+extension ModulesPage where Actions == EmptyView, Cards == EmptyView {
+    static var unchecked: Self {
+        Self(rows: nil, actions: { EmptyView() }, cards: { EmptyView() })
+    }
+}
+
 struct ModulesView: View {
     @ObservedObject var store: WorkbenchStore
     @State private var copiedShaId: String? = nil
@@ -24,37 +83,25 @@ struct ModulesView: View {
     var body: some View {
         let rows = store.modules.map { ModuleApprovalCoverage($0, supportsModuleSubcommands: store.supportsModuleSubcommands) }
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                summaryHeader(rows)
-                if rows.isEmpty {
-                    emptyStateCard
-                } else {
-                    if !store.supportsModuleSubcommands {
-                        Text(moduleCommandsUnavailable)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(rows) { row in
-                        moduleCard(row)
-                    }
+            ModulesPage(rows: rows) {
+                headerActions
+            } cards: {
+                if !store.supportsModuleSubcommands {
+                    Text(moduleCommandsUnavailable)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(rows) { row in
+                    moduleCard(row)
                 }
             }
-            .padding(16)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ew.tab.modules")
     }
 
-    private func summaryHeader(_ rows: [ModuleApprovalCoverage]) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Installed Modules / 已安装模块 · \(rows.count)")
-                    .font(.headline)
-                Text(ModuleApprovalCoverage.summary(rows))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
+    private var headerActions: some View {
+        Group {
             Text(store.supportsModuleSubcommands ? "MacFoundry Module API" : "Compatibility Mode (ewctl)")
                 .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 8)
@@ -76,20 +123,6 @@ struct ModulesView: View {
                 .accessibilityIdentifier("ew.modules.globalPolicyButton")
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2), lineWidth: 1))
-    }
-
-    private var emptyStateCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("No modules discovered yet / 暂未发现已安装模块")
-                .font(.headline)
-            Text("Import a built module directory, then review its digest and approve each intended target. Enabling intent is separate from live execution.")
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
     }
 
     private func moduleCard(_ approval: ModuleApprovalCoverage) -> some View {

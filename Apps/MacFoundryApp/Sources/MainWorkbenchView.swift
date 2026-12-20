@@ -157,7 +157,8 @@ struct MainWorkbenchView: View {
                     EnvironmentPage(live: nil).fixedSize(horizontal: false, vertical: true)
                 }.clipped()
             case .modules:
-                uncheckedSummary(tab, checks: ["Installed modules", "Target approvals", "Running instances"])
+                ModulesPage.unchecked
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             case .ecosystem:
                 uncheckedSummary(tab, checks: ["Historical index", "Native remakes", "Local packages"])
             case .activity:
