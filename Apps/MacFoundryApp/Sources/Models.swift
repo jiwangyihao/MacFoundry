@@ -120,7 +120,29 @@ struct UIOnlySnapshot {
         tab = selection
         image = URL(fileURLWithPath: path).standardizedFileURL
         report = values["--smoke-report"].map { URL(fileURLWithPath: $0).standardizedFileURL }
-        guard image != report else { return nil }
+        if let report, image.lastPathComponent.utf8.elementsEqual(report.lastPathComponent.utf8),
+           Self.outputDirectory(image) == Self.outputDirectory(report) { return nil }
+    }
+
+    // Atomic writes replace the leaf entry. Resolve only its parent, including
+    // aliases above directories that save will create on demand.
+    private static func outputDirectory(_ file: URL) -> URL {
+        var directory = file.deletingLastPathComponent()
+        var missing: [String] = []
+        while directory.path != "/", !FileManager.default.fileExists(atPath: directory.path) {
+            missing.append(directory.lastPathComponent)
+            directory.deleteLastPathComponent()
+        }
+        var resolved = directory.resolvingSymlinksInPath()
+        for component in missing.reversed() {
+            resolved.appendPathComponent(component, isDirectory: true)
+        }
+        return resolved
+    }
+
+    func save(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
     }
 
     func result(bytes: Int, width: Int, height: Int, error: String?) throws -> Data {

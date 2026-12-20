@@ -4,11 +4,6 @@ import SwiftUI
 
 extension UIOnlySnapshot {
     @MainActor func render() -> Int32 {
-        func save(_ data: Data, to url: URL) throws {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
-        }
-
         // No application delegate, window, status item or runtime-backed store.
         let renderer = ImageRenderer(content: MainWorkbenchView.uncheckedView(tab: tab))
         var bytes = 0, width = 0, height = 0
