@@ -50,10 +50,27 @@ test: $(HOST) $(TEST)
 	    "$(HOST)" $$args >/dev/null 2>&1; test $$? -eq 2 || exit 1; done
 	@echo 'Invalid selections and plugin paths rejected'
 
+# Keep the writer in the standalone Makefile. Use the same format on BSD and GNU
+# systems, without inheriting filesystem metadata or a gzip filename and clock.
+define write_kit
+import gzip, os, sys, tarfile
+
+with gzip.GzipFile(filename="", fileobj=sys.stdout.buffer, mode="wb", compresslevel=9, mtime=0) as gz:
+    with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
+        for name in sys.argv[1:]:
+            with open(name, "rb") as source:
+                member = tarfile.TarInfo(name)
+                member.size = os.fstat(source.fileno()).st_size
+                archive.addfile(member, source)
+endef
+
+source-kit: export WRITE_KIT = $(write_kit)
 source-kit:
 	@mkdir -p "$(OUT_DIR)"
-	COPYFILE_DISABLE=1 tar -czf "$(KIT)" -C ../../.. LICENSE SDK/include/ew_module_sdk.h \
-	    $(addprefix SDK/examples/reading_width/,$(KIT_FILES))
+	@set -e; tmp=$$(mktemp "$(KIT).XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	    (cd ../../.. && python3 -c "$$WRITE_KIT" LICENSE SDK/include/ew_module_sdk.h \
+	        $(addprefix SDK/examples/reading_width/,$(KIT_FILES))) > "$$tmp"; \
+	    mv "$$tmp" "$(KIT)"
 
 clean:
 	rm -f "$(BUNDLE)" "$(HOST)" "$(TEST)" "$(KIT)"
