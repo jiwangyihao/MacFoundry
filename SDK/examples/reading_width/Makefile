@@ -9,12 +9,14 @@ OUT_DIR ?= build
 HOST := $(OUT_DIR)/reading-width
 BUNDLE := $(OUT_DIR)/ReadingWidth.bundle
 TEST := $(OUT_DIR)/test-reading-width
+KIT := $(OUT_DIR)/reading-width-source.tar.gz
+KIT_FILES := Makefile README.md host.m plugin.m window.h window.m test.m
 HEADERS := window.h $(SDK_INCLUDE)/ew_module_sdk.h
 CC := xcrun --sdk macosx clang
 FLAGS := -mmacosx-version-min=14.0 -O2 -fobjc-arc -fvisibility=hidden -Wall -Wextra -Werror \
          -I"$(SDK_INCLUDE)" -framework AppKit -framework ApplicationServices
 
-.PHONY: all test clean
+.PHONY: all test source-kit clean
 all: $(HOST)
 
 # MH_BUNDLE keeps the Objective-C image unloadable. No ObjC class definitions.
@@ -48,5 +50,10 @@ test: $(HOST) $(TEST)
 	    "$(HOST)" $$args >/dev/null 2>&1; test $$? -eq 2 || exit 1; done
 	@echo 'Invalid selections and plugin paths rejected'
 
+source-kit:
+	@mkdir -p "$(OUT_DIR)"
+	COPYFILE_DISABLE=1 tar -czf "$(KIT)" -C ../../.. LICENSE SDK/include/ew_module_sdk.h \
+	    $(addprefix SDK/examples/reading_width/,$(KIT_FILES))
+
 clean:
-	rm -f "$(BUNDLE)" "$(HOST)" "$(TEST)"
+	rm -f "$(BUNDLE)" "$(HOST)" "$(TEST)" "$(KIT)"
