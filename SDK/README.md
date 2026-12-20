@@ -180,14 +180,34 @@ Run the automated SDK contract suite: `make check-sdk check-sdk-v1-hooks`.
 
 The [Reading Width example](examples/reading_width) uses the same ABI in a dedicated local host. It uses the public macOS Accessibility API to resize one open document window, without loading code into TextEdit or Preview. It is not an importable Manager package. No system protection changes are required.
 
+On macOS, run `make -C SDK/examples/reading_width test` to build and run the offline tests, including both checks below. To build only, omit `test`.
+
+### Validate arguments only
+
 ```sh
-make -C SDK/examples/reading_width test  # offline; no application or Accessibility access needed
-make -C SDK/examples/reading_width
+SDK/examples/reading_width/build/reading-width --check-selection TextEdit 12 /absolute/path/notes.txt 760
+SDK/examples/reading_width/build/reading-width --check-selection Preview 12 /absolute/path/book.pdf 900
 ```
 
-The example accepts `.txt` for TextEdit and `.pdf` for Preview (case-insensitive). To validate arguments without opening a document, querying Accessibility or starting a session, add `--check-selection` before the app name. This checks the path and extension, not the file contents or running app. Run `SDK/examples/reading_width/build/reading-width --check` separately for the offline plugin ABI check.
+`--check-selection` checks the app, positive PID, absolute path, matching extension (`.txt` for TextEdit, `.pdf` for Preview, case-insensitive) and integer width (480–4096 points). It exits 0 for valid arguments or 2 for invalid ones. It does not load the bundle, inspect document contents, verify a running app or query Accessibility.
 
-Open a document first. Use Activity Monitor to identify its app's PID. In a terminal with Accessibility access, replace the PID and absolute document path below with your own. Run one command at a time:
+### Check the local bundle offline
+
+```sh
+SDK/examples/reading_width/build/reading-width --check
+```
+
+Look for `cycle=1` and `cycle=2` with the same `host` PID. Each cycle verifies the adjacent `ReadingWidth.bundle` against the SHA-256 embedded at build time, loads it with `dlopen` and checks its ABI v1 exports and descriptor. The host then checks these transitions:
+
+1. Before initialization, `enable` must fail. Initialization must reject a wrong ABI, short context, wrong PID, UID or host ID, and missing capability. The plugin must remain uninitialized and disabled.
+2. After valid `init` and `probe`, duplicate `init`, `enable` with `{}` and `configure` while inactive must fail. The plugin must remain initialized but disabled, with no selected app, document PID or recorded widths.
+3. `unload` must clear initialization and leave no window state. `enable` must fail again before `shutdown`. Each successful cycle reports `result=0 unload=0 shutdown=0` and `dlclose=0 RTLD_NOLOAD=present->NULL`. Only then can the next cycle reload the bundle from a clean state.
+
+An expected rejection is a passing check. `--check` exits 0 only if both cycles pass, otherwise 1. It never queries Accessibility or changes a window. Neither offline check verifies resizing or restoration.
+
+### Verify a live window with your authorization
+
+On your own Mac, use a terminal you have already authorized for Accessibility. The host does not request access. Open your document first and use Activity Monitor to identify its app's PID. Replace the PID and absolute path below and run one command at a time, without either check flag:
 
 ```sh
 SDK/examples/reading_width/build/reading-width TextEdit "$TEXTEDIT_PID" "/absolute/path/notes.txt" 760

@@ -108,7 +108,21 @@ For a multi-target module such as [Afloat](Modules/Afloat), review the SHA-256 i
 
 <img src="docs/assets/macfoundry-module-pending.png" alt="The Modules tab shows an active service and a pending Dock Zero-Slot unload." width="820" />
 
-The [SDK guide](SDK/README.md) covers the lifecycle, build commands and additional examples. The separate [Reading Width](SDK/README.md#reading-width) demo runs in its own process, not inside the document app. See [architecture](docs/ARCHITECTURE.md) for the runtime design.
+The [SDK guide](SDK/README.md) covers the lifecycle, build commands and additional examples. See [architecture](docs/ARCHITECTURE.md) for the runtime design.
+
+### Reading Width
+
+The [Reading Width host](SDK/README.md#reading-width) runs outside TextEdit and Preview. The macOS `test` target above includes these offline checks. To run them separately after building:
+
+```sh
+SDK/examples/reading_width/build/reading-width --check-selection TextEdit 12 /absolute/path/notes.txt 760
+SDK/examples/reading_width/build/reading-width --check-selection Preview 12 /absolute/path/book.pdf 900
+SDK/examples/reading_width/build/reading-width --check
+```
+
+- `--check-selection` validates arguments only. The sample PID and paths need not exist. It does not load the plugin.
+- `--check` loads the actual adjacent `ReadingWidth.bundle` twice in the same host process. Each cycle checks that invalid contexts and out-of-order calls are rejected, verifies clean state after unload, then closes the bundle and expects `RTLD_NOLOAD=present->NULL` before any reload.
+- Neither check uses Accessibility or proves that a window resized or was restored. Only run a live session without either flag on your own Mac with Accessibility access you have already granted, using your open document and its app's real PID.
 
 ## License
 

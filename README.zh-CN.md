@@ -108,7 +108,21 @@ make -C SDK/examples/reading_width test
 
 <img src="docs/assets/macfoundry-module-pending.png" alt="模块页同时显示服务运行中和 Dock Zero-Slot 待卸载。" width="820" />
 
-生命周期、构建命令与更多示例见 [SDK 指南](SDK/README.md)。附加的[阅读宽度示例](SDK/README.md#reading-width)在自有进程中运行，不在文档应用内运行。运行机制见[架构说明](docs/ARCHITECTURE.md)。
+生命周期、构建命令与更多示例见 [SDK 指南](SDK/README.md)。运行机制见[架构说明](docs/ARCHITECTURE.md)。
+
+### 阅读宽度（Reading Width）
+
+[阅读宽度示例](SDK/README.md#reading-width)使用自有宿主，不在「文本编辑」或「预览」进程内运行。上面的 macOS `test` 目标包含以下离线检查，构建后也可分别执行：
+
+```sh
+SDK/examples/reading_width/build/reading-width --check-selection TextEdit 12 /absolute/path/notes.txt 760
+SDK/examples/reading_width/build/reading-width --check-selection Preview 12 /absolute/path/book.pdf 900
+SDK/examples/reading_width/build/reading-width --check
+```
+
+- `--check-selection` 只校验参数，不加载插件。示例 PID 和路径不必实际存在。
+- `--check` 在同一宿主进程中实际加载同目录的 `ReadingWidth.bundle` 两轮。每轮都检查插件能否拒绝无效上下文和顺序错误的调用，核对卸载后状态已清空，再关闭 bundle，确认 `RTLD_NOLOAD=present->NULL`。首轮通过后才重新加载。
+- 两种检查都不访问「辅助功能」，不能证明真实窗口已调宽或恢复。只有在本人已授权「辅助功能」的自有 Mac 上，使用自己已打开的文档和应用的真实 PID，不带这两个选项运行会话，才能验证窗口效果。
 
 ## License
 
