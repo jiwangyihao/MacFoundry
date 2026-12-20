@@ -101,7 +101,7 @@ struct UIOnlySnapshot {
     let tab: WorkbenchTab
 
     // Malformed render requests must never fall through to live diagnostics.
-    init?(arguments: [String]) {
+    init?(arguments: [String], caseSensitive: (URL) -> Bool = UIOnlySnapshot.volumeIsCaseSensitive) {
         var values: [String: String] = [:]
         var requested = false
         var args = arguments.makeIterator()
@@ -120,24 +120,44 @@ struct UIOnlySnapshot {
         tab = selection
         image = URL(fileURLWithPath: path).standardizedFileURL
         report = values["--smoke-report"].map { URL(fileURLWithPath: $0).standardizedFileURL }
-        if let report, image.lastPathComponent.utf8.elementsEqual(report.lastPathComponent.utf8),
-           Self.outputDirectory(image) == Self.outputDirectory(report) { return nil }
+        if let report, image.lastPathComponent.caseInsensitiveCompare(report.lastPathComponent) == .orderedSame {
+            let a = Self.outputLocation(image), b = Self.outputLocation(report)
+            if a.suffix.caseInsensitiveCompare(b.suffix) == .orderedSame,
+               Self.sameDirectory(a.directory, b.directory),
+               a.suffix.utf8.elementsEqual(b.suffix.utf8) || !caseSensitive(a.directory) { return nil }
+        }
+    }
+
+    private static func volumeIsCaseSensitive(_ directory: URL) -> Bool {
+        let values = try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        #if os(Linux)
+        // swift-corelibs-foundation does not supply this volume property.
+        return values?.volumeSupportsCaseSensitiveNames ?? true
+        #else
+        return values?.volumeSupportsCaseSensitiveNames ?? false
+        #endif
+    }
+
+    private static func sameDirectory(_ a: URL, _ b: URL) -> Bool {
+        if a == b { return true }
+        let manager = FileManager.default
+        guard let left = try? manager.attributesOfItem(atPath: a.path),
+              let right = try? manager.attributesOfItem(atPath: b.path),
+              let device = left[.systemNumber] as? NSNumber,
+              let inode = left[.systemFileNumber] as? NSNumber else { return false }
+        return device == (right[.systemNumber] as? NSNumber) && inode == (right[.systemFileNumber] as? NSNumber)
     }
 
     // Atomic writes replace the leaf entry. Resolve only its parent, including
     // aliases above directories that save will create on demand.
-    private static func outputDirectory(_ file: URL) -> URL {
+    private static func outputLocation(_ file: URL) -> (directory: URL, suffix: String) {
         var directory = file.deletingLastPathComponent()
-        var missing: [String] = []
+        var missing = [file.lastPathComponent]
         while directory.path != "/", !FileManager.default.fileExists(atPath: directory.path) {
             missing.append(directory.lastPathComponent)
             directory.deleteLastPathComponent()
         }
-        var resolved = directory.resolvingSymlinksInPath()
-        for component in missing.reversed() {
-            resolved.appendPathComponent(component, isDirectory: true)
-        }
-        return resolved
+        return (directory.resolvingSymlinksInPath(), missing.reversed().joined(separator: "/"))
     }
 
     func save(_ data: Data, to url: URL) throws {
