@@ -29,7 +29,8 @@ def fixture_provenance(root, commit=FIXTURE_COMMIT):
                    'Native', 'Apps', 'docs', 'WebExtensions')
     files = ('README.md', 'README.zh-CN.md', 'LICENSE', 'Makefile', 'VERSION')
     if (root / 'SDK').is_dir():
-        files += ('Tests/test_sdk_contract.py', 'Tests/test_sdk_v1_hooks.py', 'Tests/sdk_observer_host.c')
+        files += ('Tests/test_sdk_contract.py', 'Tests/test_sdk_v1_hooks.py',
+                  'Tests/sdk_observer_host.c', 'Tests/sdk_v070_layout.c')
     skipped = {'__pycache__', '.git', 'build', '.build', '.venv', 'node_modules', '.DS_Store'}
     inventory = {}
     for name in directories + files:
@@ -150,7 +151,7 @@ class CatalogFixture:
             for root in (self.root, self.stage):
                 shutil.copyfile(ROOT / name, root / name)
         for name in ('Runtime/ew_framework/__init__.py', 'Tests/test_sdk_contract.py',
-                     'Tests/test_sdk_v1_hooks.py', 'Tests/sdk_observer_host.c'):
+                     'Tests/test_sdk_v1_hooks.py', 'Tests/sdk_observer_host.c', 'Tests/sdk_v070_layout.c'):
             for root in (self.root, self.stage):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -807,7 +808,8 @@ class ReleaseArtifactTests(unittest.TestCase):
                     fixture.check_release()
 
     def test_matching_packages_cannot_share_extra_modules_files_or_missing_runtime_dependencies(self):
-        for change in ('extra-module', 'extra-runtime-file', 'missing-runtime', 'missing-cli', 'missing-sdk'):
+        for change in ('extra-module', 'extra-runtime-file', 'missing-runtime', 'missing-cli', 'missing-sdk',
+                       'missing-layout'):
             with self.subTest(change=change):
                 fixture = self.fixture(change)
                 for root in (fixture.stage, fixture.volume / 'CLI-SDK'):
@@ -819,7 +821,8 @@ class ReleaseArtifactTests(unittest.TestCase):
                     else:
                         name = {'missing-runtime': 'Runtime/ew_framework/__init__.py',
                                 'missing-cli': 'Scripts/macfoundry',
-                                'missing-sdk': 'SDK/include/metadata.txt'}[change]
+                                'missing-sdk': 'SDK/include/metadata.txt',
+                                'missing-layout': 'Tests/sdk_v070_layout.c'}[change]
                         (root / name).unlink()
                         if change == 'missing-cli':
                             (root / 'Scripts/ewctl').unlink()

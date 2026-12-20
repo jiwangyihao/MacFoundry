@@ -91,7 +91,7 @@ class ReleasePackagingTests(unittest.TestCase):
             shutil.unpack_archive(archive, td)
             root = Path(td) / prefix
             modules = ("test_sdk_contract", "test_sdk_v1_hooks")
-            expected = {f"{m}.py" for m in modules} | {"sdk_observer_host.c"}
+            expected = {f"{m}.py" for m in modules} | {"sdk_observer_host.c", "sdk_v070_layout.c"}
             self.assertEqual({p.name for p in (root / "Tests").iterdir()}, expected)
             proc = subprocess.run(
                 ["make", "check-sdk", "check-sdk-v1-hooks"], cwd=root,
@@ -102,6 +102,29 @@ class ReleasePackagingTests(unittest.TestCase):
             # unittest discovery can exit successfully with zero tests.
             for module in modules:
                 self.assertRegex(proc.stderr, rf"\({module}\..*\) \.\.\. ok\b")
+
+    def test_unpacked_sdk_public_layout_without_source_tree(self):
+        pkg = _load_packager()
+        with tempfile.TemporaryDirectory() as td:
+            archive = Path(td) / "sdk.tar.gz"
+            with tempfile.TemporaryDirectory() as build:
+                repo, stage = Path(build) / "source", Path(build) / "stage"
+                shutil.copytree(REPO_ROOT / "SDK/include", repo / "SDK/include")
+                (repo / "Tests").mkdir()
+                for name in ("test_sdk_contract.py", "test_sdk_v1_hooks.py", "sdk_observer_host.c", "sdk_v070_layout.c"):
+                    shutil.copy2(REPO_ROOT / "Tests" / name, repo / "Tests" / name)
+                pkg.stage_release_tree(repo, stage, binaries=())
+                pkg.build_deterministic_tarball(stage, "consumer", archive)
+
+            shutil.unpack_archive(archive, td)
+            proc = subprocess.run(
+                [sys.executable, "-E", "-s", "-m", "unittest", "-v",
+                 "test_sdk_contract.SDKContractTests.test_v070_public_layout"],
+                cwd=Path(td) / "consumer/Tests", env={"PATH": os.environ["PATH"], "HOME": td, "TMPDIR": td},
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertRegex(proc.stderr, r"test_v070_public_layout .* \.\.\. ok\b")
 
     def test_tracked_homebrew_formula(self):
         self.assertTrue(FORMULA_PATH.is_file())
@@ -292,6 +315,7 @@ class StageManifestDiffTests(unittest.TestCase):
             "Tests/test_sdk_contract.py": b"non-executable SDK contract data\n",
             "Tests/test_sdk_v1_hooks.py": b"non-executable SDK hook data\n",
             "Tests/sdk_observer_host.c": b"non-executable SDK host data\n",
+            "Tests/sdk_v070_layout.c": b"non-executable SDK layout data\n",
             "Scripts/check_release_catalog.py": b"inert checker filename collision; not Python code\n",
             "Scripts/package_release.py": b"inert packager filename collision; not Python code\n",
         }

@@ -25,7 +25,8 @@ INDEX = Path('build/ecosystem-modules/index.json')
 SOURCE_DIRS = ('Scripts', 'Runtime', 'SDK', 'Modules', 'Sources', 'Verification',
                'Native', 'Apps', 'docs', 'WebExtensions')
 SOURCE_FILES = ('README.md', 'README.zh-CN.md', 'LICENSE', 'Makefile', 'VERSION')
-SDK_SOURCE_TESTS = ('Tests/test_sdk_contract.py', 'Tests/test_sdk_v1_hooks.py', 'Tests/sdk_observer_host.c')
+SDK_SOURCE_TESTS = ('Tests/test_sdk_contract.py', 'Tests/test_sdk_v1_hooks.py',
+                    'Tests/sdk_observer_host.c', 'Tests/sdk_v070_layout.c')
 SOURCE_SKIP_DIRS = frozenset({'__pycache__', '.git', 'build', '.build', '.venv', 'node_modules', '.DS_Store'})
 SOURCE_SKIP_SUFFIXES = frozenset({'.pyc', '.pyo', '.o', '.d'})
 
@@ -371,7 +372,7 @@ def _source_payload(repo, app_inventory):
                                           skip_suffixes=layout.SKIP_SUFFIXES, skip_names=('.DS_Store',)))
     files = list(layout.INCLUDE_FILES) + list(layout.OPTIONAL_BUILD_ARTIFACTS)
     if (repo / 'SDK').is_dir():
-        files.extend('Tests/' + name for name in ('test_sdk_contract.py', 'test_sdk_v1_hooks.py', 'sdk_observer_host.c'))
+        files.extend(SDK_SOURCE_TESTS)
     for name in files:
         path = repo / name
         if path.is_file():
