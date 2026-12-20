@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.7.0" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.7.1" width="420" />
 </h1>
 
 <p>
@@ -35,11 +35,11 @@
 
 ## Install
 
-**DMG** — download [MacFoundry-v0.7.0-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.7.0) and drag `MacFoundry.app` into `/Applications`. The app is the manager; the CLI and SDK are in `CLI-SDK` on the disk image. If you have no existing runtime or Homebrew installation, copy that folder to the standard location before opening the manager:
+**DMG** — download [MacFoundry-v0.7.1-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.7.1) and drag `MacFoundry.app` into `/Applications`. The app is the manager; the CLI and SDK are in `CLI-SDK` on the disk image. If you have no existing runtime or Homebrew installation, copy that folder to the standard location before opening the manager:
 
 ```sh
 root="$HOME/.local/share/MacFoundry"
-mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.7.0/CLI-SDK" "$root/runtime"
+mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.7.1/CLI-SDK" "$root/runtime"
 ```
 
 Dragging the app alone does not replace an existing external runtime. The Manager in this source tree refuses an external CLI if its version is missing or different. Use `MacFoundry.app/Contents/MacOS/MacFoundry --selftest-resolve` to inspect the selected paths and versions without running the CLI.

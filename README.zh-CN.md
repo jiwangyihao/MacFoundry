@@ -5,7 +5,7 @@
 </p>
 
 <h1>
-  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.7.0" width="420" />
+  <img src="docs/assets/macfoundry-wordmark.svg" alt="MacFoundry · Apple Silicon · macOS 14+ · v0.7.1" width="420" />
 </h1>
 
 <p>
@@ -35,11 +35,11 @@
 
 ## 安装与使用
 
-**DMG** — 下载 [MacFoundry-v0.7.0-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.7.0)，将 `MacFoundry.app` 拖入 `/Applications`。App 是管理器，CLI 和 SDK 位于镜像的 `CLI-SDK` 目录。首次安装且没有现有运行时或 Homebrew 安装时，先将该目录复制到标准位置，再打开管理器：
+**DMG** — 下载 [MacFoundry-v0.7.1-macos-arm64.dmg](https://github.com/jiwangyihao/MacFoundry/releases/tag/v0.7.1)，将 `MacFoundry.app` 拖入 `/Applications`。App 是管理器，CLI 和 SDK 位于镜像的 `CLI-SDK` 目录。首次安装且没有现有运行时或 Homebrew 安装时，先将该目录复制到标准位置，再打开管理器：
 
 ```sh
 root="$HOME/.local/share/MacFoundry"
-mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.7.0/CLI-SDK" "$root/runtime"
+mkdir -p "$root" && test ! -e "$root/runtime" && ditto "/Volumes/MacFoundry v0.7.1/CLI-SDK" "$root/runtime"
 ```
 
 只拖入 App 不会替换已有的外置运行时。当前源码版管理器会拒用版本缺失或不匹配的外置 CLI。执行 `MacFoundry.app/Contents/MacOS/MacFoundry --selftest-resolve` 可查看所选路径和版本，不会运行 CLI。
