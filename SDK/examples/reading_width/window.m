@@ -19,7 +19,8 @@ static NSString *bundleID(NSString *name) {
 BOOL RWValidSelection(NSDictionary *s) {
     NSString *path = s[@"path"];
     return bundleID(s[@"app"]) && RWInteger(s[@"pid"], 1, INT_MAX) &&
-           [path isKindOfClass:NSString.class] && path.isAbsolutePath &&
+           [path isKindOfClass:NSString.class] && [path hasPrefix:@"/"] &&
+           [path.pathExtension.lowercaseString isEqual:([s[@"app"] isEqual:@"TextEdit"] ? @"txt" : @"pdf")] &&
            [path rangeOfString:@"\0"].location == NSNotFound && RWInteger(s[@"width"], 480, 4096);
 }
 

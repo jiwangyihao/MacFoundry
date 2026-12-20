@@ -200,14 +200,20 @@ int main(int argc, char **argv) {
         setvbuf(stdout, NULL, _IONBF, 0);
         signal(SIGPIPE, SIG_IGN);
         if (argc == 2 && !strcmp(argv[1], "--check")) return host(nil);
+        BOOL checkSelection = argc > 1 && !strcmp(argv[1], "--check-selection");
         BOOL guard = argc == 6 && !strcmp(argv[1], "--guard");
         NSArray *all = NSProcessInfo.processInfo.arguments;
-        NSUInteger offset = guard ? 2 : 1;
+        NSUInteger offset = (guard || checkSelection) ? 2 : 1;
         NSArray *args = [all subarrayWithRange:NSMakeRange(offset, all.count - offset)];
         NSDictionary *s = selection(args);
         if (!s) {
-            fputs("Usage: reading-width TextEdit|Preview PID /absolute/document WIDTH_PT (480-4096)\n", stderr);
+            fputs("Usage: reading-width [--check-selection] TextEdit|Preview PID /absolute/document WIDTH_PT (480-4096)\n"
+                  "Expected .txt for TextEdit or .pdf for Preview.\n", stderr);
             return 2;
+        }
+        if (checkSelection) {
+            puts("Valid selection");
+            return 0;
         }
         struct sigaction action = {.sa_handler = guard ? SIG_IGN : interrupt};
         sigemptyset(&action.sa_mask);

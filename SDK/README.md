@@ -185,6 +185,8 @@ make -C SDK/examples/reading_width test  # offline; no application or Accessibil
 make -C SDK/examples/reading_width
 ```
 
+The example accepts `.txt` for TextEdit and `.pdf` for Preview (case-insensitive). To validate arguments without opening a document, querying Accessibility or starting a session, add `--check-selection` before the app name. This checks the path and extension, not the file contents or running app. Run `SDK/examples/reading_width/build/reading-width --check` separately for the offline plugin ABI check.
+
 Open a document first. Use Activity Monitor to identify its app's PID. In a terminal with Accessibility access, replace the PID and absolute document path below with your own. Run one command at a time:
 
 ```sh

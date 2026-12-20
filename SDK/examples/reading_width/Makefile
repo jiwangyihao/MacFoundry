@@ -36,9 +36,15 @@ test: $(HOST) $(TEST)
 	/usr/bin/codesign --verify --strict "$(HOST)"
 	"$(TEST)"
 	"$(HOST)" --check
-	@for args in '' 'Preview 0 /tmp/example.pdf 780' 'TextEdit 12 notes.txt 780' \
-	    'Other 12 /tmp/notes.txt 780' 'TextEdit 12 /tmp/notes.txt 479' \
-	    'Preview 12 /tmp/example.pdf 4097' '--plugin /tmp/custom.bundle'; do \
+	"$(HOST)" --check-selection TextEdit 12 "$(CURDIR)/notes.txt" 760
+	"$(HOST)" --check-selection Preview 12 "$(CURDIR)/book.pdf" 900
+	@for args in 'TextEdit 12 notes.pdf 760' 'Preview 12 book.txt 900' \
+	    'Preview 0 example.pdf 780' 'Other 12 notes.txt 780' \
+	    'TextEdit 12 notes.txt 479' 'Preview 12 example.pdf 4097'; do \
+	    echo "Rejecting $$args"; set -- $$args; \
+	    "$(HOST)" --check-selection "$$1" "$$2" "$(CURDIR)/$$3" "$$4"; \
+	    test $$? -eq 2 || exit 1; done
+	@for args in '' 'TextEdit 12 notes.txt 780' '--plugin custom.bundle'; do \
 	    "$(HOST)" $$args >/dev/null 2>&1; test $$? -eq 2 || exit 1; done
 	@echo 'Invalid selections and plugin paths rejected'
 

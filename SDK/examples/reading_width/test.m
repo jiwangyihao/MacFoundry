@@ -10,6 +10,11 @@ static void selectors(void) {
     NSMutableDictionary *s = [@{@"app":@"TextEdit", @"pid":@1, @"path":@"/tmp/test.txt", @"width":@480} mutableCopy];
     assert(RWValidSelection(s));
     s[@"app"] = @"Preview";
+    assert(!RWValidSelection(s));
+    s[@"path"] = @"/tmp/test.pdf";
+    s[@"app"] = @"TextEdit";
+    assert(!RWValidSelection(s));
+    s[@"app"] = @"Preview";
     s[@"width"] = @4096;
     assert(RWValidSelection(s));
     for (id value in @[@0, @YES, @479, @4097, @720.5, @"720", NSNull.null]) {
