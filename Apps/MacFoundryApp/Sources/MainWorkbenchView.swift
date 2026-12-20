@@ -162,7 +162,7 @@ struct MainWorkbenchView: View {
             case .ecosystem:
                 uncheckedSummary(tab, checks: ["Historical index", "Native remakes", "Local packages"])
             case .activity:
-                uncheckedSummary(tab, checks: ["Service activity", "Resource usage", "Log files"])
+                ActivityLogsView.unchecked
             }
             Divider()
             Text("CLI not run · Services, permissions and system effects not checked / 未检查服务、权限或实际系统效果")
