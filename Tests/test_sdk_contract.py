@@ -27,6 +27,13 @@ CHALLENGE = 'sdk-"\\\b\f\n\r\t\x01-测试'
 
 
 class SDKContractTests(unittest.TestCase):
+    def test_v070_public_layout(self):
+        source = REPO_ROOT / "Tests/sdk_v070_layout.c"
+        for compiler, language, standard in (("cc", "c", "c11"), ("c++", "c++", "c++11")):
+            with self.subTest(language=language):
+                self.command(compiler, "-x", language, f"-std={standard}", "-fsyntax-only",
+                             "-I", str(SDK_HEADER.parent), str(source))
+
     def test_sdk_header_and_example_have_mpl2_and_zero_internal_coupling(self):
         header = SDK_HEADER.read_text(encoding="utf-8")
         self.assertIn("Mozilla Public", header)
