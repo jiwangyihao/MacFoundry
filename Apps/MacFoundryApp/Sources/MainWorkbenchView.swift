@@ -160,7 +160,7 @@ struct MainWorkbenchView: View {
                 ModulesPage.unchecked
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             case .ecosystem:
-                uncheckedSummary(tab, checks: ["Historical index", "Native remakes", "Local packages"])
+                EcosystemCatalogColumns<EmptyView>(results: nil).padding(14)
             case .activity:
                 ActivityLogsView.unchecked
             }
@@ -170,24 +170,6 @@ struct MainWorkbenchView: View {
         }
         .frame(width: 980, height: 680)
         .background(Color(nsColor: .windowBackgroundColor))
-    }
-
-    private static func uncheckedSummary(_ tab: WorkbenchTab, checks: [String]) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: tab.symbolName).font(.largeTitle)
-            Text(tab.rawValue).font(.title2)
-            Text(tab.subtitle).foregroundStyle(.secondary)
-            ForEach(checks, id: \.self) { name in
-                HStack {
-                    Text(name)
-                    Spacer()
-                    Label("Not checked / 未检查", systemImage: "questionmark.circle")
-                        .foregroundStyle(.secondary)
-                }
-                .padding().frame(width: 520)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-            }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private static func tabNavigationBar(_ selection: Binding<WorkbenchTab>) -> some View {

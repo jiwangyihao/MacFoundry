@@ -25,21 +25,12 @@ struct EcosystemCatalogView: View {
                 Label(errorMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
             if let catalog {
-                let visible = catalog.entries.filter(filter.matches)
-                HStack(alignment: .top, spacing: 16) {
-                    column("Historical index", symbol: "books.vertical", count: visible.count,
-                           note: "Research records only · No legacy downloads") {
-                        ForEach(visible) { entry in HistoricalEntryCard(entry: entry) }
-                    }
-                    if catalog.isComplete {
-                        let native = catalog.packages.filter { filter.matches($0.entry) }
-                        Divider()
-                        column("Native remakes", symbol: "shippingbox", count: native.count,
-                               note: repoRoot == nil ? "Repository unavailable" : "Local MPL-2.0 · Installed does not mean running") {
-                            ForEach(native) { package in nativeCard(package) }
-                        }
-                    }
-                }
+                EcosystemCatalogColumns(results: CatalogResults(
+                    historical: catalog.entries.filter(filter.matches),
+                    native: catalog.isComplete ? catalog.packages.filter { filter.matches($0.entry) } : nil,
+                    repositoryAvailable: repoRoot != nil,
+                    nativeCard: nativeCard
+                ))
             } else {
                 Spacer()
             }
@@ -80,26 +71,6 @@ struct EcosystemCatalogView: View {
             }
         }
         .textFieldStyle(.roundedBorder)
-    }
-
-    private func column<Content: View>(_ title: String, symbol: String, count: Int,
-                                       note: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label(title, systemImage: symbol).font(.headline)
-                Spacer()
-                Text(String(count)).monospacedDigit().foregroundStyle(.secondary)
-            }
-            Text(note).font(.caption).foregroundStyle(.secondary)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if count == 0 {
-                        Text("No matching records").foregroundStyle(.secondary).padding(.top)
-                    }
-                    content()
-                }.padding(.trailing, 4)
-            }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func nativeCard(_ package: NativeCatalogPackage) -> some View {
@@ -215,6 +186,68 @@ struct EcosystemCatalogView: View {
                 errorMessage = "The local package changed. Review the refreshed catalog before installing."
             }
         }
+    }
+}
+
+struct CatalogResults<NativeCard: View> {
+    let historical: [CatalogEntry]
+    let native: [NativeCatalogPackage]?
+    let repositoryAvailable: Bool
+    let nativeCard: (NativeCatalogPackage) -> NativeCard
+}
+
+struct EcosystemCatalogColumns<NativeCard: View>: View {
+    let results: CatalogResults<NativeCard>?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            column("Historical index", symbol: "books.vertical", count: results?.historical.count,
+                   note: "Research records only · No legacy downloads") {
+                if let results {
+                    ForEach(results.historical) { entry in HistoricalEntryCard(entry: entry) }
+                }
+            }
+            if results == nil || results?.native != nil {
+                Divider()
+                column("Native remakes", symbol: "shippingbox", count: results?.native?.count,
+                       note: nativeNote) {
+                    if let results, let native = results.native {
+                        ForEach(native, content: results.nativeCard)
+                    }
+                }
+            }
+        }
+    }
+
+    private var nativeNote: String {
+        guard let results else { return "Local packages · Not checked / 未检查" }
+        return results.repositoryAvailable ? "Local MPL-2.0 · Installed does not mean running" : "Repository unavailable"
+    }
+
+    private func column<Content: View>(_ title: String, symbol: String, count: Int?,
+                                       note: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(title, systemImage: symbol).font(.headline)
+                Spacer()
+                if let count {
+                    Text(String(count)).monospacedDigit().foregroundStyle(.secondary)
+                } else {
+                    Label("Not checked / 未检查", systemImage: "questionmark.circle").foregroundStyle(.secondary)
+                }
+            }
+            Text(note).font(.caption).foregroundStyle(.secondary)
+            if let count {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if count == 0 {
+                            Text("No matching records").foregroundStyle(.secondary).padding(.top)
+                        }
+                        content()
+                    }.padding(.trailing, 4)
+                }
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
