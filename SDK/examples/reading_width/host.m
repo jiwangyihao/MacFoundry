@@ -150,15 +150,64 @@ static int session(Plugin *p, NSString *exe, NSArray *args) {
     return disabled == EW_OK && !guard.terminationStatus ? rc : EW_ERR_RUNTIME;
 }
 
+static BOOL checkState(Plugin *p, const char *phase, BOOL initialized) {
+    char out[1024];
+    if (p->status(out, sizeof(out)) != EW_OK) return NO;
+    printf("host=%d %s %s\n", getpid(), phase, out);
+    NSData *data = [NSData dataWithBytes:out length:strlen(out)];
+    NSDictionary *state = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [state isKindOfClass:NSDictionary.class] &&
+           [state[@"sdkAbiVersion"] isEqual:@(EW_MODULE_SDK_ABI_VERSION)] &&
+           [state[@"moduleId"] isEqual:@RW_MODULE] && [state[@"modulePid"] isEqual:@(getpid())] &&
+           [state[@"initialized"] isEqual:@(initialized)] && [state[@"enabled"] isEqual:@NO] &&
+           [state[@"app"] isEqual:@""] && [state[@"pid"] isEqual:@0] &&
+           [state[@"originalWidth"] isEqual:@0] && [state[@"width"] isEqual:@0];
+}
+
+static BOOL expect(const char *operation, int actual, int expected) {
+    printf("host=%d %s=%d expected=%d\n", getpid(), operation, actual, expected);
+    return actual == expected;
+}
+
+static BOOL checkRejections(Plugin *p, ew_host_context_v1_t context) {
+    if (!checkState(p, "before-init", NO) ||
+        !expect("enable-before-init", p->enable("{}"), EW_ERR_NOT_INITIALIZED)) return NO;
+    ew_host_context_v1_t bad = context;
+    bad.abi_version++;
+    if (!expect("wrong-abi", p->init(&bad), EW_ERR_ABI_MISMATCH)) return NO;
+    bad = context;
+    bad.struct_size--;
+    if (!expect("short-context", p->init(&bad), EW_ERR_ABI_MISMATCH)) return NO;
+    bad = context;
+    bad.host_pid = 0;
+    if (!expect("wrong-pid", p->init(&bad), EW_ERR_INVALID_ARG)) return NO;
+    bad = context;
+    bad.host_uid ^= 1;
+    if (!expect("wrong-uid", p->init(&bad), EW_ERR_INVALID_ARG)) return NO;
+    bad = context;
+    bad.target_bundle_id = "invalid.host";
+    if (!expect("wrong-host", p->init(&bad), EW_ERR_INVALID_ARG)) return NO;
+    bad = context;
+    bad.granted_capabilities = EW_CAP_OBSERVE;
+    return expect("missing-capability", p->init(&bad), EW_ERR_CAPABILITY_DENIED) &&
+           checkState(p, "after-rejections", NO);
+}
+
 static int run(Plugin *p, NSString *exe, NSArray *args) {
     const ew_host_context_v1_t context = {EW_MODULE_SDK_ABI_VERSION, sizeof(context), getpid(), getuid(),
                                          RW_HOST, exe.fileSystemRepresentation, RW_CAPS};
+    if (!args && !checkRejections(p, context)) return EW_ERR_RUNTIME;
     int rc = p->init(&context);
     char probe[1024];
     if (rc == EW_OK) rc = p->probe("reading-width", probe, sizeof(probe));
     if (rc == EW_OK) {
         puts(probe);
-        rc = args ? session(p, exe, args) : show(p);
+        if (args) return session(p, exe, args);
+        // An empty dictionary fails the five-field check before any AX call.
+        if (!expect("duplicate-init", p->init(&context), EW_ERR_ALREADY_INITIALIZED) ||
+            !expect("empty-enable", p->enable("{}"), EW_ERR_INVALID_ARG) ||
+            !expect("inactive-configure", p->configure("{}"), EW_ERR_NOT_INITIALIZED) ||
+            !checkState(p, "after-invalid-input", YES)) return EW_ERR_RUNTIME;
     }
     return rc;
 }
@@ -184,6 +233,9 @@ static int host(NSArray *args) {
     @autoreleasepool {
         rc = run(&plugin, exe, args);
         unloaded = plugin.unload();
+        if (!args && unloaded == EW_OK &&
+            (!checkState(&plugin, "after-unload", NO) ||
+             !expect("enable-after-unload", plugin.enable("{}"), EW_ERR_NOT_INITIALIZED))) rc = EW_ERR_RUNTIME;
         shutdown = plugin.shutdown();
     }
     printf("host=%d result=%d unload=%d shutdown=%d\n", getpid(), rc, unloaded, shutdown);
@@ -199,7 +251,13 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IONBF, 0);
         signal(SIGPIPE, SIG_IGN);
-        if (argc == 2 && !strcmp(argv[1], "--check")) return host(nil);
+        if (argc == 2 && !strcmp(argv[1], "--check")) {
+            for (int cycle = 1; cycle <= 2; cycle++) {
+                printf("host=%d cycle=%d\n", getpid(), cycle);
+                if (host(nil)) return 1;
+            }
+            return 0;
+        }
         BOOL checkSelection = argc > 1 && !strcmp(argv[1], "--check-selection");
         BOOL guard = argc == 6 && !strcmp(argv[1], "--guard");
         NSArray *all = NSProcessInfo.processInfo.arguments;
