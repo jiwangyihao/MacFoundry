@@ -2,6 +2,41 @@ import AppKit
 import Foundation
 import SwiftUI
 
+extension UIOnlySnapshot {
+    @MainActor func render() -> Int32 {
+        func save(_ data: Data, to url: URL) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        }
+
+        // No application delegate, window, status item or runtime-backed store.
+        let renderer = ImageRenderer(content: MainWorkbenchView.uncheckedView(tab: tab))
+        var bytes = 0, width = 0, height = 0
+        var failure: String?
+        do {
+            guard let bitmap = renderer.cgImage,
+                  let png = NSBitmapImageRep(cgImage: bitmap).representation(using: .png, properties: [:]),
+                  !png.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+            try save(png, to: image)
+            bytes = png.count
+            width = bitmap.width
+            height = bitmap.height
+        } catch {
+            failure = error.localizedDescription
+        }
+        do {
+            let data = try result(bytes: bytes, width: width, height: height, error: failure)
+            if let report { try save(data, to: report) }
+            FileHandle.standardOutput.write(data)
+            FileHandle.standardOutput.write(Data([0x0a]))
+            return failure == nil ? 0 : 1
+        } catch {
+            fputs("Cannot write UI-only report: \(error.localizedDescription)\n", stderr)
+            return 1
+        }
+    }
+}
+
 struct SmokeOptions: Sendable {
     var backgroundOnly: Bool = false
     var smokeSnapshotPath: String? = nil

@@ -94,11 +94,63 @@ enum JSONValue: Codable, Equatable, Hashable, Sendable {
 
 // MARK: - Navigation & Status Badges
 
+struct UIOnlySnapshot {
+    static let flag = "--smoke-ui-only"
+    let image: URL
+    let report: URL?
+    let tab: WorkbenchTab
+
+    // Malformed render requests must never fall through to live diagnostics.
+    init?(arguments: [String]) {
+        var values: [String: String] = [:]
+        var requested = false
+        var args = arguments.makeIterator()
+        while let option = args.next() {
+            if option == Self.flag {
+                guard !requested else { return nil }
+                requested = true
+                continue
+            }
+            guard ["--smoke-snapshot", "--smoke-report", "--smoke-tab"].contains(option),
+                  values[option] == nil, let value = args.next(), !value.isEmpty, !value.hasPrefix("--") else { return nil }
+            values[option] = value
+        }
+        guard requested, let path = values["--smoke-snapshot"],
+              let selection = WorkbenchTab(smokeName: values["--smoke-tab"] ?? "environment") else { return nil }
+        tab = selection
+        image = URL(fileURLWithPath: path).standardizedFileURL
+        report = values["--smoke-report"].map { URL(fileURLWithPath: $0).standardizedFileURL }
+        guard image != report else { return nil }
+    }
+
+    func result(bytes: Int, width: Int, height: Int, error: String?) throws -> Data {
+        let fields: [String: Any] = [
+            "mode": "ui-only", "ok": error == nil && bytes > 0, "okScope": "render-only",
+            "selectedTab": tab.rawValue, "badgeState": "not_checked",
+            "diagnostics": "not_checked", "service": "not_checked", "permissions": "not_checked",
+            "systemEffects": "not_checked", "doctorLoaded": false, "statusLoaded": false, "policyLoaded": false,
+            "screenshotPath": image.path, "screenshotBytes": bytes, "screenshotWidth": width,
+            "screenshotHeight": height, "error": error as Any,
+        ]
+        return try JSONSerialization.data(withJSONObject: fields, options: [.prettyPrinted, .sortedKeys])
+    }
+}
+
 enum WorkbenchTab: String, CaseIterable, Identifiable {
     case environment = "Environment"
     case modules = "Modules"
     case ecosystem = "Ecosystem"
     case activity = "Activity & Logs"
+
+    init?(smokeName: String) {
+        switch smokeName.lowercased() {
+        case "environment", "env": self = .environment
+        case "modules", "mod": self = .modules
+        case "ecosystem", "catalog": self = .ecosystem
+        case "activity", "logs": self = .activity
+        default: return nil
+        }
+    }
 
     var id: String { rawValue }
 

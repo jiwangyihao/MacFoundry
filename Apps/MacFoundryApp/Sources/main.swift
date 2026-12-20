@@ -6,6 +6,7 @@ private func printUsage() {
     Usage: MacFoundry [options]
       --background                  Start menu bar agent without opening main window
       --smoke-snapshot <png_path>   Non-activating launch, refresh via CLI, render own window PNG, and exit
+      --smoke-ui-only               With --smoke-snapshot: draw Manager only, no CLI or checks; optional --smoke-tab/--smoke-report
       --smoke-report <json_path>    Optional JSON smoke report output path
       --smoke-tab <tab>             Tab to render in smoke mode: environment | modules | ecosystem | activity
       --smoke-hold-seconds <sec>    Keep live non-activating window open N seconds for external AX checks
@@ -96,6 +97,14 @@ private func runParserSelfTest(path: String) -> Int32 {
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
+if args.contains(UIOnlySnapshot.flag) {
+    guard let snapshot = UIOnlySnapshot(arguments: args) else {
+        fputs("Expected --smoke-ui-only --smoke-snapshot <png> [--smoke-tab <tab>] [--smoke-report <json>]\n", stderr)
+        exit(2)
+    }
+    exit(MainActor.assumeIsolated { snapshot.render() })
+}
+
 var smokeOptions = SmokeOptions()
 var selfTestPath: String? = nil
 var selfTestResolve = false
@@ -119,13 +128,10 @@ while i < args.count {
     case "--smoke-tab":
         guard i + 1 < args.count else { fputs("Missing value for --smoke-tab\n", stderr); exit(2) }
         i += 1
-        switch args[i].lowercased() {
-        case "environment", "env": smokeOptions.smokeTab = .environment
-        case "modules", "mod": smokeOptions.smokeTab = .modules
-        case "ecosystem", "catalog": smokeOptions.smokeTab = .ecosystem
-        case "activity", "logs": smokeOptions.smokeTab = .activity
-        default: fputs("Unknown --smoke-tab value\n", stderr); exit(2)
+        guard let tab = WorkbenchTab(smokeName: args[i]) else {
+            fputs("Unknown --smoke-tab value\n", stderr); exit(2)
         }
+        smokeOptions.smokeTab = tab
     case "--smoke-hold-seconds":
         guard i + 1 < args.count, let v = Double(args[i + 1]), v >= 0 else {
             fputs("Invalid --smoke-hold-seconds value\n", stderr)

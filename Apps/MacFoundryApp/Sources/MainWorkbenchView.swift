@@ -11,7 +11,7 @@ struct MainWorkbenchView: View {
                 bannerStrip(banner)
                 Divider()
             }
-            tabNavigationBar
+            Self.tabNavigationBar($store.selectedTab)
             Divider()
             Group {
                 switch store.selectedTab {
@@ -139,12 +139,53 @@ struct MainWorkbenchView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private var tabNavigationBar: some View {
+    static func uncheckedView(tab: WorkbenchTab) -> some View {
+        let checks: [String]
+        switch tab {
+        case .environment: checks = ["Environment readiness", "Service status", "Permissions"]
+        case .modules: checks = ["Installed modules", "Target approvals", "Running instances"]
+        case .ecosystem: checks = ["Historical index", "Native remakes", "Local packages"]
+        case .activity: checks = ["Service activity", "Resource usage", "Log files"]
+        }
+        return VStack(spacing: 0) {
+            HStack {
+                Label("MacFoundry Manager", systemImage: "questionmark.circle")
+                    .font(.title3.weight(.semibold))
+                Spacer()
+                Text("UI only · Not checked / 仅界面 · 未检查").font(.headline)
+            }.padding()
+            Divider()
+            tabNavigationBar(.constant(tab))
+            Divider()
+            VStack(spacing: 12) {
+                Image(systemName: tab.symbolName).font(.largeTitle)
+                Text(tab.rawValue).font(.title2)
+                Text(tab.subtitle).foregroundStyle(.secondary)
+                ForEach(checks, id: \.self) { name in
+                    HStack {
+                        Text(name)
+                        Spacer()
+                        Label("Not checked / 未检查", systemImage: "questionmark.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding().frame(width: 520)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            Text("CLI not run · Services, permissions and system effects not checked / 未检查服务、权限或实际系统效果")
+                .font(.caption).padding()
+        }
+        .frame(width: 980, height: 680)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private static func tabNavigationBar(_ selection: Binding<WorkbenchTab>) -> some View {
         HStack(spacing: 8) {
             ForEach(WorkbenchTab.allCases) { tab in
-                let selected = (store.selectedTab == tab)
+                let selected = (selection.wrappedValue == tab)
                 Button {
-                    store.selectedTab = tab
+                    selection.wrappedValue = tab
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: tab.symbolName)

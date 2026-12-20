@@ -14,6 +14,40 @@ from Tests.test_observer_app import ROOT, _SessionFixture
 
 @unittest.skipUnless(sys.platform == 'darwin', 'SwiftUI consumer behavior requires the native macOS SDK')
 class NativeManagerStateTests(unittest.TestCase):
+    def test_ui_only_renders_own_tabs_without_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            exe = root / 'Manager'
+            sources = ROOT / 'Apps/MacFoundryApp/Sources'
+            subprocess.run(['xcrun', '--sdk', 'macosx', 'swiftc', '-swift-version', '5',
+                            *sorted(sources.glob('*.swift')), '-o', exe], check=True, timeout=120)
+            cli = root / 'fixture-cli'
+            cli.write_text('#!/bin/sh\ntouch "$MF_TEST_CALLS"\nexit 86\n')
+            cli.chmod(0o700)
+            calls = root / 'calls'
+            env = dict(os.environ, MF_CLI_PATH=str(cli), MF_TEST_CALLS=str(calls), MF_STATE_PATH=str(root / 'state'))
+            images = set()
+            for tab in ('environment', 'modules', 'ecosystem', 'activity'):
+                png, report = root / f'{tab}.png', root / f'{tab}.json'
+                result = subprocess.run([exe, '--smoke-ui-only', '--smoke-tab', tab, '--smoke-snapshot', png,
+                                         '--smoke-report', report], env=env, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(calls.exists())
+                data = json.loads(report.read_bytes())
+                self.assertEqual(data, json.loads(result.stdout))
+                self.assertTrue(data['ok'])
+                image = png.read_bytes()
+                self.assertTrue(image.startswith(b'\x89PNG\r\n\x1a\n'))
+                self.assertEqual(data['screenshotBytes'], len(image))
+                self.assertEqual([data['screenshotWidth'], data['screenshotHeight']], [980, 680])
+                images.add(image)
+            self.assertEqual(len(images), 4)
+            failure = subprocess.run([exe, '--smoke-ui-only', '--smoke-snapshot', root],
+                                     env=env, capture_output=True, timeout=10)
+            self.assertEqual(failure.returncode, 1)
+            self.assertFalse(json.loads(failure.stdout)['ok'])
+            self.assertFalse(calls.exists())
+
     def test_actual_refresh_failures_and_runtime_stream_badges(self):
         fixture=_SessionFixture();fixture.setUp()
         try:
@@ -111,6 +145,14 @@ protocol ObservableObject: AnyObject {}
 import Foundation
 @main struct RefreshProbe {
     @MainActor static func main() async throws {
+        if CommandLine.arguments[2...].first == "snapshot" {
+            guard let request = UIOnlySnapshot(arguments: Array(CommandLine.arguments.dropFirst(3))) else {
+                print("null")
+                return
+            }
+            FileHandle.standardOutput.write(try request.result(bytes: 100, width: 980, height: 680, error: nil))
+            return
+        }
         let root = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
         let bridge = EwctlBridge(environment: ["HOME": root.appendingPathComponent("home").path,
                                               "PATH": "/usr/bin:/bin", "MF_NO_ACTIVATE": "1"],
@@ -221,6 +263,28 @@ import Foundation
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
+
+    def test_ui_only_report_never_claims_health(self):
+        for tab, name in [(None, 'Environment'), ('MOD', 'Modules'), ('catalog', 'Ecosystem'), ('logs', 'Activity & Logs')]:
+            args = ['--smoke-tab', tab] if tab else []
+            data = self.probe('snapshot', '--smoke-snapshot', 'view.png', '--smoke-ui-only', *args)
+            self.assertEqual(data['selectedTab'], name)
+            self.assertEqual(data['mode'], 'ui-only')
+            self.assertEqual(data['okScope'], 'render-only')
+            for field in ('badgeState', 'diagnostics', 'service', 'permissions', 'systemEffects'):
+                self.assertEqual(data[field], 'not_checked')
+            for field in ('doctorLoaded', 'statusLoaded', 'policyLoaded'):
+                self.assertFalse(data[field])
+            self.assertNotIn('doctorEnvironmentReady', data)
+
+    def test_ui_only_rejects_ambiguous_or_live_options(self):
+        self.assertIsNone(self.probe('snapshot', '--smoke-snapshot', 'view.png'))
+        self.assertIsNone(self.probe('snapshot', '--smoke-ui-only'))
+        for extra in [('--background',), ('--selftest-resolve',), ('--smoke-hold-seconds', '30'),
+                      ('--smoke-tab', 'bad'), ('--smoke-report',), ('--smoke-report', './view.png'),
+                      ('--smoke-snapshot', 'other.png'), ('--smoke-ui-only',)]:
+            with self.subTest(extra=extra):
+                self.assertIsNone(self.probe('snapshot', '--smoke-ui-only', '--smoke-snapshot', 'view.png', *extra))
 
     def test_refusal_stays_singular_through_all_refresh_modes(self):
         self.cli.write_text('#!/bin/sh\nexit 86\n')
