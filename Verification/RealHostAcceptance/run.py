@@ -6,9 +6,6 @@
 
 Supports both interactive and non-activating (MF_NO_ACTIVATE=1) execution across
 TextEdit, Preview, Terminal, and Finder without disturbing user foreground.
-
-Read-only Batch 7 selection: run.py batch7 ROOT TARGET [PACKAGE].
-This mode only inspects existing evidence; it never runs the SDK or host helpers.
 """
 import argparse
 import importlib.util
@@ -25,7 +22,7 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parents[2]
 
 
-# Preserve the legacy module API; only the explicit offline CLI skips runtime imports.
+# Reject retired batch7 invocations without loading host dependencies.
 if __name__ != "__main__" or sys.argv[1:2] != ["batch7"]:
     sys.path.insert(0, str(REPO / "Runtime"))
     from ew_framework.admission import AdmissionStore, sha256_file as digest
@@ -511,14 +508,8 @@ def run_package(root, target, package):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["batch7"]:
-        previous_bytecode = sys.dont_write_bytecode
-        try:
-            sys.dont_write_bytecode = True
-            from batch7_evidence import main as evidence_main
-            return evidence_main(argv[1:])
-        finally:
-            sys.dont_write_bytecode = previous_bytecode
+    if argv and argv[0] == "batch7":
+        argparse.ArgumentParser().error("batch7 was removed; archived screenshots cannot establish real-host acceptance")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("worker", "batch2", "batch3", "package", "status", "copy-on", "copy-off", "terminal-drag"))
     parser.add_argument("root", type=Path)

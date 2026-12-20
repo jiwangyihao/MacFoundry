@@ -30,7 +30,7 @@ import runpy
 import sys
 class NoExecutionModules(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'ew_framework', 'frida', 'AppKit'}:
+        if fullname.split('.')[0] in {'batch7_evidence', 'ew_framework', 'frida', 'AppKit'}:
             raise AssertionError('offline CLI imported execution dependency: ' + fullname)
 sys.meta_path.insert(0, NoExecutionModules())
 def read_only(event, args):
@@ -118,24 +118,20 @@ class Batch7EvidenceTests(unittest.TestCase):
     def test_single_package_selection_does_not_require_other_packages(self):
         self.fixture()
         before = self.snapshot()
-        process = self.run_cli("batch7", self.root, self.target, self.package)
-        self.assertEqual(process.returncode, 1, process.stderr)
-        report = json.loads(process.stdout)
+        report = evidence.select_batch7(self.root, self.target, self.package)
         self.assertTrue(report["readOnly"])
         self.assertEqual([row["package"] for row in report["results"]], [self.package])
         self.assert_state(report["results"][0], "lifecycle-only")
         self.assertIn("PNG image reference", report["results"][0]["reasons"][0])
         self.assertEqual(before, self.snapshot())
 
-    def test_whole_batch_cli_reports_each_package_for_both_declared_real_hosts(self):
+    def test_whole_batch_reports_each_package_for_both_declared_real_hosts(self):
         for target in ("com.apple.TextEdit", "com.apple.Preview"):
             with self.subTest(target=target):
                 for package in evidence.BATCH7:
                     self.fixture(package, target)
                 before = self.snapshot()
-                process = self.run_cli("batch7", self.root, target)
-                self.assertEqual(process.returncode, 1, process.stderr)
-                report = json.loads(process.stdout)
+                report = evidence.select_batch7(self.root, target)
                 self.assertEqual(report["target"], target)
                 self.assertEqual([row["package"] for row in report["results"]], list(evidence.BATCH7))
                 for row in report["results"]:
@@ -147,9 +143,7 @@ class Batch7EvidenceTests(unittest.TestCase):
         directory, record, _ = self.fixture("TrafficLightsDisabler")
         record.pop("effectPassed")
         self.dump(directory / "result.json", record)
-        process = self.run_cli("batch7", self.root, self.target)
-        self.assertEqual(process.returncode, 1, process.stderr)
-        report = json.loads(process.stdout)
+        report = evidence.select_batch7(self.root, self.target)
         self.assertEqual(report["exitCode"], 1)
         self.assertEqual([row["evidenceState"] for row in report["results"]],
                          ["lifecycle-only", "lifecycle-only", "no-real-evidence"])
@@ -161,9 +155,7 @@ class Batch7EvidenceTests(unittest.TestCase):
         (directory / "result.json").unlink()
         for path in directory.glob("rpc-*.json"):
             path.unlink()
-        process = self.run_cli("batch7", self.root, self.target, self.package)
-        self.assertEqual(process.returncode, 1, process.stderr)
-        report = json.loads(process.stdout)["results"][0]
+        report = self.select()
         self.assert_state(report, "lifecycle-only")
         self.assertEqual(report["sources"], [f"{self.target}/{self.package}/receipt.json"])
 
@@ -406,34 +398,25 @@ class Batch7EvidenceTests(unittest.TestCase):
         for data in (b"{", b"[]", b"null", b"\xff", b'{"runID":"a","runID":"b"}', b'{"exitCode":NaN}'):
             with self.subTest(data=data):
                 (directory / "result.json").write_bytes(data)
-                process = self.run_cli("batch7", self.root, self.target, self.package)
-                self.assertEqual(process.returncode, 1, process.stderr)
-                self.assert_state(json.loads(process.stdout)["results"][0], "no-real-evidence")
-                self.assertEqual(process.stderr, "")
+                self.assert_state(self.select(), "no-real-evidence")
         directory, _, _ = self.fixture()
         for data in ([], {}, {"operation": "unload"}):
             self.dump(directory / "rpc-003-unload.json", data)
             self.assert_state(self.select(), "no-real-evidence")
 
-    def test_cli_rejects_unrelated_packages_targets_and_execution_options(self):
+    def test_retired_batch7_rejected_before_archive_or_runtime_imports(self):
         self.fixture()
         before = self.snapshot()
-        for tail in (("WinBuddy",), ("--drag", "1,2,3,4"), ("Menufela", "WindowInverter")):
-            with self.subTest(tail=tail):
-                process = self.run_cli("batch7", self.root, self.target, *tail)
+        for args in ((), ("--help",), (self.root, self.target),
+                     (self.root, self.target, self.package),
+                     (self.root, "com.apple.Preview", "WindowInverter"),
+                     (self.root, self.target, "--drag", "1,2,3,4")):
+            with self.subTest(args=args):
+                process = self.run_cli("batch7", *args)
                 self.assertEqual(process.returncode, 2, process.stderr)
-                self.assertIn("error:", process.stderr)
-        process = self.run_cli("batch7", self.root, "not-a-declared-host")
-        self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertIn("batch7 was removed", process.stderr)
+                self.assertEqual(process.stdout, "")
         self.assertEqual(before, self.snapshot())
-
-    def test_offline_help_does_not_import_runtime_or_open_a_host(self):
-        process = self.run_cli("batch7", "--help")
-        self.assertEqual(process.returncode, 0, process.stderr)
-        self.assertIn("root", process.stdout)
-        self.assertIn("visible-effect", process.stdout)
-        self.assertIn("receipt", process.stdout)
-
 
     def initialization_archive(self, response):
         directory, record, rows = self.fixture(process_start=1700000000.125)
@@ -461,9 +444,7 @@ class Batch7EvidenceTests(unittest.TestCase):
             with self.subTest(response=response):
                 self.initialization_archive(response)
                 before = self.snapshot()
-                process = self.run_cli("batch7", self.root, self.target, self.package)
-                self.assertEqual(process.returncode, 1, process.stderr)
-                report = json.loads(process.stdout)["results"][0]
+                report = self.select()
                 self.assert_state(report, "lifecycle-only")
                 self.assertIn("PNG image reference", report["reasons"][0])
                 self.assertEqual(before, self.snapshot())
@@ -604,16 +585,12 @@ class Batch7EvidenceTests(unittest.TestCase):
             with self.subTest(target=target):
                 self.fixture(target=target)
                 self.assert_state(self.select(target=target), "no-real-evidence")
-                process = self.run_cli("batch7", self.root, target, self.package)
-                self.assertEqual(process.returncode, 2, process.stderr)
 
     def test_existing_empty_directories_and_missing_host_stay_nonpassing(self):
         for package in evidence.BATCH7:
             (self.root / self.target / package).mkdir(parents=True)
         before = self.snapshot()
-        process = self.run_cli("batch7", self.root, self.target)
-        self.assertEqual(process.returncode, 1, process.stderr)
-        for report in json.loads(process.stdout)["results"]:
+        for report in evidence.select_batch7(self.root, self.target)["results"]:
             self.assert_state(report, "no-real-evidence")
         self.assertEqual(before, self.snapshot())
         directory, _, _ = self.fixture()
@@ -622,7 +599,7 @@ class Batch7EvidenceTests(unittest.TestCase):
         self.assert_state(report, "lifecycle-only")
         self.assertIn("host.json", report["reasons"][0])
 
-    def test_empty_invalid_and_reused_png_references_cannot_make_cli_visible(self):
+    def test_empty_invalid_and_reused_png_references_cannot_prove_visible_effect(self):
         for case in ("empty", "invalid", "reused"):
             with self.subTest(case=case):
                 directory, record, _ = self.fixture()
@@ -636,9 +613,7 @@ class Batch7EvidenceTests(unittest.TestCase):
                     record[key]["image"] = str(path)
                 self.dump(directory / "result.json", record)
                 before = self.snapshot()
-                process = self.run_cli("batch7", self.root, self.target, self.package)
-                self.assertEqual(process.returncode, 1, process.stderr)
-                report = json.loads(process.stdout)["results"][0]
+                report = self.select()
                 self.assert_state(report, "lifecycle-only")
                 expected = {"empty": "empty PNG", "invalid": "not a PNG", "reused": "paths are reused"}[case]
                 self.assertIn(expected, report["reasons"][0])
@@ -663,7 +638,7 @@ class Batch7EvidenceTests(unittest.TestCase):
         self.assertEqual(proof["before_vs_after"]["changedPixels"], 0)
         self.assertTrue(proof["before_vs_unloaded"]["passed"])
 
-    def test_legacy_library_helpers_and_offline_main_restore_interpreter_state(self):
+    def test_legacy_library_helpers_and_batch7_rejection_preserve_interpreter_state(self):
         directory, _, _ = self.fixture()
         path_before, bytecode_before = list(sys.path), sys.dont_write_bytecode
         try:
@@ -675,16 +650,11 @@ class Batch7EvidenceTests(unittest.TestCase):
             self.assertEqual(runner.document_digest(source), hashlib.sha256(source.read_bytes()).hexdigest())
             for previous in (False, True):
                 sys.dont_write_bytecode = previous
-                with contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(runner.main(["batch7", str(self.root), self.target, self.package]), 1)
-                self.assertIs(sys.dont_write_bytecode, previous)
-                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as result:
-                    runner.main(["batch7", "--help"])
-                self.assertEqual(result.exception.code, 0)
-                self.assertIs(sys.dont_write_bytecode, previous)
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
-                    runner.main(["batch7", str(self.root), "com.apple.Terminal"])
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as result:
+                    runner.main(["batch7", str(self.root), self.target, self.package])
                 self.assertEqual(result.exception.code, 2)
+                self.assertIn("batch7 was removed", stderr.getvalue())
                 self.assertIs(sys.dont_write_bytecode, previous)
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
                 runner.main(["package", str(self.root), self.target, self.package])

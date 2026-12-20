@@ -29,7 +29,6 @@
 - **第六批模块（Batch 6）**：[BlurFocus](Modules/BlurFocus) 模糊失焦的文档窗口；[ScrollbarsOnTheLeft](Modules/ScrollbarsOnTheLeft) 将垂直滚动条移到左侧，不改变文字方向；[NoTitleBarTerminal](Modules/NoTitleBarTerminal) 隐藏「终端」标题栏，保留原生标签页。
 - **第七批模块（Batch 7）**：[Menufela](Modules/Menufela) 按应用控制菜单栏与 Dock 的显隐；[Traffic Lights Disabler](Modules/TrafficLightsDisabler) 可分别禁用窗口按钮而不隐藏它们；[WindowInverter](Modules/WindowInverter) 可对单个或全部文档窗口反色。
 - **截图校验**：[Verification/ScreenshotDiff/assert_diff.py](Verification/ScreenshotDiff/assert_diff.py) 可比较已有 PNG，也可用三张图检查效果是否生效、卸载后是否恢复。
-- **第七批验收记录**：`python3 Verification/RealHostAcceptance/run.py batch7 ROOT com.apple.TextEdit` 只读检查已有运行目录，不启动应用。末尾可加 `Menufela`、`TrafficLightsDisabler` 或 `WindowInverter` 单选模块；也支持「预览」。缺失证据或仅能证明生命周期时返回非零退出码。
 
 > **系统要求：** Apple Silicon Mac，macOS 14 或更高版本。离线 SDK 自检无需更改 SIP 或 Authenticated Root。部分系统宿主模块需要比 macOS 默认值更宽松的 SIP 配置。声明目标不等于已验证兼容。
 

@@ -29,7 +29,6 @@
 - **Batch 6 modules:** [BlurFocus](Modules/BlurFocus) blurs unfocused document windows. [ScrollbarsOnTheLeft](Modules/ScrollbarsOnTheLeft) moves vertical scroll bars to the left without changing text direction. [NoTitleBarTerminal](Modules/NoTitleBarTerminal) hides Terminal’s title bar while keeping native tabs.
 - **Batch 7 modules:** [Menufela](Modules/Menufela) controls menu bar and Dock visibility per app. [Traffic Lights Disabler](Modules/TrafficLightsDisabler) disables individual window buttons without hiding them. [WindowInverter](Modules/WindowInverter) inverts colors in one or all document windows.
 - **Screenshot checks:** [Verification/ScreenshotDiff/assert_diff.py](Verification/ScreenshotDiff/assert_diff.py) compares existing PNGs or checks that an effect appears and then disappears on unload.
-- **Batch 7 evidence:** `python3 Verification/RealHostAcceptance/run.py batch7 ROOT com.apple.TextEdit` reads an existing run without opening an app. Append `Menufela`, `TrafficLightsDisabler`, or `WindowInverter` to select one package. Preview is also supported. Missing evidence or a lifecycle-only result returns a nonzero exit code.
 
 > **System requirements:** Apple Silicon, macOS 14 or later. The offline SDK checks need no changes to System Integrity Protection (SIP) or Authenticated Root. System-host modules may require a less restrictive SIP configuration than the macOS default. A declared target is not proof of compatibility.
 

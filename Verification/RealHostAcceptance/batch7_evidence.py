@@ -15,7 +15,6 @@ lifecycle-only includes the legacy effectFailure/exitCode=1 case after clean
 teardown. Only visible-effect yields exitCode=0; missing/invalid evidence fails
 closed. All evidence paths, including symlinks, must stay inside the run root.
 """
-import argparse
 from functools import lru_cache
 import importlib.util
 import json
@@ -388,14 +387,3 @@ def select_batch7(root, target, package=None):
     results = [select_package(root, target, name) for name in packages]
     return {"runID": root.name, "target": target, "mode": "batch7", "readOnly": True,
             "results": results, "exitCode": int(any(row["exitCode"] for row in results))}
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, prog="run.py batch7")
-    parser.add_argument("root", type=Path)
-    parser.add_argument("target", choices=EVIDENCE_TARGETS)
-    parser.add_argument("package", nargs="?", choices=BATCH7)
-    args = parser.parse_args(argv)
-    report = select_batch7(args.root, args.target, args.package)
-    print(json.dumps(report, ensure_ascii=False, allow_nan=False))
-    return report["exitCode"]
