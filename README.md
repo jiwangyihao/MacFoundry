@@ -71,6 +71,22 @@ To build the Manager, select an existing valid code-signing identity in `CODESIG
 
 Moving an ad-hoc installation to certificate signing may require one standard Accessibility confirmation. Subsequent builds keep the same designated requirement while the bundle ID and certificate remain the same; certificate rotation or expiry can require a new review.
 
+### Manager UI-only snapshot (unreleased)
+
+To review the layout without opening a window or calling the CLI, build this branch with `make manager-app` on macOS, then run from the repository root:
+
+```sh
+build/manager-app/MacFoundry.app/Contents/MacOS/MacFoundry \
+  --smoke-ui-only --smoke-snapshot build/manager-ui.png \
+  --smoke-tab modules --smoke-report build/manager-ui.json
+```
+
+`--smoke-snapshot` requires a PNG path. The JSON report goes to stdout; optional `--smoke-report` saves a copy to a separate path. `--smoke-tab` accepts `environment` (default, alias `env`), `modules` (`mod`), `ecosystem` (`catalog`) or `activity` (`logs`).
+
+- **UI-only:** With `mode: "ui-only"` and `okScope: "render-only"`, `ok: true` means only that Manager rendered its own view and wrote a nonempty PNG. `badgeState`, `diagnostics`, `service`, `permissions` and `systemEffects` are `not_checked`; `doctorLoaded`, `statusLoaded` and `policyLoaded` are `false`.
+- **Live diagnostics:** `--smoke-snapshot` without `--smoke-ui-only` refreshes data via the CLI before drawing Manager’s window content. Check the diagnostic results separately; `ok` does not mean the environment is ready.
+- **System window acceptance:** Neither snapshot captures the system desktop. You must personally confirm the expected effect in the actual target window.
+
 ## Finder integration
 
 The signed app includes **MacFoundry Modules**, an optional [Finder Sync extension](Modules/FinderSidebar/README.md). Enable it in System Settings or run `macfoundry finder-sync enable`. It monitors `~/.local/share/MacFoundry/modules` by default. To change the folder, use **Choose Modules Folder…** in the Finder toolbar menu. Drag the folder to Favorites for a sidebar icon. The extension does not recolor built-in favorites or approve any plugin.

@@ -71,6 +71,22 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 
 从 ad-hoc 迁移到证书签名，可能需要一次标准辅助功能确认。后续在同 bundle ID、同证书下构建时保持同一指定要求；证书轮换或过期仍可能需要重新复核。
 
+### Manager UI-only 自绘快照（未发布）
+
+如需在不开窗口、不调用 CLI 的情况下查看布局，请在 macOS 上用 `make manager-app` 构建本分支，然后从仓库根目录执行：
+
+```sh
+build/manager-app/MacFoundry.app/Contents/MacOS/MacFoundry \
+  --smoke-ui-only --smoke-snapshot build/manager-ui.png \
+  --smoke-tab modules --smoke-report build/manager-ui.json
+```
+
+`--smoke-snapshot` 必须指定 PNG 路径。JSON 报告输出到标准输出；可用 `--smoke-report` 另存到与 PNG 不同的路径。`--smoke-tab` 可选 `environment`（默认，别名 `env`）、`modules`（`mod`）、`ecosystem`（`catalog`）或 `activity`（`logs`）。
+
+- **UI-only 自绘**：当 `mode: "ui-only"`、`okScope: "render-only"` 时，`ok: true` 仅表示 Manager 已绘制自身视图并写入非空 PNG。`badgeState`、`diagnostics`、`service`、`permissions` 和 `systemEffects` 均为 `not_checked`；`doctorLoaded`、`statusLoaded` 和 `policyLoaded` 均为 `false`。
+- **实时诊断**：使用 `--smoke-snapshot` 而不加 `--smoke-ui-only` 时，Manager 先通过 CLI 刷新数据，再绘制自身窗口内容。诊断结果需单独查看，`ok` 不代表环境已就绪。
+- **系统窗口验收**：两种快照都不是系统桌面截屏。须由你本人在实际目标窗口中确认预期效果。
+
 ## 访达集成
 
 签名版 App 内含可选的 [Finder Sync 扩展](Modules/FinderSidebar/README.md) **MacFoundry Modules**。在系统设置中启用或执行 `macfoundry finder-sync enable` 后，扩展默认监看 `~/.local/share/MacFoundry/modules`。如需更改目录，请从访达工具栏菜单选择 **Choose Modules Folder…**。将目录拖入「个人收藏」即可使用侧栏图标。扩展不会给系统内置收藏换色，也不会替你批准插件。
