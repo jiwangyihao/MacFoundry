@@ -826,6 +826,49 @@ struct ModuleApprovalCoverage: Identifiable {
         approvedTargets.contains(target) ? "✓ \(target)" : target
     }
 
+    struct TargetStatus: Identifiable {
+        let id: String
+        let approval: String
+        let requestedOn: Bool
+        let instances: [ModuleInstanceStatus]
+
+        var summary: String {
+            let intent = requestedOn ? "Module requested on" : "Module requested off"
+            return "\(approval) · \(intent)" + (instances.isEmpty ? " · No receipt · Runtime unknown" : "")
+        }
+    }
+
+    var targetStatuses: [TargetStatus] {
+        let grouped = Dictionary(grouping: module.instances, by: \.bundleId)
+        let declared = Set(targets)
+        let extra = grouped.keys.filter { !declared.contains($0) }.sorted()
+        return (targets + extra).map { target in
+            let approval = approvedTargets.contains(target) ? "Approved" :
+                (declared.contains(target) ? "Not approved" : "Not declared")
+            return TargetStatus(id: target, approval: approval, requestedOn: module.enabled,
+                                instances: grouped[target] ?? [])
+        }
+    }
+
+    func receiptLabel(_ instance: ModuleInstanceStatus) -> String {
+        switch instance.state {
+        case "active":
+            guard module.runtimeDetails["ipcConnected"]?.boolValue != false,
+                  !instance.bundleId.isEmpty, instance.pid != nil, instance.processStart?.isEmpty == false
+            else { return "Runtime unknown" }
+            return "Running (active receipt)"
+        case "identity_missing": return "Runtime unknown · Missing process identity"
+        case "running": return "Runtime unknown"
+        default: return "Receipt: \(instance.state)"
+        }
+    }
+
+    var aggregateState: String? {
+        guard let state = module.runtimeState, !state.isEmpty,
+              state != "active", state != "running" else { return nil }
+        return state
+    }
+
     static func summary(_ rows: [Self]) -> String {
         var full = 0, partial = 0, unapproved = 0, enabled = 0
         for row in rows {
