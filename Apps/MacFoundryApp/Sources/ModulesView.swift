@@ -150,14 +150,13 @@ struct ModulesView: View {
                 }
                 Spacer()
                 ApprovalBadge(approval: approval)
-                Toggle("", isOn: Binding(
+                Toggle("Requested", isOn: Binding(
                     get: { mod.enabled },
                     set: { next in Task { await store.toggleModule(mod, enabled: next) } }
                 ))
                 .toggleStyle(.switch)
-                .labelsHidden()
-                .accessibilityLabel("Enable \(mod.name)")
-                .help(store.supportsModuleSubcommands ? "The switch shows the requested state. See the instance report for live execution." : moduleCommandsUnavailable)
+                .accessibilityLabel("Requested state for \(mod.name)")
+                .help(store.supportsModuleSubcommands ? "The switch shows the requested state, not host execution. Refresh to check the latest report." : moduleCommandsUnavailable)
                 .disabled(store.moduleCommandsDisabled || (!mod.enabled && !mod.approved))
                 .accessibilityIdentifier("ew.module.toggle.\(mod.id)")
             }
@@ -188,6 +187,13 @@ struct ModulesView: View {
                     store.pendingApprovalModule = mod
                 })
                 .disabled(store.moduleCommandsDisabled)
+            } else if store.supportsModuleSubcommands {
+                let active = !store.isStale && mod.runtimeState == "active" &&
+                    mod.runtimeDetails["runtimeSource"]?.stringValue == "daemon_status" &&
+                    mod.runtimeDetails["unloadPending"]?.boolValue != true
+                Text(active ? "Last Dock report: active" : "Dock execution not confirmed")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             if !mod.capabilities.isEmpty {
@@ -224,8 +230,8 @@ struct ModulesView: View {
                     .font(.caption)
                 }
                 Spacer()
-                if let rt = approval.aggregateState {
-                    Text("State: \(rt)")
+                if let rt = approval.aggregateState, rt != "enabled" {
+                    Text("Last reported state: \(rt)")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                 }

@@ -9,6 +9,9 @@ APP_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 REPO_ROOT := $(abspath $(APP_DIR)/../..)
 BUILD_DIR ?= $(REPO_ROOT)/build/manager-app
 APP_BUNDLE := $(BUILD_DIR)/MacFoundry.app
+ifneq ($(APP_BUNDLE),$(BUILD_DIR)/MacFoundry.app)
+$(error Select the Manager candidate with BUILD_DIR, not a separate APP_BUNDLE)
+endif
 APP_CONTENTS := $(APP_BUNDLE)/Contents
 APP_EXE := $(APP_CONTENTS)/MacOS/MacFoundry
 APP_PLIST := $(APP_CONTENTS)/Info.plist
