@@ -5,6 +5,7 @@ import hashlib
 from pathlib import Path
 import plistlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -87,12 +88,21 @@ def verify_manager(app, run=subprocess.run, *, fingerprint=None):
 
 
 def _verify_installed(installed, candidate, fingerprint, run):
-    # The installed Manager may predate Finder Sync. Its host is the reference.
     if not fingerprint:
         raise SigningError('Installed Manager comparison requires an explicit leaf certificate fingerprint')
     if installed.resolve() == candidate.resolve():
         raise SigningError('Installed Manager and candidate must be distinct bundles')
-    _verify_code(installed, MANAGER_ID, run, fingerprint)
+    # Only an absent PlugIns directory or appex permits a pre-Finder Sync host.
+    extension = installed / FINDER_PATH
+    for path in (extension.parent, extension):
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            _verify_code(installed, MANAGER_ID, run, fingerprint)
+            return
+        if not stat.S_ISDIR(mode):
+            raise SigningError(f'Invalid installed Finder Sync bundle path: {path}')
+    verify_manager(installed, run, fingerprint=fingerprint)
 
 
 def _leaf_identity(app, run):
@@ -152,7 +162,7 @@ def main(argv=None):
     mode.add_argument('--verify', action='store_true', help='Only verify an existing Manager signature and actual designated requirement')
     mode.add_argument('--build-dir', type=Path, help='Build the Manager here after identity selection, then sign if needed')
     parser.add_argument('--app', type=Path)
-    parser.add_argument('--installed-app', type=Path, help='Compare against the installed Manager host; --verify requires a SHA-1 fingerprint in --identity')
+    parser.add_argument('--installed-app', type=Path, help='Compare against the installed Manager and its Finder Sync extension if present; --verify requires a SHA-1 fingerprint in --identity')
     args = parser.parse_args(argv)
     try:
         if args.check:
