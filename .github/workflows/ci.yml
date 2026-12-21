@@ -111,6 +111,15 @@ jobs:
           make -C Modules/DockZeroSlot verify
           make -C Modules/WindowEnhancer verify
 
+      - name: Compile and link Manager with MF_READING_WIDTH without signing
+        run: |
+          build_dir=$(mktemp -d "$RUNNER_TEMP/manager-link.XXXXXX")
+          trap 'rm -rf "$build_dir"' EXIT
+          exe="$build_dir/MacFoundry.app/Contents/MacOS/MacFoundry"
+          make -f Apps/MacFoundryApp/Makefile BUILD_DIR="$build_dir" \
+            SWIFTC="xcrun --sdk macosx swiftc -Xlinker -no_adhoc_codesign" "$exe"
+          test -x "$exe"
+
       - name: Run macOS SDK v1 hooks, SwiftUI app, module toolchain, and DMG packaging tests
         env:
           PYTHONPATH: ${{ github.workspace }}/Runtime
