@@ -23,7 +23,7 @@
 } while (0)
 #define RESOLVE(name) \
     __typeof__(&ew_module_##name##_v1) name = dlsym(image, "ew_module_" #name "_v1"); \
-    CHECK(name != NULL)
+    if (!name) { fprintf(stderr, "missing required symbol: ew_module_" #name "_v1\n"); exit(1); }
 
 static void record(const char *step, __typeof__(&ew_module_status_v1) status,
                    __typeof__(&ew_module_probe_v1) probe, const char *challenge) {
@@ -67,6 +67,24 @@ static void *try_enable(void *arg) {
     return NULL;
 }
 
+static void check_manifest_compatibility(void) {
+    struct {
+        ew_module_manifest_v1_t manifest;
+        uint64_t extension;
+    } extended = { .manifest = { .abi_version = EW_MODULE_SDK_ABI_VERSION } };
+    ew_module_manifest_v1_t *d = &extended.manifest;
+    CHECK(!ew_module_manifest_is_compatible_v1(NULL));
+    for (d->struct_size = 0; d->struct_size < sizeof(*d); ++d->struct_size)
+        CHECK(!ew_module_manifest_is_compatible_v1(d));
+    CHECK(ew_module_manifest_is_compatible_v1(d));
+    d->struct_size = sizeof(extended);
+    CHECK(ew_module_manifest_is_compatible_v1(d));
+    d->abi_version = 0;
+    CHECK(!ew_module_manifest_is_compatible_v1(d));
+    d->abi_version = EW_MODULE_SDK_ABI_VERSION + 1;
+    CHECK(!ew_module_manifest_is_compatible_v1(d));
+}
+
 static void cycle(const char *path, const char *challenge, const char *executable, int round) {
     void *image = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!image) { fprintf(stderr, "dlopen: %s\n", dlerror()); exit(1); }
@@ -81,7 +99,7 @@ static void cycle(const char *path, const char *challenge, const char *executabl
     RESOLVE(shutdown);
 
     const ew_module_manifest_v1_t *d = descriptor();
-    CHECK(d && d->abi_version == EW_MODULE_SDK_ABI_VERSION && d->struct_size == sizeof(*d));
+    CHECK(ew_module_manifest_is_compatible_v1(d));
     CHECK(d->module_id && d->module_version && d->author && d->license_spdx && d->target_bundle_id);
     CHECK(d->capabilities == EW_CAP_OBSERVE);
     printf("{\"harnessPid\":%d,\"harnessUid\":%u,\"descriptor\":{\"id\":\"%s\",\"version\":\"%s\","
@@ -166,6 +184,7 @@ static void cycle(const char *path, const char *challenge, const char *executabl
 
 int main(int argc, char **argv) {
     CHECK(argc == 3);
+    check_manifest_compatibility();
     for (int round = 0; round < 2; ++round) cycle(argv[1], argv[2], argv[0], round);
     return 0;
 }

@@ -14,6 +14,7 @@
 
 BOOL RWInteger(id number, int min, int max);
 BOOL RWValidSelection(NSDictionary *selection);
+BOOL RWDocumentMatches(id document, NSString *path);
 // The returned object retains the actual AX element. Never reselect on teardown.
 id RWSelect(NSDictionary *selection, NSArray **baseline);
 BOOL RWFrame(id window, CGRect *frame);

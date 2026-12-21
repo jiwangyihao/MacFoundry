@@ -850,6 +850,30 @@ struct ModuleApprovalCoverage: Identifiable {
         }
     }
 
+    func currentReceiptLabel(_ instance: ModuleInstanceStatus, snapshotStale: Bool) -> String {
+        let stale = "Stale receipt · Runtime unknown"
+        if snapshotStale || ["stale", "expired", "disconnected"].contains(instance.state) {
+            return stale
+        }
+        guard instance.state == "active" else { return receiptLabel(instance) }
+        let details = module.runtimeDetails
+        guard details["ipcConnected"]?.boolValue == true,
+              module.runtimeState == nil || module.runtimeState == "active",
+              approvedTargets.contains(instance.bundleId), instance.approved else { return stale }
+
+        // A module-wide connection can belong to another target or a reused PID.
+        if let receipts = details["instances"] {
+            guard receipts.arrayValue?.contains(where: { value in
+                guard let row = value.objectValue, case .int(let pid)? = row["pid"] else { return false }
+                return row["bundleId"]?.stringValue == instance.bundleId &&
+                    pid == instance.pid &&
+                    row["processStart"]?.stringValue == instance.processStart &&
+                    row["state"]?.stringValue == "active" && row["approved"]?.boolValue == true
+            }) == true else { return stale }
+        }
+        return receiptLabel(instance)
+    }
+
     func receiptLabel(_ instance: ModuleInstanceStatus) -> String {
         switch instance.state {
         case "active":

@@ -44,11 +44,13 @@ static NSNumber *parseDecimal(NSString *text) {
     return @(text.longLongValue);
 }
 
-static NSDictionary *selection(NSArray<NSString *> *args) {
-    if (args.count != 4 || ![args[2] hasPrefix:@"/"]) return nil;
+static NSDictionary *selection(NSArray<NSString *> *args, BOOL guard) {
+    if (args.count != 4 || ![args[2] hasPrefix:@"/"] || [args[2] hasSuffix:@"/"]) return nil;
     NSNumber *pid = parseDecimal(args[1]), *width = parseDecimal(args[3]);
     if (!pid || !width) return nil;
-    NSDictionary *s = @{@"app":args[0], @"pid":pid, @"path":args[2].stringByResolvingSymlinksInPath, @"width":width};
+    // The parent already resolved the user's path. Never follow a changed alias in the guard.
+    NSString *path = guard ? args[2] : args[2].stringByResolvingSymlinksInPath;
+    NSDictionary *s = @{@"app":args[0], @"pid":pid, @"path":path, @"width":width};
     return RWValidSelection(s) ? s : nil;
 }
 
@@ -69,7 +71,7 @@ static int guardWindow(NSDictionary *s) {
     ssize_t n;
     do { n = read(STDIN_FILENO, &ack, 1); } while (n < 0 && errno == EINTR);
     if (n == 1 && ack == 'D') return 0;
-    BOOL restored = RWResize(window, s, [baseline[3] doubleValue]);
+    BOOL restored = RWResize(window, config, [baseline[3] doubleValue]);
     fprintf(stderr, "guard pid=%d restored=%d width=%.0f\n", getpid(), restored, [baseline[3] doubleValue]);
     return restored ? 0 : 1;
 }
@@ -263,7 +265,7 @@ int main(int argc, char **argv) {
         NSArray *all = NSProcessInfo.processInfo.arguments;
         NSUInteger offset = (guard || checkSelection) ? 2 : 1;
         NSArray *args = [all subarrayWithRange:NSMakeRange(offset, all.count - offset)];
-        NSDictionary *s = selection(args);
+        NSDictionary *s = selection(args, guard);
         if (!s) {
             fputs("Usage: reading-width [--check-selection] TextEdit|Preview PID /absolute/document WIDTH_PT (480-4096)\n"
                   "Expected .txt for TextEdit or .pdf for Preview.\n", stderr);
@@ -278,6 +280,6 @@ int main(int argc, char **argv) {
         sigaction(SIGINT, &action, NULL);
         sigaction(SIGTERM, &action, NULL);
         sigaction(SIGHUP, &action, NULL);
-        return guard ? guardWindow(s) : host(args);
+        return guard ? guardWindow(s) : host(@[args[0], args[1], s[@"path"], args[3]]);
     }
 }

@@ -163,6 +163,14 @@ import Foundation
         store.onStateChanged = { changes += 1 }
         var rows: [[String: Any]] = []
         func record() {
+            let targets = store.modules.map { module -> [[String]] in
+                let coverage = ModuleApprovalCoverage(module, supportsModuleSubcommands: store.supportsModuleSubcommands)
+                return coverage.targetStatuses.map { target in
+                    [target.id, target.summary] + target.instances.map {
+                        coverage.currentReceiptLabel($0, snapshotStale: store.isStale)
+                    }
+                }
+            }
             rows.append(["title": store.banner?.title ?? "", "detail": store.banner?.detail ?? "",
                          "warning": store.banner?.severity == .warning, "stale": store.isStale,
                          "error": store.banner?.severity == .error, "success": store.banner?.severity == .success,
@@ -173,6 +181,7 @@ import Foundation
                          "refreshing": store.isRefreshing, "updated": store.lastUpdated != nil,
                          "doctor": store.doctor != nil, "status": store.status != nil,
                          "badge": store.badgeState.rawValue, "states": store.modules.map { $0.runtimeState ?? "" },
+                         "targets": targets,
                          "pending": store.modules.map { $0.runtimeDetails["unloadPending"]?.boolValue ?? false },
                          "policy": store.policy != nil, "modules": store.modules.map(\.id)])
         }
@@ -585,6 +594,39 @@ print(json.dumps(payload))
         self.assertEqual([row['pending'] for row in rows], [[False], [True], [True], [True], [False]])
         calls = [json.loads(line)[0] for line in (self.root / 'calls').read_text().splitlines()]
         self.assertEqual(calls.count('list-modules'), 3)
+
+    def test_target_receipts_require_current_process_and_connection(self):
+        editor, viewer = 'org.example.Editor', 'org.example.Viewer'
+        live = dict(bundleId=editor, pid=17, processStart='new', state='active', approved=True, activeHooks=1)
+        module = dict(id='notes', targets=[editor, viewer], approvedTargets=[editor, viewer], enabled=True,
+                      runtimeState='active', instances=[live])
+        connected = dict(ipcConnected=True, instances=[live])
+        self.matching_cli(stream_ready=True, modules=[
+            dict(module, runtimeDetails=connected, instances=[dict(live, processStart='old'), live]),
+            dict(module, id='missing-ipc'),
+            dict(module, id='offline', runtimeDetails=dict(ipcConnected=False)),
+            dict(module, id='expired', runtimeDetails=connected, instances=[dict(live, state='stale')]),
+            dict(module, id='missing', runtimeDetails=dict(ipcConnected=True, instances=[])),
+            dict(module, id='other', runtimeDetails=connected, instances=[dict(live, bundleId=viewer)]),
+        ])
+        targets = self.probe()['rows'][0]['targets']
+        stale = 'Stale receipt · Runtime unknown'
+        self.assertEqual(targets[0][0][2:], [stale, 'Running (active receipt)'])
+        self.assertEqual(targets[0][1], [viewer, 'Approved · Module requested on · No receipt · Runtime unknown'])
+        for rows in targets[1:]:
+            self.assertEqual([label for row in rows for label in row[2:]], [stale])
+        self.assertEqual(self.mutations(), [])
+
+    def test_stale_refresh_does_not_confirm_cached_active_receipt(self):
+        target = 'org.example.Editor'
+        live = dict(bundleId=target, pid=17, processStart='new', state='active', approved=True, activeHooks=1)
+        self.matching_cli(stream_ready=True, modules=[dict(
+            id='notes', targets=[target], approvedTargets=[target], enabled=True, runtimeState='active',
+            runtimeDetails=dict(ipcConnected=True), instances=[live])])
+        rows = self.probe('rollback', 'status:unknown', 'status:initial')['rows']
+        self.assertEqual([row['targets'][0][0][2] for row in rows],
+                         ['Running (active receipt)', 'Stale receipt · Runtime unknown', 'Running (active receipt)'])
+        self.assertEqual(self.mutations(), [])
 
     def test_ready_service_does_not_confirm_legacy_modules(self):
         self.matching_cli(legacy=True, stream_ready=True)
