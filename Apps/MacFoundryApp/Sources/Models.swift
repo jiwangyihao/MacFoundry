@@ -851,11 +851,15 @@ struct ModuleApprovalCoverage: Identifiable {
     }
 
     func currentReceiptLabel(_ instance: ModuleInstanceStatus, snapshotStale: Bool) -> String {
-        let stale = "Stale receipt · Runtime unknown"
+        currentReceipt(instance, snapshotStale: snapshotStale).label
+    }
+
+    func currentReceipt(_ instance: ModuleInstanceStatus, snapshotStale: Bool) -> (label: String, stale: Bool) {
+        let stale = ("Stale receipt · Runtime unknown", true)
         if snapshotStale || ["stale", "expired", "disconnected"].contains(instance.state) {
             return stale
         }
-        guard instance.state == "active" else { return receiptLabel(instance) }
+        guard instance.state == "active" else { return (receiptLabel(instance), false) }
         let details = module.runtimeDetails
         guard details["ipcConnected"]?.boolValue == true,
               module.runtimeState == nil || module.runtimeState == "active",
@@ -871,7 +875,7 @@ struct ModuleApprovalCoverage: Identifiable {
                     row["state"]?.stringValue == "active" && row["approved"]?.boolValue == true
             }) == true else { return stale }
         }
-        return receiptLabel(instance)
+        return (receiptLabel(instance), false)
     }
 
     func receiptLabel(_ instance: ModuleInstanceStatus) -> String {

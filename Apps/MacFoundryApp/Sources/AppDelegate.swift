@@ -254,7 +254,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
 
         let winFrame = mainWindow?.frame ?? .zero
-        let report: [String: Any] = [
+        var report: [String: Any] = [
             "ok": (captureError == nil && screenshotBytes > 0 && statusItem != nil),
             "pid": Int(getpid()),
             "bundleId": Bundle.main.bundleIdentifier ?? "",
@@ -283,6 +283,10 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             "screenshotHeight": screenshotHeight,
             "error": captureError as Any,
         ]
+
+        if store.selectedTab == .modules {
+            report["moduleSnapshot"] = store.moduleSnapshotReport()
+        }
 
         if let jsonData = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
             if let reportPath = smokeOptions.smokeReportPath {

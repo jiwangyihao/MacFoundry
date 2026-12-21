@@ -444,7 +444,7 @@ final class EwctlBridge: @unchecked Sendable {
 
     func fetchModulesList() async -> ModuleListResult {
         let res = await runEwctl(subcommand: ["list-modules"], timeout: 15.0)
-        if let data = res.stdout.data(using: .utf8),
+        if res.exitCode == 0, let data = res.stdout.data(using: .utf8),
            let parsed = try? JSONDecoder().decode(ModuleListReport.self, from: data) {
             return .live(parsed.modules)
         }

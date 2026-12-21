@@ -18,7 +18,7 @@ struct ModuleInstancesView: View {
                     HStack {
                         Text(target).font(.callout.monospaced()).textSelection(.enabled)
                         Spacer()
-                        if !status.instances.isEmpty && approval.targets.contains(target) && !approval.approvedTargets.contains(target) {
+                        if !approval.module.isDockModule && !status.instances.isEmpty && approval.targets.contains(target) && !approval.approvedTargets.contains(target) {
                             Button("Review approval…") { Task { await onApproveTarget(target) } }
                                 .accessibilityIdentifier("catalog.approve.\(target)")
                                 .help("Review this target only: \(target)")
