@@ -13,7 +13,7 @@
 static volatile sig_atomic_t stopping;
 static void stopSession(int signo) { stopping = signo; }
 
-static NSNumber *decimal(NSString *text) {
+static NSNumber *MFReadingWidthDecimal(NSString *text) {
     const char *digits = text.UTF8String;
     if (!digits || !*digits || strspn(digits, "0123456789") != strlen(digits)) return nil;
     return @(text.longLongValue);
@@ -80,8 +80,8 @@ static BOOL signedManager(void) {
 
 int MFReadingWidth(NSString *app) {
     NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
-    NSNumber *pid = args.count == 5 ? decimal(args[2]) : nil;
-    NSNumber *width = pid ? decimal(args[4]) : nil;
+    NSNumber *pid = args.count == 5 ? MFReadingWidthDecimal(args[2]) : nil;
+    NSNumber *width = pid ? MFReadingWidthDecimal(args[4]) : nil;
     NSDictionary *target = nil;
     if (width && [args[3] hasPrefix:@"/"] && ![args[3] hasSuffix:@"/"]) {
         target = @{@"app": app, @"pid": pid, @"width": width,
