@@ -102,6 +102,28 @@ jobs:
       - name: Verify open-source hygiene
         run: python3 -m unittest discover -s Tests -p test_oss_hygiene.py -v
 
+      - name: Verify Manager leaf certificate requirement against a system signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=/bin/ls
+          certs=$(mktemp -d "$RUNNER_TEMP/manager-cert.XXXXXX")
+          trap 'rm -rf "$certs"' EXIT
+          identifier=$(/usr/bin/codesign --display --verbose=4 --extract-certificates="$certs/cert" "$binary" 2>&1 | sed -n 's/^Identifier=//p')
+          test -n "$identifier"
+          test -s "$certs/cert0"
+          leaf=$(/usr/bin/shasum -a 1 "$certs/cert0" | awk '{print $1}')
+          requirement() {
+            python3 -c 'import sys; from Scripts.sign_manager import _requirement_arg; print(_requirement_arg(*sys.argv[1:]))' "$identifier" "$1"
+          }
+          matching=$(requirement "$leaf")
+          wrong=$(requirement "$(printf '%040d' 0)")
+          /usr/bin/codesign --verify --deep --strict "$matching" "$binary"
+          # Exit 3 means valid code that fails the supplied requirement.
+          status=0
+          /usr/bin/codesign --verify --deep --strict "$wrong" "$binary" || status=$?
+          test "$status" -eq 3
+
       - name: Build offline native modules and unsigned MacFoundry.app
         run: |
           make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer

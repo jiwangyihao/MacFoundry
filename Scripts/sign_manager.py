@@ -55,13 +55,18 @@ def _manager_bundle(app):
     return app
 
 
-def _verify_code(app, identifier, run, fingerprint=None):
+def _requirement_arg(identifier, fingerprint):
     requirement = f'identifier "{identifier}"'
     if fingerprint is not None:
         if not re.fullmatch(r'[0-9A-Fa-f]{40}', fingerprint):
             raise SigningError('Read-only identity verification requires a 40-hex leaf certificate fingerprint')
         requirement += f' and certificate leaf = H"{fingerprint.upper()}"'
-    verified = run(['/usr/bin/codesign', '--verify', '--deep', '--strict', f'-R={requirement}', str(app)],
+    return f'-R={requirement}'
+
+
+def _verify_code(app, identifier, run, fingerprint=None):
+    requirement = _requirement_arg(identifier, fingerprint)
+    verified = run(['/usr/bin/codesign', '--verify', '--deep', '--strict', requirement, str(app)],
                    capture_output=True, text=True, timeout=15)
     if verified.returncode:
         raise SigningError(f'Strict signature verification failed for {app}: {verified.stderr.strip() or requirement}')
