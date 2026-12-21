@@ -22,6 +22,17 @@ static void selectors(void) {
         assert(!RWValidSelection(s));
     }
     s[@"width"] = @720;
+    for (id pid in @[@0, @(-1), @YES, @12.5, @2147483648LL, @"12", NSNull.null]) {
+        s[@"pid"] = pid;
+        assert(!RWValidSelection(s));
+    }
+    s[@"pid"] = @2147483647;
+    for (id path in @[@"book.pdf", @"/tmp/book.pdf/", @"/tmp/a\0b.pdf", NSNull.null]) {
+        s[@"path"] = path;
+        assert(!RWValidSelection(s));
+    }
+    s[@"path"] = @"/tmp/book.PDF";
+    assert(RWValidSelection(s));
     for (NSString *key in s.allKeys) {
         NSMutableDictionary *partial = s.mutableCopy;
         [partial removeObjectForKey:key];
@@ -30,6 +41,22 @@ static void selectors(void) {
     for (NSString *name in @[@"*", @"", @"preview", @"com.apple.TextEdit", @"Finder"]) {
         s[@"app"] = name;
         assert(!RWValidSelection(s));
+    }
+}
+
+static void documents(void) {
+    for (NSString *name in @[@"my notes.txt", @"my book.pdf"]) {
+        NSString *path = [@"/tmp" stringByAppendingPathComponent:name].stringByResolvingSymlinksInPath;
+        NSURL *url = [NSURL fileURLWithPath:path isDirectory:NO];
+        assert(RWDocumentMatches(path, path));
+        assert(RWDocumentMatches(url, path));
+        assert(RWDocumentMatches(url.absoluteString, path));
+        assert(!RWDocumentMatches([@"/other" stringByAppendingPathComponent:name], path));
+        assert(!RWDocumentMatches(name, path));
+        assert(!RWDocumentMatches([url.absoluteString stringByAppendingString:@"#other"], path));
+        assert(!RWDocumentMatches([url.absoluteString stringByAppendingString:@"?other"], path));
+        assert(!RWDocumentMatches([url.absoluteString stringByReplacingOccurrencesOfString:@"file:///" withString:@"file://remote/"], path));
+        assert(!RWDocumentMatches(NSNull.null, path));
     }
 }
 
@@ -73,6 +100,7 @@ static void lifecycle(void) {
 int main(void) {
     @autoreleasepool {
         selectors();
+        documents();
         lifecycle();
         puts("Selection and ABI lifecycle rejection tests passed");
     }

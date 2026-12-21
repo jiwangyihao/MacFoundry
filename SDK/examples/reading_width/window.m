@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 #import "window.h"
+#include <sys/stat.h>
 
 BOOL RWInteger(id number, int min, int max) {
     return [number isKindOfClass:NSNumber.class] &&
@@ -17,9 +18,10 @@ static NSString *bundleID(NSString *name) {
 }
 
 BOOL RWValidSelection(NSDictionary *s) {
+    if (![s isKindOfClass:NSDictionary.class]) return NO;
     NSString *path = s[@"path"];
     return bundleID(s[@"app"]) && RWInteger(s[@"pid"], 1, INT_MAX) &&
-           [path isKindOfClass:NSString.class] && [path hasPrefix:@"/"] &&
+           [path isKindOfClass:NSString.class] && [path hasPrefix:@"/"] && ![path hasSuffix:@"/"] &&
            [path.pathExtension.lowercaseString isEqual:([s[@"app"] isEqual:@"TextEdit"] ? @"txt" : @"pdf")] &&
            [path rangeOfString:@"\0"].location == NSNotFound && RWInteger(s[@"width"], 480, 4096);
 }
@@ -28,7 +30,7 @@ static NSRunningApplication *application(NSDictionary *s) {
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:[s[@"pid"] intValue]];
     NSString *name = s[@"app"];
     NSString *exe = [NSString stringWithFormat:@"/System/Applications/%@.app/Contents/MacOS/%@", name, name];
-    if (!app || app.terminated || ![app.bundleIdentifier isEqual:bundleID(name)] ||
+    if (!app || app.terminated || app.processIdentifier != [s[@"pid"] intValue] || ![app.bundleIdentifier isEqual:bundleID(name)] ||
         ![app.executableURL.URLByResolvingSymlinksInPath.path isEqual:exe.stringByResolvingSymlinksInPath]) return nil;
     return app;
 }
@@ -39,16 +41,33 @@ static id attr(id element, CFStringRef key) {
     return CFBridgingRelease(value);
 }
 
+BOOL RWDocumentMatches(id document, NSString *path) {
+    NSString *candidate;
+    if ([document isKindOfClass:NSString.class] && [document hasPrefix:@"/"]) {
+        candidate = document;
+    } else {
+        NSURL *url = [document isKindOfClass:NSURL.class] ? document : nil;
+        if ([document isKindOfClass:NSString.class]) url = [NSURL URLWithString:document];
+        if (!url.isFileURL || url.baseURL) return NO;
+        NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+        if (parts.user || parts.password || parts.port || parts.query || parts.fragment ||
+            (parts.host.length && ![parts.host.lowercaseString isEqual:@"localhost"])) return NO;
+        candidate = parts.path;
+    }
+    return [candidate hasPrefix:@"/"] && [candidate rangeOfString:@"\0"].location == NSNotFound &&
+           [candidate.stringByResolvingSymlinksInPath isEqual:path];
+}
+
+static NSString *fileIdentity(NSString *path) {
+    struct stat info;
+    if (lstat(path.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode)) return nil;
+    return [NSString stringWithFormat:@"%lld:%llu", (long long)info.st_dev, (unsigned long long)info.st_ino];
+}
+
 static BOOL matches(id window, NSDictionary *s) {
     pid_t pid = 0;
-    if (AXUIElementGetPid((__bridge AXUIElementRef)window, &pid) != kAXErrorSuccess || pid != [s[@"pid"] intValue]) return NO;
-    id doc = attr(window, kAXDocumentAttribute);
-    NSURL *url = nil;
-    if ([doc isKindOfClass:NSURL.class]) url = doc;
-    if ([doc isKindOfClass:NSString.class]) {
-        url = [doc isAbsolutePath] ? [NSURL fileURLWithPath:doc] : [NSURL URLWithString:doc];
-    }
-    return url.isFileURL && [url.URLByResolvingSymlinksInPath.path isEqual:s[@"path"]];
+    return AXUIElementGetPid((__bridge AXUIElementRef)window, &pid) == kAXErrorSuccess &&
+           pid == [s[@"pid"] intValue] && RWDocumentMatches(attr(window, kAXDocumentAttribute), s[@"path"]);
 }
 
 static BOOL resizable(id window) {
@@ -77,7 +96,8 @@ BOOL RWFrame(id window, CGRect *frame) {
 id RWSelect(NSDictionary *s, NSArray **baseline) {
     if (!RWValidSelection(s) || !AXIsProcessTrusted()) return nil;
     NSRunningApplication *app = application(s);
-    if (!app.launchDate) return nil;
+    NSString *identity = fileIdentity(s[@"path"]);
+    if (!app.launchDate || !identity) return nil;
     id ax = CFBridgingRelease(AXUIElementCreateApplication(app.processIdentifier));
     id found = nil;
     for (id window in attr(ax, kAXWindowsAttribute)) {
@@ -88,13 +108,17 @@ id RWSelect(NSDictionary *s, NSArray **baseline) {
     CGRect f;
     if (!found || !resizable(found) || !RWFrame(found, &f)) return nil;
     *baseline = @[@(app.launchDate.timeIntervalSince1970), @(f.origin.x), @(f.origin.y),
-                  @(f.size.width), @(f.size.height)];
+                  @(f.size.width), @(f.size.height), identity];
     return found;
 }
 
 BOOL RWResize(id window, NSDictionary *s, CGFloat width) {
     CGRect before, after;
-    if (!application(s) || !resizable(window) || !RWFrame(window, &before) || !matches(window, s)) return NO;
+    NSArray *baseline = s[@"baseline"];
+    if (baseline.count != 6 || !resizable(window) || !RWFrame(window, &before)) return NO;
+    NSDate *launch = application(s).launchDate;
+    if (!launch || ![@(launch.timeIntervalSince1970) isEqual:baseline[0]] ||
+        ![fileIdentity(s[@"path"]) isEqual:baseline[5]] || !matches(window, s)) return NO;
     if (before.size.width == width) return YES;
     CGSize size = CGSizeMake(width, before.size.height);
     AXValueRef value = AXValueCreate(kAXValueTypeCGSize, &size);
