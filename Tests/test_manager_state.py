@@ -182,6 +182,7 @@ import Foundation
                          "doctor": store.doctor != nil, "status": store.status != nil,
                          "badge": store.badgeState.rawValue, "states": store.modules.map { $0.runtimeState ?? "" },
                          "targets": targets,
+                         "moduleSnapshot": store.moduleSnapshotReport(),
                          "pending": store.modules.map { $0.runtimeDetails["unloadPending"]?.boolValue ?? false },
                          "policy": store.policy != nil, "modules": store.modules.map(\.id)])
         }
@@ -322,7 +323,7 @@ import Foundation
                     self.assertFalse(row['policy'])
                     self.assertEqual(row['modules'], [])
 
-    def matching_cli(self, fail_doctor=False, *, legacy=False, modules=None, stream_ready=None):
+    def matching_cli(self, fail_doctor=False, *, legacy=False, modules=None, stream_ready=None, list_exit=0):
         (self.runtime / 'VERSION').write_text('2.0.0\n')
         payloads = {
             'doctor': {'checks': [], 'ready': True, 'environmentReady': True},
@@ -383,6 +384,7 @@ if {stream_ready is not None and not legacy!r}:
         payload['modules'][0].update(enabled=False, runtimeState='disabled' if confirmed else 'disable_requested',
                                      runtimeDetails=dict(unloadPending=not confirmed))
 print(json.dumps(payload))
+if args[0] == 'list-modules': sys.exit({list_exit})
 ''')
         self.cli.chmod(0o700)
 
@@ -609,12 +611,41 @@ print(json.dumps(payload))
             dict(module, id='missing', runtimeDetails=dict(ipcConnected=True, instances=[])),
             dict(module, id='other', runtimeDetails=connected, instances=[dict(live, bundleId=viewer)]),
         ])
-        targets = self.probe()['rows'][0]['targets']
+        row = self.probe()['rows'][0]
+        targets = row['targets']
+        snapshot = row['moduleSnapshot']
+        self.assertTrue(snapshot['hasFreshProcessData'])
+        first, second = snapshot['targets'][:2]
+        self.assertEqual((first['moduleId'], first['bundleId']), ('notes', editor))
+        self.assertEqual([(i['pid'], i['processStart'], i['receipt']) for i in first['instances']],
+                         [(17, 'old', 'Stale receipt · Runtime unknown'), (17, 'new', 'Running (active receipt)')])
+        self.assertEqual((second['bundleId'], second['instances']), (viewer, []))
         stale = 'Stale receipt · Runtime unknown'
         self.assertEqual(targets[0][0][2:], [stale, 'Running (active receipt)'])
         self.assertEqual(targets[0][1], [viewer, 'Approved · Module requested on · No receipt · Runtime unknown'])
         for rows in targets[1:]:
             self.assertEqual([label for row in rows for label in row[2:]], [stale])
+        self.assertEqual(self.mutations(), [])
+
+    def test_module_snapshot_distinguishes_process_data_from_inventory(self):
+        target = 'com.apple.dock'
+        instance = dict(bundleId=target, pid=71, processStart='start', state='disabled', approved=True, activeHooks=0)
+        dock = dict(id='com.macfoundry.dock-zero-slot', targets=[target], instances=[instance])
+        other = dict(id='other', targets=['org.example.Editor'])
+        for modules, exit_code, expected in [([], 0, False), ([other], 0, False),
+                                             ([dict(dock, instances=[dict(instance, state='host_absent')])], 0, False),
+                                             ([dict(dock, instances=[dict(instance, state='expired')])], 0, False),
+                                             ([dict(dock, instances=[dict(instance, state='active')])], 0, False),
+                                             ([other, dock], 0, True), ([dock], 9, False)]:
+            with self.subTest(modules=modules, exit_code=exit_code):
+                self.matching_cli(modules=modules, list_exit=exit_code)
+                snapshot = self.probe()['rows'][0]['moduleSnapshot']
+                self.assertEqual(snapshot['hasFreshProcessData'], expected)
+                if expected:
+                    self.assertEqual(snapshot['targets'][0]['bundleId'], target)
+                if exit_code:
+                    self.assertTrue(snapshot['stale'])
+                    self.assertEqual(snapshot['targets'], [])
         self.assertEqual(self.mutations(), [])
 
     def test_stale_refresh_does_not_confirm_cached_active_receipt(self):

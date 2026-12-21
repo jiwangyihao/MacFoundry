@@ -81,7 +81,7 @@ struct ModulesView: View {
     }
 
     var body: some View {
-        let rows = store.modules.map { ModuleApprovalCoverage($0, supportsModuleSubcommands: store.supportsModuleSubcommands) }
+        let rows = store.moduleRows
         ScrollView {
             ModulesPage(rows: rows) {
                 headerActions
@@ -182,7 +182,7 @@ struct ModulesView: View {
                     }
                 }
             }
-            if !mod.isDockModule {
+            if !mod.isDockModule || !mod.instances.isEmpty {
                 ModuleInstancesView(approval: approval, snapshotStale: store.isStale, onApproveTarget: { target in
                     store.pendingApprovalTarget = target
                     store.pendingApprovalModule = mod

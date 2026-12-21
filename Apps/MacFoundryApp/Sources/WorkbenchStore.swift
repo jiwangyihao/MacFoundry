@@ -178,6 +178,35 @@ final class WorkbenchStore: ObservableObject {
         onStateChanged?()
     }
 
+    var moduleRows: [ModuleApprovalCoverage] {
+        // Keep reported instances above manifest-only cards in the first viewport.
+        modules.sorted { !$0.instances.isEmpty && $1.instances.isEmpty }.map {
+            ModuleApprovalCoverage($0, supportsModuleSubcommands: supportsModuleSubcommands)
+        }
+    }
+
+    func moduleSnapshotReport() -> [String: Any] {
+        var hasProcess = false
+        let targets = moduleRows.flatMap { row in
+            row.targetStatuses.map { target -> [String: Any] in
+                let instances = target.instances.map { instance -> [String: Any] in
+                    let receipt = row.currentReceipt(instance, snapshotStale: isStale)
+                    if !receipt.stale, row.targets.contains(target.id),
+                       instance.pid != nil, instance.processStart?.isEmpty == false {
+                        hasProcess = true
+                    }
+                    return ["pid": instance.pid as Any, "processStart": instance.processStart as Any,
+                            "reportedState": instance.state, "approved": instance.approved,
+                            "activeHooks": instance.activeHooks, "configVersion": instance.configVersion as Any,
+                            "receipt": receipt.label]
+                }
+                return ["moduleId": row.id, "bundleId": target.id, "summary": target.summary, "instances": instances]
+            }
+        }
+        return ["targets": targets, "stale": isStale,
+                "hasFreshProcessData": supportsModuleSubcommands && !isStale && hasProcess]
+    }
+
     func refreshLogsIfNeeded() {
         if selectedTab == .activity && autoRefreshLogs { reloadLogs() }
     }
