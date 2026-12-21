@@ -5,6 +5,10 @@ Use --backup-only alone to verify and copy the installation without stopping con
 Only a completed pair.json records matching before/copy/after observations, not an
 atomic snapshot. CLI links are stored as raw targets, never as live links to production.
 
+Use --check-recovery PATH/TO/pair.json alone to verify a completed backup in place.
+Only the backup is checked, not the current installation. Archive extraction uses a
+private temporary directory. The manifest must come from a trusted source.
+
 Pass a release directory containing MacFoundry.app and CLI-SDK. Without --apply
 only inspect the pair. Supply the independently approved pair SHA-256 to --apply;
 never approve a digest merely because this command printed it. The digest covers
@@ -22,10 +26,12 @@ import os
 from pathlib import Path
 import plistlib
 import pwd
+import re
 import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 sys.dont_write_bytecode = True
@@ -197,12 +203,18 @@ def _backup_pair(app, runtime, leaf):
     return check_pair(app, runtime, leaf, installed=True, require_finder=True)
 
 
+_TAR_OPTIONS = ('--mac-metadata', '--acls', '--xattrs')
+
+
+def _restore_command(archive):
+    return ['/usr/bin/tar', '-xpf', str(archive), *_TAR_OPTIONS]
+
+
 def _archive_and_restore(app, archive, directory):
     # Darwin bsdtar stores resource forks and Finder metadata via copyfile(3).
-    options = ['--mac-metadata', '--acls', '--xattrs']
-    restore = ['/usr/bin/tar', '-xpf', str(archive), *options]
+    restore = _restore_command(archive)
     with archive.open('xb') as stream:
-        subprocess.run(['/usr/bin/tar', '-cf', '-', *options, '-C', app.parent, app.name],
+        subprocess.run(['/usr/bin/tar', '-cf', '-', *_TAR_OPTIONS, '-C', app.parent, app.name],
                        stdout=stream, check=True)
         os.fsync(stream.fileno())
     subprocess.run(restore, cwd=directory, check=True)
@@ -262,6 +274,81 @@ def _backup_only():
         os.fsync(stream.fileno())
     pending.rename(backup / 'pair.json')
     print(f'Backup verified against before/after checks (not atomic): {backup}/pair.json')
+
+
+def _check_archive(archive, record, runtime):
+    command = _restore_command(archive)
+    require(record['extractAppInEmptyDirectory'] == command and
+            release._file_digest(archive) == record['appArchiveSHA256'], 'App archive metadata or digest mismatch')
+    # Darwin tar includes AppleDouble metadata alongside the bundle. Never run manifest argv.
+    seen = set()
+    with tarfile.open(archive, 'r:') as bundle:
+        for member in bundle:
+            path = Path(member.name)
+            require((path.is_relative_to(APP.name) or (member.name == '._' + APP.name and member.isfile())) and
+                    '..' not in path.parts and str(path) == member.name and path not in seen and
+                    (member.isdir() or member.isfile() or member.issym()) and not member.issparse(),
+                    f'Invalid App archive entry: {member.name!r}')
+            if member.issym():
+                target = Path(os.path.normpath(path.parent / member.linkname))
+                require(target.is_relative_to(APP.name), f'Unsafe App archive link: {path}')
+            seen.add(path)
+    with tempfile.TemporaryDirectory(dir='/private/tmp', prefix='mf-recovery-', suffix='.noindex') as directory:
+        subprocess.run(command, cwd=directory, check=True)
+        return _backup_pair(Path(directory).resolve() / APP.name, runtime, record['leaf'])
+
+
+def _check_recovery(manifest):
+    backup = manifest.parent
+    require(manifest.name == 'pair.json' and not any(
+        backup.is_relative_to(path) or path.is_relative_to(backup) for path in (APP, RUNTIME, *CONFIG.values())),
+        'Expected a separate backup pair.json')
+    record = json.loads(release._regular_file(manifest).read_bytes(), object_pairs_hook=release._unique_keys)
+    require(isinstance(record, dict) and record.get('mode') == 'backup-only', 'Expected backup-only manifest')
+    fields = {'mode', 'leaf', 'original', 'live', 'slots', 'originalIds', 'cliLinks', 'config'}
+    archived = 'appArchiveSHA256' in record
+    if archived:
+        fields.update(('appArchiveSHA256', 'extractAppInEmptyDirectory'))
+    require(set(record) == fields and record['live'] == [str(APP), str(RUNTIME)] and
+            isinstance(record['leaf'], str) and re.fullmatch('[0-9a-fA-F]{40}', record['leaf']),
+            'Incomplete or incompatible backup manifest')
+    ids = record['originalIds']
+    require(isinstance(ids, list) and len(ids) == 2 and all(
+        isinstance(pair, list) and len(pair) == 2 and all(type(n) is int and n >= 0 for n in pair)
+        for pair in ids), 'Invalid original identities')
+    links = record['cliLinks']
+    require(isinstance(links, dict) and set(links) == {str(HOME / '.local/bin' / name)
+            for name in ('macfoundry', 'ewctl')}, 'Invalid CLI link inventory')
+    runtime = release._directory(backup / RUNTIME.name)
+    for name, target in links.items():
+        if target is None:
+            continue
+        visited = set()
+        current = name
+        while current in links:
+            target = links[current]
+            require(current not in visited and isinstance(target, str) and target, f'Invalid CLI link: {name}')
+            visited.add(current)
+            current = os.path.normpath(Path(current).parent / target)
+        require(Path(current).is_relative_to(RUNTIME) and
+                (runtime / Path(current).relative_to(RUNTIME)).resolve(strict=True) == runtime / CLI,
+                f'Invalid CLI target: {name}')
+
+    app = backup / (APP.name + '.tar' if archived else APP.name)
+    require(record['slots'] == [str(app), str(runtime)], 'Backup slots mismatch')
+    expected = {manifest.name, app.name, runtime.name}
+    config = record['config']
+    require(isinstance(config, dict) and set(config) == set(CONFIG), 'Incomplete configuration inventory')
+    for name, source in CONFIG.items():
+        saved = snapshot(backup / name)
+        # JSON represents inventory tuples as arrays; distinguish booleans from integers.
+        require(digest(config[name]) == digest([str(source), saved]), f'Configuration mismatch: {name}')
+        if saved is not None:
+            expected.add(name)
+    require({path.name for path in backup.iterdir()} == expected, 'Unexpected or missing backup entries')
+    trees = _check_archive(app, record, runtime) if archived else _backup_pair(app, runtime, record['leaf'])
+    require(digest(trees) == record['original'], 'Backup pair digest mismatch')
+    print(f'Recovery preflight passed (backup only; nothing installed): {manifest}')
 
 
 def replace(candidate, original, proposed, leaf, config):
@@ -350,12 +437,15 @@ def main():
     parser.add_argument('release', type=Path, nargs='?')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--backup-only', action='store_true', help='Back up the installed pair without a release')
+    mode.add_argument('--check-recovery', type=Path, metavar='PAIR_JSON', help='Verify a backup without installing it')
     mode.add_argument('--apply', metavar='APPROVED_PAIR_SHA256', help='Replace only this approved pair')
     args = parser.parse_args()
-    if args.backup_only == (args.release is not None):
-        parser.error('Specify either --backup-only alone or a release directory')
+    if (args.backup_only or args.check_recovery is not None) == (args.release is not None):
+        parser.error('Specify --backup-only, --check-recovery PAIR_JSON or a release directory')
     require(sys.platform == 'darwin' and os.getuid() == os.geteuid() != 0 and Path.home() == HOME,
             'Requires a non-root macOS login user')
+    if args.check_recovery is not None:
+        return _check_recovery(args.check_recovery.absolute())
     require(not any(os.environ.get(prefix + key) for prefix in ('MF_', 'EW_')
                     for key in ('CLI_PATH', 'REPO_ROOT', 'STATE_DIR')), 'Runtime or state override is set')
     if not args.backup_only:
@@ -389,5 +479,5 @@ if __name__ == '__main__':
     try:
         main()
     except (OSError, ValueError, RuntimeError, SyntaxError, plistlib.InvalidFileException,
-            subprocess.SubprocessError) as exc:
+            tarfile.TarError, subprocess.SubprocessError) as exc:
         sys.exit(f'Manager replacement failed: {exc}')
