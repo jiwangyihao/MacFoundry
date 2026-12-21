@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import plistlib
 import pwd
+import shutil
 import signal
 import subprocess
 import sys
@@ -196,6 +197,25 @@ def _backup_pair(app, runtime, leaf):
     return check_pair(app, runtime, leaf, installed=True, require_finder=True)
 
 
+def _archive_app(backup, runtime, leaf, original, *, require_finder=False):
+    archive = backup / (APP.name + '.tar')
+    # Darwin bsdtar stores resource forks and Finder metadata via copyfile(3).
+    options = ['--mac-metadata', '--acls', '--xattrs']
+    restore = ['/usr/bin/tar', '-xpf', str(archive), *options]
+    with archive.open('xb') as stream:
+        subprocess.run(['/usr/bin/tar', '-cf', '-', *options, '-C', APP.parent, APP.name],
+                       stdout=stream, check=True)
+        os.fsync(stream.fileno())
+    with tempfile.TemporaryDirectory(dir=backup, suffix='.noindex') as directory:
+        subprocess.run(restore, cwd=directory, check=True)
+        restored = Path(directory) / APP.name
+        trees = (_backup_pair(restored, runtime, leaf) if require_finder else
+                 check_pair(restored, runtime, leaf, installed=True))
+        require(trees == original, 'Restored backup pair mismatch')
+    return {'slots': [str(archive), str(backup / RUNTIME.name)],
+            'appArchiveSHA256': release._file_digest(archive), 'extractAppInEmptyDirectory': restore}
+
+
 def _backup_only():
     live = (APP, RUNTIME)
     original_ids = [identity(release._directory(path)) for path in live]
@@ -212,14 +232,13 @@ def _backup_only():
     links = _cli_links()
     config = {name: snapshot(path) for name, path in CONFIG.items()}
     original = _backup_pair(*live, leaf)
-    slots = (backup / APP.name, backup / RUNTIME.name)
-    for source, slot in zip(live, slots):
-        copy(source, slot)
+    runtime = backup / RUNTIME.name
+    copy(RUNTIME, runtime)
+    recovery = _archive_app(backup, runtime, leaf, original, require_finder=True)
     for name, path in CONFIG.items():
         if config[name] is not None:
             copy(path, backup / name)
 
-    require(_backup_pair(*slots, leaf) == original, 'Backup pair mismatch')
     for name, expected in config.items():
         require(snapshot(backup / name) == expected, f'Configuration backup mismatch: {name}')
     require(_backup_pair(*live, leaf) == original, 'Installed pair changed during backup')
@@ -229,7 +248,7 @@ def _backup_only():
     require([identity(path) for path in live] == original_ids, 'Installation replaced during backup')
 
     record = {'mode': 'backup-only', 'leaf': leaf, 'original': digest(original),
-              'live': list(map(str, live)), 'slots': list(map(str, slots)), 'originalIds': original_ids,
+              'live': list(map(str, live)), **recovery, 'originalIds': original_ids,
               'cliLinks': links, 'config': {key: [str(path), config[key]] for key, path in CONFIG.items()}}
     pending = backup / 'pair.json.partial'
     with pending.open('x') as stream:
@@ -243,23 +262,40 @@ def _backup_only():
 def replace(candidate, original, proposed, leaf, config):
     live = (APP, RUNTIME)
     original_ids = [identity(path) for path in live]
-    # Same-volume private slots become the backups at the instant of exchange.
+    links = _cli_links()
     backup = Path(tempfile.mkdtemp(prefix='.mf-pair-', suffix='.noindex', dir=RUNTIME.parent))
     print(f'Recovery directory: {backup}', flush=True)
-    app_slot = Path(tempfile.mkdtemp(prefix='.mf-manager-', suffix='.noindex', dir=APP.parent))
-    slots = (app_slot / APP.name, backup / RUNTIME.name)
+    recovery = _archive_app(backup, RUNTIME, leaf, original)
     for name, path in CONFIG.items():
         if config[name] is not None:
             copy(path, backup / name)
             require(snapshot(backup / name) == config[name], f'Configuration backup mismatch: {name}')
+    record = {'leaf': leaf, 'original': digest(original), 'candidate': digest(proposed),
+              'live': list(map(str, live)), **recovery, 'originalIds': original_ids, 'cliLinks': links,
+              'config': {key: [str(path), config[key]] for key, path in CONFIG.items()}}
+    app_slot = Path(tempfile.mkdtemp(prefix='.mf-manager-', suffix='.noindex', dir=APP.parent))
+    slots = (app_slot / APP.name, backup / RUNTIME.name)
+    try:
+        _exchange(candidate, original, proposed, leaf, config, slots, record)
+    except BaseException:
+        # Never discard a possible original after an incomplete rollback.
+        if identity(APP) == original_ids[0]:
+            shutil.rmtree(app_slot)
+        raise
+    print(f'Pair installed and verified. Keep the recovery files listed in {backup}/pair.json')
+
+
+def _exchange(candidate, original, proposed, leaf, config, slots, record):
+    live = (APP, RUNTIME)
+    backup = slots[1].parent
+    original_ids = record['originalIds']
+    links = record['cliLinks']
     for source, slot in zip(candidate, slots):
         copy(source, slot)
     require(check_pair(*slots, leaf) == proposed, 'Staged pair changed')
     require(check_pair(*live, leaf, installed=True) == original, 'Installed pair changed')
-    record = {'leaf': leaf, 'original': digest(original), 'candidate': digest(proposed),
-              'live': list(map(str, live)), 'slots': list(map(str, slots)), 'originalIds': original_ids,
-              'config': {key: [str(path), config[key]] for key, path in CONFIG.items()}}
-    with (backup / 'pair.json').open('x') as stream:
+    pending = backup / 'pair.json.partial'
+    with pending.open('x') as stream:
         json.dump(record, stream, indent=2)
         stream.flush()
         os.fsync(stream.fileno())
@@ -270,6 +306,7 @@ def replace(candidate, original, proposed, leaf, config):
 
     idle()
     unchanged()
+    require(_cli_links() == links, 'CLI links changed before replacement')
     blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGHUP, signal.SIGTERM})
     try:
         for path, slot, expected in zip(live, slots, original_ids):
@@ -278,6 +315,8 @@ def replace(candidate, original, proposed, leaf, config):
         require(check_pair(*live, leaf) == proposed, 'Installed candidate mismatch')
         require(check_pair(*slots, leaf, installed=True) == original, 'Backup pair mismatch')
         unchanged()
+        require(_cli_links() == links, 'CLI links changed during replacement')
+        pending.rename(backup / 'pair.json')
     except BaseException as failure:
         errors = []
         for path, slot, expected in reversed(list(zip(live, slots, original_ids))):
@@ -292,9 +331,12 @@ def replace(candidate, original, proposed, leaf, config):
         require(check_pair(*live, leaf, installed=True) == original, f'Rollback mismatch; retain {backup}')
         print('Original App and runtime restored; configuration was not written.', file=sys.stderr)
         raise
+    else:
+        # The verified archive is now authoritative. Never swap back a partially
+        # removed bundle if cleanup fails, and defer termination until it finishes.
+        shutil.rmtree(slots[0].parent)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
-    print(f'Pair installed and verified. Keep both backup slots listed in {backup}/pair.json')
 
 
 def main():
