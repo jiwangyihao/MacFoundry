@@ -102,7 +102,7 @@ jobs:
       - name: Verify open-source hygiene
         run: python3 -m unittest discover -s Tests -p test_oss_hygiene.py -v
 
-      - name: Verify Manager leaf certificate requirement against a system signature
+      - name: Test leaf certificate requirement syntax against a system signature only
         shell: bash
         run: |
           set -euo pipefail
@@ -124,6 +124,9 @@ jobs:
           /usr/bin/codesign --verify --deep --strict "$wrong" "$binary" || status=$?
           test "$status" -eq 3
 
+      - name: Unpack the source archive and run both SDK check targets before native builds
+        run: python3 -m unittest -v Tests.test_packaging.ReleasePackagingTests.test_deterministic_tarball_checksums_symlink_and_contents
+
       - name: Build offline native modules and unsigned MacFoundry.app
         run: |
           make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer
@@ -133,7 +136,7 @@ jobs:
           make -C Modules/DockZeroSlot verify
           make -C Modules/WindowEnhancer verify
 
-      - name: Compile and link Manager with MF_READING_WIDTH without signing
+      - name: Link Manager with MF_READING_WIDTH and check reading width without AX or a signing identity
         run: |
           build_dir=$(mktemp -d "$RUNNER_TEMP/manager-link.XXXXXX")
           trap 'rm -rf "$build_dir"' EXIT
@@ -141,6 +144,9 @@ jobs:
           make -f Apps/MacFoundryApp/Makefile BUILD_DIR="$build_dir" \
             SWIFTC="xcrun --sdk macosx swiftc -Xlinker -no_adhoc_codesign" "$exe"
           test -x "$exe"
+          # arm64 requires a signature to execute the freshly linked binary.
+          /usr/bin/codesign --sign - --timestamp=none "$exe"
+          "$exe" --check-reading-width
 
       - name: Run macOS SDK v1 hooks, SwiftUI app, module toolchain, and DMG packaging tests
         env:
@@ -148,6 +154,7 @@ jobs:
         run: |
           make check-sdk check-sdk-v1-hooks
           make -C SDK/examples/reading_width test
+          make -C SDK/examples/dock_observer test
           python3 -m unittest -v Tests.test_manager_state
           python3 -m unittest discover -s Tests -p test_menubar_app.py -v
           python3 -m unittest discover -s Tests -p test_finder_sync.py -v
