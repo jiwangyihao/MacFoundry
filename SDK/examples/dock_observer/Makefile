@@ -1,11 +1,11 @@
-# make test runs the local host. On macOS place the selected fixture app(s)
-# beside it, then run build/dock-observer A, B or AB. No permission prompt.
+# On macOS, make test builds both fixture apps beside the host before A/B/AB.
 SDK_INCLUDE ?= ../../include
 HOST := build/dock-observer
 PLUGIN := build/DockObserver.bundle
 FLAGS := -O2 -Wall -Wextra -Werror -fvisibility=hidden -I"$(SDK_INCLUDE)"
 HEADERS := observer.h $(SDK_INCLUDE)/ew_module_sdk.h Makefile
-ifeq ($(shell uname -s),Darwin)
+OS := $(shell uname -s)
+ifeq ($(OS),Darwin)
   AX := dock.m
   LINK := -bundle -fobjc-arc -framework AppKit -framework ApplicationServices
 else
@@ -24,6 +24,10 @@ $(HOST): host.c $(HEADERS) $(PLUGIN)
 	$(CC) $(FLAGS) host.c $(DL) -o $@
 
 test: $(HOST)
+ifeq ($(OS),Darwin)
+	$(MAKE) -C ../../.. -f Verification/ZeroSlotFixture/build.mk \
+		ZSF_OUT=SDK/examples/dock_observer/build app app-b
+endif
 	$(HOST) A
 	$(HOST) B
 	$(HOST) AB
