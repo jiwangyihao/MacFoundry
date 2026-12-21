@@ -19,16 +19,52 @@ static NSNumber *MFReadingWidthDecimal(NSString *text) {
     return @(text.longLongValue);
 }
 
-// Do not release or reselect the window until the original width is confirmed.
-static BOOL applyWidth(id window, NSDictionary *selection, CGFloat width, const char *phase) {
+static BOOL checkState(BOOL initialized, NSDictionary *selection, CGFloat width, const char *challenge) {
+    char out[1024];
+    int rc = challenge ? ew_module_probe_v1(challenge, out, sizeof(out)) : ew_module_status_v1(out, sizeof(out));
+    if (rc != EW_OK) return NO;
+    NSData *data = [NSData dataWithBytes:out length:strlen(out)];
+    NSDictionary *state = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    NSArray *baseline = selection[@"baseline"];
+    if (![state isKindOfClass:NSDictionary.class] ||
+        ![state[@"sdkAbiVersion"] isEqual:@(EW_MODULE_SDK_ABI_VERSION)] ||
+        ![state[@"moduleId"] isEqual:@RW_MODULE] || ![state[@"modulePid"] isEqual:@(getpid())] ||
+        ![state[@"initialized"] isEqual:@(initialized)] || ![state[@"enabled"] isEqual:@(selection != nil)] ||
+        ![state[@"app"] isEqual:(selection[@"app"] ?: @"")] || ![state[@"pid"] isEqual:(selection[@"pid"] ?: @0)] ||
+        ![state[@"originalWidth"] isEqual:(baseline[3] ?: @0)] || ![state[@"width"] isEqual:@(width)] ||
+        (challenge && ![state[@"challenge"] isEqual:[NSString stringWithUTF8String:challenge]])) return NO;
+    if (!selection) printf("manager=%d %s %s\n", getpid(), challenge ? "probe" : "status", out);
+    return YES;
+}
+
+static BOOL startPlugin(void) {
+    const ew_module_manifest_v1_t *d = ew_module_descriptor_v1();
+    if (!ew_module_manifest_is_compatible_v1(d) || !d->module_id || strcmp(d->module_id, RW_MODULE) ||
+        !d->target_bundle_id || strcmp(d->target_bundle_id, RW_HOST) || d->capabilities != RW_CAPS) return NO;
+    NSString *exe = NSBundle.mainBundle.executablePath;
+    const ew_host_context_v1_t context = {EW_MODULE_SDK_ABI_VERSION, sizeof(context), getpid(), getuid(),
+                                         RW_HOST, exe.fileSystemRepresentation, RW_CAPS};
+    return exe.length && ew_module_init_v1(&context) == EW_OK;
+}
+
+static BOOL stopPlugin(void) {
+    int disabled = ew_module_disable_v1();
+    BOOL inactive = checkState(YES, nil, 0, NULL);
+    int unloaded = ew_module_unload_v1();
+    BOOL cleared = checkState(NO, nil, 0, NULL);
+    int shutdown = ew_module_shutdown_v1();
+    printf("manager=%d disable=%d unload=%d shutdown=%d\n", getpid(), disabled, unloaded, shutdown);
+    return disabled == EW_OK && inactive && unloaded == EW_OK && cleared && shutdown == EW_OK;
+}
+
+static BOOL confirmWidth(id window, CGFloat width, const char *phase) {
     CGRect frame;
-    BOOL ok = RWResize(window, selection, width) && RWFrame(window, &frame) && frame.size.width == width;
-    if (ok) {
-        printf("%s width=%g\n", phase, frame.size.width);
-    } else {
+    if (!RWFrame(window, &frame) || frame.size.width != width) {
         fprintf(stderr, "%s width=%g not confirmed\n", phase, width);
+        return NO;
     }
-    return ok;
+    printf("%s width=%g\n", phase, width);
+    return YES;
 }
 
 static BOOL adjust(id window, NSDictionary *selection) {
@@ -47,7 +83,10 @@ static BOOL adjust(id window, NSDictionary *selection) {
         if (!n) return !digits;
         if (ch == '\n') {
             if (!digits) return YES;
-            if (width < 480 || !applyWidth(window, selection, width, "adjusted")) return NO;
+            char update[32];
+            snprintf(update, sizeof(update), "{\"width\":%d}", width);
+            if (ew_module_configure_v1(update) != EW_OK || !checkState(YES, selection, width, NULL) ||
+                !confirmWidth(window, width, "adjusted")) return NO;
             digits = NO;
             width = 0;
         } else {
@@ -70,12 +109,24 @@ static BOOL signedManager(void) {
         SecCodeCopySigningInformation(image, kSecCSSigningInformation, &info) == errSecSuccess;
     if (valid) {
         NSDictionary *signature = CFBridgingRelease(info);
-        valid = [signature[(__bridge NSString *)kSecCodeInfoIdentifier] isEqual:@"com.macfoundry.Manager"] &&
+        valid = [signature[(__bridge NSString *)kSecCodeInfoIdentifier] isEqual:@RW_HOST] &&
                 [signature[(__bridge NSString *)kSecCodeInfoCertificates] count] > 0;
     }
     if (image) CFRelease(image);
     CFRelease(code);
     return valid;
+}
+
+int MFCheckReadingWidth(void) {
+    // Fixed inputs only: this entry point cannot select a window, even in an ad-hoc build.
+    if (!checkState(NO, nil, 0, NULL) || !startPlugin()) return 1;
+    // Missing selection fields are rejected before the plugin consults AX.
+    BOOL probed = checkState(YES, nil, 0, "reading-width");
+    int enabled = ew_module_enable_v1("{}");
+    int configured = ew_module_configure_v1("{}");
+    printf("manager=%d empty-enable=%d inactive-configure=%d\n", getpid(), enabled, configured);
+    BOOL stopped = stopPlugin();
+    return probed && enabled == EW_ERR_INVALID_ARG && configured == EW_ERR_NOT_INITIALIZED && stopped ? 0 : 1;
 }
 
 int MFReadingWidth(NSString *app) {
@@ -119,10 +170,17 @@ int MFReadingWidth(NSString *app) {
         sigaction(SIGHUP, &action, NULL) || signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("manager=%d app=%s pid=%d originalWidth=%g\n", getpid(), app.UTF8String, pid.intValue, original);
-    if (stopping) return 1;
-    BOOL ok = applyWidth(window, selection, width.doubleValue, "applied") && adjust(window, selection);
-    // Even an unconfirmed first write may have changed the window (AppKit clamping).
-    BOOL restored = applyWidth(window, selection, original, "restored");
+    NSData *data = [NSJSONSerialization dataWithJSONObject:selection options:0 error:NULL];
+    if (!data) return 1;
+    NSString *config = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!config.length || stopping || !startPlugin()) return 1;
+    BOOL ok = checkState(YES, nil, 0, "reading-width") && !stopping &&
+              ew_module_enable_v1(config.UTF8String) == EW_OK &&
+              checkState(YES, selection, width.doubleValue, NULL) &&
+              confirmWidth(window, width.doubleValue, "applied") && adjust(window, selection);
+    // Keep the original AX reference through teardown, even after a failed write.
+    BOOL stopped = stopPlugin();
+    BOOL restored = confirmWidth(window, original, "restored");
     if (!restored) fputs("Check the original window and restore its width manually.\n", stderr);
-    return ok && restored ? 0 : 1;
+    return ok && stopped && restored ? 0 : 1;
 }

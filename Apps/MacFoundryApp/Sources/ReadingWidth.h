@@ -6,3 +6,4 @@
 
 // Called only by an explicit Manager command, before the regular app starts.
 int MFReadingWidth(NSString * _Nonnull app);
+int MFCheckReadingWidth(void);

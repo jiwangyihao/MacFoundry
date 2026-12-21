@@ -94,13 +94,14 @@ $(APP_CONTENTS)/$(FINDER_EXE) $(UNSIGNED_CONTENTS)/$(FINDER_EXE): $(FINDER_SRC)/
 RW_DIR := $(REPO_ROOT)/SDK/examples/reading_width
 CLANG ?= xcrun --sdk macosx clang
 RW_HEADER := $(APP_DIR)/Sources/ReadingWidth.h
-RW_OBJECTS := $(BUILD_DIR)/ReadingWidth.o $(BUILD_DIR)/window.o
+RW_OBJECTS := $(BUILD_DIR)/ReadingWidth.o $(BUILD_DIR)/window.o $(BUILD_DIR)/plugin.o
 $(BUILD_DIR)/ReadingWidth.o: $(APP_DIR)/Sources/ReadingWidth.m $(RW_HEADER)
 $(BUILD_DIR)/window.o: $(RW_DIR)/window.m
+$(BUILD_DIR)/plugin.o: $(RW_DIR)/plugin.m
 $(RW_OBJECTS): $(RW_DIR)/window.h $(REPO_ROOT)/SDK/include/ew_module_sdk.h $(APP_DIR)/Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) -target $(ARCH)-apple-macosx$(MIN_MACOS) -O2 -fobjc-arc -Wall -Wextra \
-		-I"$(RW_DIR)" -I"$(REPO_ROOT)/SDK/include" -c "$(filter %.m,$^)" -o "$@"
+		-DMF_READING_WIDTH -I"$(RW_DIR)" -I"$(REPO_ROOT)/SDK/include" -c "$(filter %.m,$^)" -o "$@"
 
 $(APP_EXE): $(RW_OBJECTS) $(RW_HEADER)
 $(APP_EXE): SWIFT_FLAGS += -D MF_READING_WIDTH -import-objc-header "$(RW_HEADER)" $(RW_OBJECTS) -framework ApplicationServices -framework Security

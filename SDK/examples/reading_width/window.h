@@ -8,8 +8,12 @@
 #import <ApplicationServices/ApplicationServices.h>
 #include <ew_module_sdk.h>
 
+#ifdef MF_READING_WIDTH
+#define RW_HOST "com.macfoundry.Manager"
+#else
 #define RW_HOST "org.macfoundry.example.reading-width"
-#define RW_MODULE RW_HOST ".plugin"
+#endif
+#define RW_MODULE "org.macfoundry.example.reading-width.plugin"
 #define RW_CAPS (EW_CAP_OBSERVE | EW_CAP_HOOK_WINDOW)
 
 BOOL RWInteger(id number, int min, int max);

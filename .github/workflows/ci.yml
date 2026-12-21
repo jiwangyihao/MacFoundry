@@ -155,8 +155,17 @@ jobs:
             SWIFTC="xcrun --sdk macosx swiftc -Xlinker -no_adhoc_codesign" "$exe"
           test -x "$exe"
           # arm64 requires a signature to execute the freshly linked binary.
-          /usr/bin/codesign --sign - --timestamp=none "$exe"
+          /usr/bin/codesign --sign - --identifier com.macfoundry.Manager --timestamp=none "$exe"
           "$exe" --check-reading-width
+          # A matching identifier without a certificate must fail before AX.
+          for app in textedit preview; do
+            ext=txt
+            if [ "$app" = preview ]; then ext=pdf; fi
+            status=0
+            "$exe" "--reading-width-$app" "$$" "$build_dir/document.$ext" 760 2>"$build_dir/error" || status=$?
+            test "$status" -eq 1
+            grep -Fx 'Reading Width requires a certificate-signed Manager.' "$build_dir/error"
+          done
 
       - name: Run macOS SDK v1 hooks, SwiftUI app, module toolchain, and DMG packaging tests
         env:
