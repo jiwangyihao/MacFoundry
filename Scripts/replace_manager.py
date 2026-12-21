@@ -197,17 +197,22 @@ def _backup_pair(app, runtime, leaf):
     return check_pair(app, runtime, leaf, installed=True, require_finder=True)
 
 
-def _archive_app(backup, runtime, leaf, original, *, require_finder=False):
-    archive = backup / (APP.name + '.tar')
+def _archive_and_restore(app, archive, directory):
     # Darwin bsdtar stores resource forks and Finder metadata via copyfile(3).
     options = ['--mac-metadata', '--acls', '--xattrs']
     restore = ['/usr/bin/tar', '-xpf', str(archive), *options]
     with archive.open('xb') as stream:
-        subprocess.run(['/usr/bin/tar', '-cf', '-', *options, '-C', APP.parent, APP.name],
+        subprocess.run(['/usr/bin/tar', '-cf', '-', *options, '-C', app.parent, app.name],
                        stdout=stream, check=True)
         os.fsync(stream.fileno())
+    subprocess.run(restore, cwd=directory, check=True)
+    return restore
+
+
+def _archive_app(backup, runtime, leaf, original, *, require_finder=False):
+    archive = backup / (APP.name + '.tar')
     with tempfile.TemporaryDirectory(dir=backup, suffix='.noindex') as directory:
-        subprocess.run(restore, cwd=directory, check=True)
+        restore = _archive_and_restore(APP, archive, directory)
         restored = Path(directory) / APP.name
         trees = (_backup_pair(restored, runtime, leaf) if require_finder else
                  check_pair(restored, runtime, leaf, installed=True))
