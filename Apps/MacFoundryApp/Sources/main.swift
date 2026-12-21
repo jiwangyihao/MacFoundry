@@ -15,6 +15,10 @@ private func printUsage() {
       --help, -h                    Show this help text
     """
     print(text)
+    #if MF_READING_WIDTH
+    print("  --reading-width-textedit PID /absolute/document.txt WIDTH_PT (480-4096); blank Return restores")
+    print("  --reading-width-preview PID /absolute/document.pdf WIDTH_PT (480-4096); blank Return restores")
+    #endif
 }
 
 private func runResolveSelfTest(bridge: EwctlBridge = EwctlBridge()) -> Int32 {
@@ -97,6 +101,18 @@ private func runParserSelfTest(path: String) -> Int32 {
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
+if args.contains(where: { $0.hasPrefix("--reading-width") }) {
+    #if MF_READING_WIDTH
+    if args.first == "--reading-width-preview" {
+        exit(ReadingWidthPreview.run())
+    }
+    if args.first == "--reading-width-textedit" {
+        exit(MFReadingWidth("TextEdit"))
+    }
+    #endif
+    fputs("Expected a supported Reading Width command first in a signed Manager build.\n", stderr)
+    exit(2)
+}
 if args.contains(UIOnlySnapshot.flag) {
     guard let snapshot = UIOnlySnapshot(arguments: args) else {
         fputs("Expected --smoke-ui-only --smoke-snapshot <png> [--smoke-tab <tab>] [--smoke-report <json>]\n", stderr)

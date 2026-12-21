@@ -125,6 +125,7 @@ Path(sys.argv[sys.argv.index("-o") + 1]).write_text(json.dumps(sys.argv[1:]))
             'PYTHONPATH': os.pathsep.join([str(root), str(ROOT / 'Tests')]),
             'PYTHONDONTWRITEBYTECODE': '1', 'MAKEFLAGS': '-j', 'CODESIGN_IDENTITY': '',
             'BUILD_DIR': str(self.output), 'SWIFTC': f'"{sys.executable}" "{compiler}"',
+            'CLANG': f'"{sys.executable}" "{compiler}"',
             'ICONUTIL': f'"{sys.executable}" "{compiler}"',
         })
         env.start()
