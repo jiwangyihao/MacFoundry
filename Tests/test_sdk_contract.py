@@ -93,6 +93,24 @@ class SDKContractTests(unittest.TestCase):
         self.sign(native)
         return native, "arm64"
 
+    @unittest.skipUnless(sys.platform == "linux", "Native Linux shared objects")
+    def test_missing_required_exports_rejected_before_lifecycle(self):
+        with tempfile.TemporaryDirectory(prefix="ew-sdk-exports-") as tmpdir:
+            root = Path(tmpdir)
+            shutil.copy2(SDK_HEADER, root)
+            host, dylib = root / "host", root / "observer.so"
+            cc = ["cc", "-std=c11", *WARNINGS, "-D_GNU_SOURCE", "-pthread", f"-I{root}"]
+            self.command(*cc, HOST_SRC, "-ldl", "-o", host)
+            for symbol in sorted(SYMBOLS):
+                with self.subTest(missing=symbol):
+                    self.command(*cc, "-shared", "-fPIC", "-fvisibility=hidden",
+                                 f"-D{symbol}=omitted_export", EXAMPLE_SRC, "-ldl", "-o", dylib)
+                    result = subprocess.run([host, dylib, CHALLENGE], capture_output=True,
+                                            text=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stderr, f"missing required symbol: {symbol}\n")
+                    self.assertEqual(result.stdout, "")
+
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "Requires dlopen and RTLD_NOLOAD")
     def test_standalone_arm64e_build_signing_symbols_and_dlopen_lifecycle(self):
         with tempfile.TemporaryDirectory(prefix="ew-sdk-contract-") as tmpdir:

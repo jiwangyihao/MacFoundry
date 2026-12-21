@@ -53,6 +53,14 @@ typedef struct ew_module_manifest_v1 {
     const char *description;
 } ew_module_manifest_v1_t;
 
+/* A v1 producer may append fields. Check the fixed header before reading
+ * any metadata; consumers only require the original prefix through description. */
+static inline int ew_module_manifest_is_compatible_v1(const ew_module_manifest_v1_t *manifest) {
+    return manifest && manifest->abi_version == EW_MODULE_SDK_ABI_VERSION &&
+           manifest->struct_size >= offsetof(ew_module_manifest_v1_t, description) +
+                                    sizeof(manifest->description);
+}
+
 typedef struct ew_host_context_v1 {
     uint32_t abi_version;
     uint32_t struct_size;
