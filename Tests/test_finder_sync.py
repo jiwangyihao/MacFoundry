@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import plistlib
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -210,15 +211,10 @@ class FinderSyncCLITests(unittest.TestCase):
         self.assertEqual(payload["notificationObject"], "default")
 
 
-@unittest.skipUnless(sys.platform == "darwin", "Native Swift ModuleRoot compilation runs on macOS")
+@unittest.skipUnless(sys.platform == "darwin" or shutil.which("swiftc"), "Requires Swift compiler")
 class NativeFinderSyncModuleRootTests(unittest.TestCase):
     def test_module_root_swift_behavior(self):
-        src = (REPO_ROOT / "Apps/FinderSync/FinderSync.swift").read_text(encoding="utf-8")
-        marker = "@objc(MacFoundryFinderSync)"
-        prefix = src.split(marker, 1)[0]
-        harness = (
-            prefix
-            + r"""
+        self.run_swift(r"""
 let def = ModuleRoot.defaultModulesURL()
 assert(def.lastPathComponent == "modules", "default root must end with modules")
 assert(ModuleRoot(URL(fileURLWithPath: "/tmp/a/not-mod")) == nil, "must reject non-modules")
@@ -234,15 +230,112 @@ assert(root.badge(for: URL(fileURLWithPath: "/tmp/r118/Modules/demo/config.json"
 assert(root.badge(for: URL(fileURLWithPath: "/private/tmp/r118/Modules/demo/other.json")) == nil)
 assert(root.badge(for: URL(fileURLWithPath: "/private/tmp/r118/Modules/module.json")) == nil)
 assert(root.badge(for: URL(fileURLWithPath: "/private/tmp/r118/Modules/demo/sub/module.json")) == nil)
-print("MODULE_ROOT_OK")
-"""
-        )
+""")
+
+    def test_single_file_badge_visibility(self):
+        self.run_swift(r"""
+let state = BadgeState()
+let root = ModuleRoot(URL(fileURLWithPath: "/tmp/a/modules"))!
+state.setRoot(root)
+let module = URL(fileURLWithPath: "/tmp/a/modules/demo/module.json")
+let alias = URL(fileURLWithPath: "/private/tmp/a/modules/demo/module.json")
+let config = URL(fileURLWithPath: "/tmp/a/modules/demo/config.json")
+assert(state.request(module) == "module.json")
+assert(state.request(config) == "config.json")
+let hide = state.action(for: module)!
+let hidden = state.apply(hide)!
+assert(hidden.identifier == "" && hidden.url == module)
+assert(state.apply(hide) == nil)
+for _ in 0..<2 {
+    assert(state.request(module) == "")
+    assert(state.request(alias) == "")
+    assert(state.request(config) == "config.json")
+    var updates = [URL: String]()
+    state.refresh(state.observedURLs) { updates[$1] = $0 }
+    assert(updates == [module: "", alias: "", config: "config.json"])
+}
+let restore = state.action(for: alias)!
+let restored = state.apply(restore)!
+assert(restored.identifier == "module.json" && restored.url == module)
+assert(state.apply(restore) == nil)
+assert(state.request(module) == "module.json")
+assert(state.request(alias) == "module.json")
+assert(state.request(config) == "config.json")
+""")
+
+    def test_root_change_invalidates_badge_actions(self):
+        self.run_swift(r"""
+let state = BadgeState()
+let a = ModuleRoot(URL(fileURLWithPath: "/tmp/a/modules"))!
+let b = ModuleRoot(URL(fileURLWithPath: "/tmp/b/modules"))!
+let file = URL(fileURLWithPath: "/tmp/a/modules/demo/config.json")
+state.setRoot(a)
+let oldHide = state.action(for: file)!
+assert(state.apply(oldHide)?.identifier == "")
+let oldRestore = state.action(for: file)!
+state.setRoot(a)
+assert(state.request(file) == "")
+state.setRoot(b)
+assert(state.observedURLs.isEmpty)
+assert(state.request(file) == nil && state.action(for: file) == nil)
+state.setRoot(a)
+assert(state.request(file) == "config.json")
+assert(state.apply(oldHide) == nil)
+assert(state.request(file) == "config.json")
+assert(state.apply(state.action(for: file)!)?.identifier == "")
+assert(state.apply(oldRestore) == nil)
+assert(state.request(file) == "")
+assert(state.apply(state.action(for: file)!)?.identifier == "config.json")
+""")
+
+    def test_menu_snapshot_requires_matching_single_selection(self):
+        self.run_swift(r"""
+let state = BadgeState()
+let root = ModuleRoot(URL(fileURLWithPath: "/tmp/a/modules"))!
+state.setRoot(root)
+let file = URL(fileURLWithPath: "/tmp/a/modules/demo/module.json")
+let alias = URL(fileURLWithPath: "/private/tmp/a/modules/demo/module.json")
+let other = URL(fileURLWithPath: "/tmp/a/modules/demo/config.json")
+assert(state.prepareMenu(for: [file, other]) == nil)
+let stale = state.prepareMenu(for: [file])!
+let current = state.prepareMenu(for: [file])!
+assert(current.hide)
+assert(state.applyMenu(tag: stale.tag, hide: true, selection: [file]) == nil)
+assert(state.applyMenu(tag: nil, hide: true, selection: [file]) == nil)
+let hidden = state.applyMenu(tag: current.tag, hide: true, selection: [alias])!
+assert(hidden.identifier == "" && hidden.url == file)
+let restore = state.prepareMenu(for: [alias])!
+assert(!restore.hide)
+let restored = state.applyMenu(tag: restore.tag, hide: false, selection: [file])!
+assert(restored.identifier == "module.json" && restored.url == file)
+let selections: [[URL]?] = [nil, [], [other], [file, other], [URL(fileURLWithPath: file.path, isDirectory: true)]]
+for selection in selections {
+    let item = state.prepareMenu(for: [file])!
+    assert(state.applyMenu(tag: item.tag, hide: true, selection: selection) == nil)
+    assert(state.applyMenu(tag: item.tag, hide: true, selection: [file]) == nil)
+}
+let wrongIntent = state.prepareMenu(for: [file])!
+assert(state.applyMenu(tag: wrongIntent.tag, hide: false, selection: [file]) == nil)
+assert(state.applyMenu(tag: wrongIntent.tag, hide: true, selection: [file]) == nil)
+let dismissed = state.prepareMenu(for: [file])!
+state.invalidateMenu()
+assert(state.applyMenu(tag: dismissed.tag, hide: true, selection: [file]) == nil)
+let old = state.prepareMenu(for: [file])!
+state.setRoot(nil)
+state.setRoot(root)
+assert(state.applyMenu(tag: old.tag, hide: true, selection: [file]) == nil)
+assert(state.request(file) == "module.json")
+""")
+
+    def run_swift(self, body):
+        source = REPO_ROOT / "Apps/FinderSync/FinderSync.swift"
+        compiler = ["xcrun", "--sdk", "macosx", "swiftc"] if sys.platform == "darwin" else ["swiftc"]
         with tempfile.TemporaryDirectory(prefix="mf-fs-swift-") as td:
-            harness_path = Path(td) / "test_root.swift"
+            harness_path = Path(td) / "main.swift"
             bin_path = Path(td) / "test_root"
-            harness_path.write_text(harness, encoding="utf-8")
+            harness_path.write_text("import Foundation\n" + body, encoding="utf-8")
             comp = subprocess.run(
-                ["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", str(harness_path), "-o", str(bin_path)],
+                [*compiler, "-swift-version", "5", str(source), str(harness_path), "-o", str(bin_path)],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -250,7 +343,6 @@ print("MODULE_ROOT_OK")
             self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
             run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertIn("MODULE_ROOT_OK", run.stdout)
 
 
 if __name__ == "__main__":

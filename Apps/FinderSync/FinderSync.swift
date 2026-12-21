@@ -1,7 +1,12 @@
+import Foundation
+#if canImport(Darwin)
 import AppKit
 import Darwin
 import FinderSync
 import os
+#else
+import Glibc
+#endif
 
 /// Finder supplies the visible URLs. Never enumerate the tree, open a module,
 /// or infer its trust, installation or activation state from a file name.
@@ -54,6 +59,108 @@ struct ModuleRoot: Equatable {
     }
 }
 
+final class BadgeState {
+    private(set) var root: ModuleRoot?
+
+    struct Action {
+        let url: URL
+        let hide: Bool
+        let generation: UInt
+    }
+
+    // Match aliases such as /tmp and /private/tmp, but update Finder's original URL.
+    private var hiddenURLs: [String: URL] = [:]
+    private var rootGeneration: UInt = 0
+
+    private var menuTag = 0
+    private var pendingAction: Action?
+
+    func invalidateMenu() {
+        pendingAction = nil
+    }
+
+    func prepareMenu(for selection: [URL]) -> (hide: Bool, tag: Int)? {
+        guard selection.count == 1, let action = action(for: selection[0]) else { return nil }
+        menuTag &+= 1
+        pendingAction = action
+        return (action.hide, menuTag)
+    }
+
+    func applyMenu(tag: Int?, hide: Bool, selection: @autoclosure () -> [URL]?) -> (identifier: String, url: URL)? {
+        // A delayed callback must not consume a newer menu's snapshot.
+        guard let action = pendingAction, tag == menuTag else { return nil }
+        pendingAction = nil
+        guard action.hide == hide, let selected = selection(), selected.count == 1,
+              root?.badge(for: selected[0]) != nil,
+              ModuleRoot.canonicalFileURL(selected[0]).path == ModuleRoot.canonicalFileURL(action.url).path else { return nil }
+        return apply(action)
+    }
+
+    private func visibleBadge(for url: URL) -> String? {
+        guard let badge = root?.badge(for: url) else { return nil }
+        if !hiddenURLs.isEmpty, hiddenURLs[ModuleRoot.canonicalFileURL(url).path] != nil {
+            return ""
+        }
+        return badge
+    }
+
+    private(set) var observedURLs: Set<URL> = []
+
+    func setRoot(_ newRoot: ModuleRoot?) {
+        observedURLs.removeAll()
+        if newRoot != root {
+            rootGeneration &+= 1
+            hiddenURLs.removeAll()
+        }
+        root = newRoot
+    }
+
+    func endObserving(_ url: URL) {
+        let prefix = ModuleRoot.canonicalFileURL(url).path
+        let boundary = prefix == "/" ? "/" : prefix + "/"
+        observedURLs = observedURLs.filter {
+            let p = ModuleRoot.canonicalFileURL($0).path
+            return !(p == prefix || p.hasPrefix(boundary))
+        }
+    }
+
+    func request(_ url: URL) -> String? {
+        guard let badge = visibleBadge(for: url) else {
+            observedURLs.remove(url)
+            return nil
+        }
+        observedURLs.insert(url)
+        return badge
+    }
+
+    func action(for url: URL) -> Action? {
+        guard root?.badge(for: url) != nil else { return nil }
+        let hide = hiddenURLs[ModuleRoot.canonicalFileURL(url).path] == nil
+        return Action(url: url, hide: hide, generation: rootGeneration)
+    }
+
+    func apply(_ action: Action) -> (identifier: String, url: URL)? {
+        guard action.generation == rootGeneration,
+              let badge = root?.badge(for: action.url) else { return nil }
+        let key = ModuleRoot.canonicalFileURL(action.url).path
+        if action.hide {
+            guard hiddenURLs[key] == nil else { return nil }
+            hiddenURLs[key] = action.url
+            return ("", action.url)
+        }
+        guard let original = hiddenURLs.removeValue(forKey: key) else { return nil }
+        observedURLs.insert(original)
+        return (badge, original)
+    }
+
+    func refresh(_ known: Set<URL>, update: (String, URL) -> Void) {
+        for url in known {
+            update(visibleBadge(for: url) ?? "", url)
+        }
+    }
+}
+
+#if canImport(FinderSync)
 @objc(MacFoundryFinderSync)
 final class MacFoundryFinderSync: FIFinderSync, NSOpenSavePanelDelegate {
     private static let rootPathKey = "modulesDirectoryPath"
@@ -63,14 +170,14 @@ final class MacFoundryFinderSync: FIFinderSync, NSOpenSavePanelDelegate {
 
     private let logger = Logger(subsystem: "com.macfoundry.Manager.FinderSync", category: "FinderSync")
     private let controller = FIFinderSyncController.default()
-    private var root: ModuleRoot?
-    private var observedURLs: Set<URL> = []
+    private let badgeState = BadgeState()
+    private var root: ModuleRoot? { badgeState.root }
 
     override init() {
         super.init()
         registerBadge("module.json", label: "Module manifest", symbol: "doc.text.fill", color: .systemOrange)
         registerBadge("config.json", label: "Module configuration", symbol: "gearshape.fill", color: .systemBlue)
-        root = loadConfiguredRoot()
+        badgeState.setRoot(loadConfiguredRoot())
         controller.directoryURLs = root.map { [$0.url] } ?? []
         logger.notice("init monitoredRoot=\(self.root?.url.path ?? "none", privacy: .public)")
         DistributedNotificationCenter.default().addObserver(
@@ -197,22 +304,15 @@ final class MacFoundryFinderSync: FIFinderSync, NSOpenSavePanelDelegate {
     }
 
     override func endObservingDirectory(at url: URL) {
-        let prefix = ModuleRoot.canonicalFileURL(url).path
-        let boundary = prefix == "/" ? "/" : prefix + "/"
-        observedURLs = observedURLs.filter {
-            let p = ModuleRoot.canonicalFileURL($0).path
-            return !(p == prefix || p.hasPrefix(boundary))
-        }
+        badgeState.endObserving(url)
         logger.notice("endObservingDirectory url=\(url.path, privacy: .public)")
     }
 
     override func requestBadgeIdentifier(for url: URL) {
-        if let badge = root?.badge(for: url) {
-            observedURLs.insert(url)
+        if let badge = badgeState.request(url) {
             controller.setBadgeIdentifier(badge, for: url)
             logger.notice("requestBadgeIdentifier badge=\(badge, privacy: .public) url=\(url.path, privacy: .public)")
         } else {
-            observedURLs.remove(url)
             controller.setBadgeIdentifier("", for: url)
         }
     }
@@ -224,6 +324,7 @@ final class MacFoundryFinderSync: FIFinderSync, NSOpenSavePanelDelegate {
     }
 
     override func menu(for menuKind: FIMenuKind) -> NSMenu? {
+        badgeState.invalidateMenu()
         switch menuKind {
         case .toolbarItemMenu:
             let menu = NSMenu()
@@ -270,6 +371,15 @@ final class MacFoundryFinderSync: FIFinderSync, NSOpenSavePanelDelegate {
                 item.isEnabled = false
                 menu.addItem(item)
             }
+            if let action = badgeState.prepareMenu(for: selected) {
+                let item = menu.addItem(
+                    withTitle: action.hide ? "MacFoundry: Temporarily Hide Badge" : "MacFoundry: Restore Badge",
+                    action: action.hide ? #selector(hideBadge(_:)) : #selector(restoreBadge(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.tag = action.tag
+            }
             menu.addItem(withTitle: "MacFoundry: Copy Path", action: #selector(copySelectedPaths), keyEquivalent: "")
             menu.addItem(withTitle: "MacFoundry: Refresh Module Badges", action: #selector(refreshBadges), keyEquivalent: "")
             return menu
@@ -312,13 +422,26 @@ final class MacFoundryFinderSync: FIFinderSync, NSOpenSavePanelDelegate {
         setRoot(nil, disableMonitoring: true, persistExplicitPath: false)
     }
 
+    @objc private func hideBadge(_ sender: NSMenuItem?) {
+        changeBadgeVisibility(sender, hide: true)
+    }
+
+    @objc private func restoreBadge(_ sender: NSMenuItem?) {
+        changeBadgeVisibility(sender, hide: false)
+    }
+
+    private func changeBadgeVisibility(_ sender: NSMenuItem?, hide: Bool) {
+        guard let update = badgeState.applyMenu(tag: sender?.tag, hide: hide, selection: controller.selectedItemURLs()) else { return }
+        controller.setBadgeIdentifier(update.identifier, for: update.url)
+    }
+
     @objc private func refreshBadges() {
         guard let root else { return }
-        let known = observedURLs
+        let known = badgeState.observedURLs
         controller.directoryURLs = []
         controller.directoryURLs = [root.url]
-        for url in known {
-            controller.setBadgeIdentifier(root.badge(for: url) ?? "", for: url)
+        badgeState.refresh(known) { identifier, url in
+            controller.setBadgeIdentifier(identifier, for: url)
         }
         logger.notice("refreshBadges root=\(root.url.path, privacy: .public) knownCount=\(known.count, privacy: .public)")
     }
@@ -365,13 +488,12 @@ final class MacFoundryFinderSync: FIFinderSync, NSOpenSavePanelDelegate {
     }
 
     private func setRoot(_ newRoot: ModuleRoot?, disableMonitoring: Bool, persistExplicitPath: Bool) {
-        for url in observedURLs {
+        for url in badgeState.observedURLs {
             controller.setBadgeIdentifier("", for: url)
         }
-        observedURLs.removeAll()
 
         let effectiveRoot = disableMonitoring ? nil : newRoot
-        root = effectiveRoot
+        badgeState.setRoot(effectiveRoot)
         // Only the URL path is needed for registration and name matching. No
         // security-scoped bookmark or persistent file-read grant is retained.
         let defaults = UserDefaults.standard
@@ -396,3 +518,4 @@ final class MacFoundryFinderSync: FIFinderSync, NSOpenSavePanelDelegate {
         logger.notice("setRoot disabled=\(disableMonitoring, privacy: .public) root=\(effectiveRoot?.url.path ?? "none", privacy: .public)")
     }
 }
+#endif
