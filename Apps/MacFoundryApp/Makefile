@@ -42,6 +42,7 @@ SOURCES := \
 	$(APP_DIR)/Sources/ActivityLogsView.swift \
 	$(APP_DIR)/Sources/MainWorkbenchView.swift \
 	$(APP_DIR)/Sources/AppDelegate.swift \
+	$(APP_DIR)/Sources/ReadingWidthPreview.swift \
 	$(APP_DIR)/Sources/main.swift
 
 .PHONY: all app unsigned _bundle verify-sign check-signing-identity clean FORCE_CATALOG
@@ -83,6 +84,21 @@ $(APP_CONTENTS)/$(FINDER_INFO) $(UNSIGNED_CONTENTS)/$(FINDER_INFO): $(FINDER_SRC
 $(APP_CONTENTS)/$(FINDER_EXE) $(UNSIGNED_CONTENTS)/$(FINDER_EXE): $(FINDER_SRC)/FinderSync.swift
 	@mkdir -p "$(@D)"
 	$(SWIFTC) $(SWIFT_FLAGS) -application-extension -parse-as-library -framework FinderSync -framework AppKit -Xlinker -e -Xlinker _NSExtensionMain "$<" -o "$@"
+
+# Only the certificate-signing path includes the in-process AX controller.
+RW_DIR := $(REPO_ROOT)/SDK/examples/reading_width
+CLANG ?= xcrun --sdk macosx clang
+RW_HEADER := $(APP_DIR)/Sources/ReadingWidth.h
+RW_OBJECTS := $(BUILD_DIR)/ReadingWidth.o $(BUILD_DIR)/window.o
+$(BUILD_DIR)/ReadingWidth.o: $(APP_DIR)/Sources/ReadingWidth.m $(RW_HEADER)
+$(BUILD_DIR)/window.o: $(RW_DIR)/window.m
+$(RW_OBJECTS): $(RW_DIR)/window.h $(REPO_ROOT)/SDK/include/ew_module_sdk.h $(APP_DIR)/Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) -target $(ARCH)-apple-macosx$(MIN_MACOS) -O2 -fobjc-arc -Wall -Wextra \
+		-I"$(RW_DIR)" -I"$(REPO_ROOT)/SDK/include" -c "$(filter %.m,$^)" -o "$@"
+
+$(APP_EXE): $(RW_OBJECTS) $(RW_HEADER)
+$(APP_EXE): SWIFT_FLAGS += -D MF_READING_WIDTH -import-objc-header "$(RW_HEADER)" $(RW_OBJECTS) -framework ApplicationServices -framework Security
 
 # The arm64 linker otherwise emits an implicit ad-hoc signature.
 $(UNSIGNED_CONTENTS)/MacOS/MacFoundry $(UNSIGNED_CONTENTS)/$(FINDER_EXE): SWIFT_FLAGS += -Xlinker -no_adhoc_codesign
