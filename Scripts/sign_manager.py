@@ -54,11 +54,16 @@ def _manager_bundle(app):
     return app
 
 
-def _verify_code(app, identifier, run):
-    verified = run(['/usr/bin/codesign', '--verify', '--deep', '--strict', f'-R=identifier "{identifier}"', str(app)],
+def _verify_code(app, identifier, run, fingerprint=None):
+    requirement = f'identifier "{identifier}"'
+    if fingerprint is not None:
+        if not re.fullmatch(r'[0-9A-Fa-f]{40}', fingerprint):
+            raise SigningError('Read-only identity verification requires a 40-hex leaf certificate fingerprint')
+        requirement += f' and certificate leaf = H"{fingerprint.upper()}"'
+    verified = run(['/usr/bin/codesign', '--verify', '--deep', '--strict', f'-R={requirement}', str(app)],
                    capture_output=True, text=True, timeout=15)
     if verified.returncode:
-        raise SigningError(verified.stderr.strip() or f'Strict {identifier} signature verification failed')
+        raise SigningError(f'Strict signature verification failed for {app}: {verified.stderr.strip() or requirement}')
     result = run(['/usr/bin/codesign', '--display', '--requirements', '-', '--verbose=4', str(app)],
                  capture_output=True, text=True, timeout=10)
     output = result.stdout + result.stderr
@@ -74,11 +79,20 @@ def _verify_code(app, identifier, run):
     return output
 
 
-def verify_manager(app, run=subprocess.run):
+def verify_manager(app, run=subprocess.run, *, fingerprint=None):
     """Read-only: no identity selection, certificate extraction, building, signing or writes."""
     app = _manager_bundle(app)
-    _verify_code(app / FINDER_PATH, FINDER_ID, run)
-    return _verify_code(app, MANAGER_ID, run)
+    _verify_code(app / FINDER_PATH, FINDER_ID, run, fingerprint)
+    return _verify_code(app, MANAGER_ID, run, fingerprint)
+
+
+def _verify_installed(installed, candidate, fingerprint, run):
+    # The installed Manager may predate Finder Sync. Its host is the reference.
+    if not fingerprint:
+        raise SigningError('Installed Manager comparison requires an explicit leaf certificate fingerprint')
+    if installed.resolve() == candidate.resolve():
+        raise SigningError('Installed Manager and candidate must be distinct bundles')
+    _verify_code(installed, MANAGER_ID, run, fingerprint)
 
 
 def _leaf_identity(app, run):
@@ -110,8 +124,10 @@ def _sign(app, identifier, fingerprint, run):
         raise SigningError(result.stderr.strip() or f'{identifier} certificate signing failed')
 
 
-def sign_manager(app, identity, run=subprocess.run, *, build=False):
+def sign_manager(app, identity, run=subprocess.run, *, build=False, installed=None):
     fingerprint = resolve_identity(identity, run)
+    if installed is not None:
+        _verify_installed(installed, app, fingerprint, run)
     if build:
         # Keep the verified fingerprint local to this build, including parallel makes.
         makefile = Path(__file__).resolve().parents[1] / 'Apps/MacFoundryApp/Makefile'
@@ -125,7 +141,7 @@ def sign_manager(app, identity, run=subprocess.run, *, build=False):
         if current:
             return 'Manager signature unchanged: content and selected certificate are current.\n' + current
     _sign(app, MANAGER_ID, fingerprint, run)
-    return verify_manager(app, run)
+    return verify_manager(app, run, fingerprint=fingerprint)
 
 
 def main(argv=None):
@@ -136,17 +152,26 @@ def main(argv=None):
     mode.add_argument('--verify', action='store_true', help='Only verify an existing Manager signature and actual designated requirement')
     mode.add_argument('--build-dir', type=Path, help='Build the Manager here after identity selection, then sign if needed')
     parser.add_argument('--app', type=Path)
+    parser.add_argument('--installed-app', type=Path, help='Compare against the installed Manager host; --verify requires a SHA-1 fingerprint in --identity')
     args = parser.parse_args(argv)
     try:
         if args.check:
+            if args.installed_app is not None:
+                parser.error('--installed-app requires a candidate bundle')
             resolve_identity(args.identity)
             return 0
-        if args.build_dir is not None:
-            print(sign_manager(args.build_dir / 'MacFoundry.app', args.identity, build=True), end='')
-            return 0
-        if args.app is None:
+        app = args.build_dir / 'MacFoundry.app' if args.build_dir is not None else args.app
+        if app is None:
             parser.error('--app is required to sign or verify an existing bundle')
-        print(verify_manager(args.app) if args.verify else sign_manager(args.app, args.identity), end='')
+        if args.verify:
+            if args.installed_app is not None:
+                _verify_installed(args.installed_app, app, args.identity, subprocess.run)
+            result = verify_manager(app, fingerprint=args.identity)
+        else:
+            result = sign_manager(app, args.identity, build=args.build_dir is not None, installed=args.installed_app)
+        if args.installed_app is not None:
+            print('Manager and Finder Sync match the installed Manager leaf certificate.')
+        print(result, end='')
         return 0
     except (SigningError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'Manager signing/verification failed: {exc}', file=sys.stderr)

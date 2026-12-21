@@ -27,6 +27,8 @@ ARCH ?= $(shell uname -m)
 MIN_MACOS ?= 14.0
 SWIFTC ?= xcrun --sdk macosx swiftc
 export CODESIGN_IDENTITY
+export INSTALLED_MANAGER_APP
+REFERENCE_ARGS = $(if $(INSTALLED_MANAGER_APP),--installed-app "$$INSTALLED_MANAGER_APP")
 SWIFT_FLAGS := -swift-version 5 -target $(ARCH)-apple-macosx$(MIN_MACOS) -O
 
 SOURCES := \
@@ -49,7 +51,7 @@ SOURCES := \
 all: app
 
 app:
-	@python3 "$(REPO_ROOT)/Scripts/sign_manager.py" --identity "$$CODESIGN_IDENTITY" --build-dir "$(BUILD_DIR)"
+	@python3 "$(REPO_ROOT)/Scripts/sign_manager.py" --identity "$$CODESIGN_IDENTITY" --build-dir "$(BUILD_DIR)" $(REFERENCE_ARGS)
 
 # The signer requests the bundle only after resolving the selected identity.
 _bundle: $(APP_EXE) $(APP_PLIST) $(APP_CATALOG) $(addprefix $(APP_CONTENTS)/,$(FINDER_FILES))
@@ -108,7 +110,7 @@ $(APP_EXE) $(UNSIGNED_CONTENTS)/MacOS/MacFoundry: $(SOURCES)
 
 
 verify-sign:
-	python3 "$(REPO_ROOT)/Scripts/sign_manager.py" --verify --app "$(APP_BUNDLE)"
+	python3 "$(REPO_ROOT)/Scripts/sign_manager.py" --verify --app "$(APP_BUNDLE)" $(REFERENCE_ARGS) $(if $(INSTALLED_MANAGER_APP),--identity "$$CODESIGN_IDENTITY")
 
 clean:
 	rm -rf "$(BUILD_DIR)"
