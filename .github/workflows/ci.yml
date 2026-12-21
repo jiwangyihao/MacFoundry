@@ -131,10 +131,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 Packaging/package_sdk_examples.py
+          kit=$(python3 Packaging/package_sdk_examples.py)
           kit_dir=$(mktemp -d "$RUNNER_TEMP/sdk-examples.XXXXXX")
           trap 'rm -rf "$kit_dir"' EXIT
-          tar -xzf build/MacFoundry-SDK-Examples-0.7.2-8.tar.gz -C "$kit_dir"
+          tar -xzf "$kit" -C "$kit_dir"
           make -C "$kit_dir/SDK/examples/reading_width" test
           make -C "$kit_dir/SDK/examples/dock_observer" test
 

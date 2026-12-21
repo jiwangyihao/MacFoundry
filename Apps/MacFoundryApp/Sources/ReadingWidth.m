@@ -117,16 +117,32 @@ static BOOL signedManager(void) {
     return valid;
 }
 
+static BOOL checkSelections(void) {
+    NSMutableDictionary *target = [@{@"app": @"TextEdit", @"pid": @12, @"width": @760,
+                                     @"path": @"/notes.txt"} mutableCopy];
+    BOOL textEditTXT = RWValidSelection(target);
+    target[@"app"] = @"Preview";
+    BOOL previewTXT = RWValidSelection(target);
+    target[@"path"] = @"/book.pdf";
+    BOOL previewPDF = RWValidSelection(target);
+    target[@"app"] = @"TextEdit";
+    BOOL textEditPDF = RWValidSelection(target);
+    printf("manager=%d selection TextEdit.txt=%d Preview.pdf=%d TextEdit.pdf=%d Preview.txt=%d\n",
+           getpid(), textEditTXT, previewPDF, textEditPDF, previewTXT);
+    return textEditTXT && previewPDF && !textEditPDF && !previewTXT;
+}
+
 int MFCheckReadingWidth(void) {
     // Fixed inputs only: this entry point cannot select a window, even in an ad-hoc build.
     if (!checkState(NO, nil, 0, NULL) || !startPlugin()) return 1;
+    BOOL selections = checkSelections();
     // Missing selection fields are rejected before the plugin consults AX.
     BOOL probed = checkState(YES, nil, 0, "reading-width");
     int enabled = ew_module_enable_v1("{}");
     int configured = ew_module_configure_v1("{}");
     printf("manager=%d empty-enable=%d inactive-configure=%d\n", getpid(), enabled, configured);
     BOOL stopped = stopPlugin();
-    return probed && enabled == EW_ERR_INVALID_ARG && configured == EW_ERR_NOT_INITIALIZED && stopped ? 0 : 1;
+    return selections && probed && enabled == EW_ERR_INVALID_ARG && configured == EW_ERR_NOT_INITIALIZED && stopped ? 0 : 1;
 }
 
 int MFReadingWidth(NSString *app) {
