@@ -127,6 +127,16 @@ jobs:
       - name: Unpack the source archive and run both SDK check targets before native builds
         run: python3 -m unittest -v Tests.test_packaging.ReleasePackagingTests.test_deterministic_tarball_checksums_symlink_and_contents
 
+      - name: Test the unpacked Reading Width source kit (ABI lifecycle, TextEdit and Preview)
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C SDK/examples/reading_width source-kit
+          kit_dir=$(mktemp -d "$RUNNER_TEMP/reading-width.XXXXXX")
+          trap 'rm -rf "$kit_dir"' EXIT
+          tar -xzf SDK/examples/reading_width/build/reading-width-source.tar.gz -C "$kit_dir"
+          make -C "$kit_dir/SDK/examples/reading_width" test
+
       - name: Build offline native modules and unsigned MacFoundry.app
         run: |
           make catalog preflight dock-observer sdk-example sdk-swift-example dock-zero-slot window-enhancer
