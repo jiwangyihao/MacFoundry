@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ModuleInstancesView: View {
     let approval: ModuleApprovalCoverage
+    let snapshotStale: Bool
     let onApproveTarget: (String) async -> Void
 
     var body: some View {
@@ -43,9 +44,10 @@ struct ModuleInstancesView: View {
                 Text("PID \(String(pid)) · Started \(instance.processStart ?? "unknown")")
                     .monospacedDigit()
             } else {
-                Text(instance.state == "host_absent" ? "Host not running" : "No process identity")
+                Text(instance.state == "host_absent" ? "Reported: host absent" : "No process identity")
             }
-            Text("\(approval.receiptLabel(instance)) · Reported: \(instance.approved ? "approved" : "not approved") · Hooks \(instance.activeHooks) · Config \(instance.configVersion.map(String.init) ?? "—")")
+            Text(approval.currentReceiptLabel(instance, snapshotStale: snapshotStale))
+            Text("Reported: \(instance.approved ? "approved" : "not approved") · Hooks \(instance.activeHooks) · Config \(instance.configVersion.map(String.init) ?? "—")")
                 .foregroundStyle(.secondary)
             if let message = instance.lastError, !message.isEmpty {
                 Text(message).foregroundStyle(.red).textSelection(.enabled)

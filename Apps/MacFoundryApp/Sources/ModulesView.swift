@@ -183,7 +183,7 @@ struct ModulesView: View {
                 }
             }
             if !mod.isDockModule {
-                ModuleInstancesView(approval: approval, onApproveTarget: { target in
+                ModuleInstancesView(approval: approval, snapshotStale: store.isStale, onApproveTarget: { target in
                     store.pendingApprovalTarget = target
                     store.pendingApprovalModule = mod
                 })
