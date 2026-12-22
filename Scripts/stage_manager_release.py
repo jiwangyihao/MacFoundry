@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage an existing signed Manager/Finder Sync 0.7.2 (8) without rebuilding or signing.
+"""Stage an existing signed Manager/Finder Sync without rebuilding or signing.
 
 The default output contains only MacFoundry.app, not an installable replacement
 pair. Supply the full --cli-sdk from build_production_runtime.py to stage a pair.
@@ -18,8 +18,8 @@ import replace_manager as manager
 import sign_manager as signing
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = 'v0.7.2'
-BUILD = '8'
+VERSION = 'v' + (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+BUILD = '9'
 
 
 def check_inputs(app, cli_sdk, fingerprint):
@@ -28,7 +28,7 @@ def check_inputs(app, cli_sdk, fingerprint):
     resources = ROOT / 'Apps/MacFoundryApp/Resources'
     finder = plistlib.loads((ROOT / 'Apps/FinderSync/Info.plist').read_bytes())
     if host.get('CFBundleVersion') != BUILD or host != plistlib.loads((resources / 'Info.plist').read_bytes()):
-        raise ValueError('Expected formal Manager 0.7.2 (8) metadata')
+        raise ValueError(f'Expected formal Manager {VERSION} ({BUILD}) metadata')
     finder.update({key: host[key] for key in ('CFBundleVersion', 'CFBundleShortVersionString', 'LSMinimumSystemVersion')})
     nested = app / signing.FINDER_PATH / 'Contents/Info.plist'
     if plistlib.loads(release._regular_file(nested).read_bytes()) != finder:
