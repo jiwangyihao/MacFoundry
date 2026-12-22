@@ -576,6 +576,7 @@ class LaunchAgentManager:
                 "statusFile": str(self.cfg.status_path),
                 "statusPresent": daemon_st is not None,
                 "writerIdentity": (daemon_st or {}).get("writerIdentity"),
+                "host": (daemon_st or {}).get("host"),
                 "watchedDockPid": (daemon_st or {}).get("watchedDockPid"),
                 "loaded": bool((daemon_st or {}).get("loaded")),
                 "hiddenBundles": list((daemon_st or {}).get("hiddenBundles") or []),
