@@ -54,13 +54,13 @@ enum NativeSurfaceCapture {
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         let capturedAt = Date()
 
-        let png = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
+        guard let png = CFDataCreateMutable(nil, 0),
+              let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
             throw Failure.encoding
         }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { throw Failure.encoding }
-        try png.write(to: url, options: .withoutOverwriting)
+        try (png as Data).write(to: url, options: .withoutOverwriting)
         metadata["captured_at"] = capturedAt.ISO8601Format(.init(includingFractionalSeconds: true))
         metadata["width"] = image.width
         metadata["height"] = image.height
