@@ -739,16 +739,16 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                             censusGeneration=1, lastCensusUTC=snapshot["nativeStatusObservedUTC"])
             with patch("ew_framework.launchagent.process_identity", return_value=snapshot["writerIdentity"]), \
                     patch("ew_framework.ewctl.process_identity", return_value=host) as current:
-                def check_receipts(expected, **changes):
+                def check_receipts(expected, *, requested=True, state=None, **changes):
                     cfg.status_path.write_text(json.dumps(dict(snapshot, host=host, observer=observer) | changes))
                     listed = ctrl.list_modules()["modules"][0]
                     direct = ctrl.module_status(BUILTIN_DOCK_MODULE_ID)
                     for row, details in ((listed, listed["runtimeDetails"]), (direct, direct["runtimeState"])):
-                        self.assertTrue(row["enabled"])
+                        self.assertEqual(row["enabled"], requested)
                         self.assertEqual(row["instances"], expected)
                         self.assertEqual(details["instances"], expected)
                         self.assertEqual(details["ipcConnected"], bool(expected))
-                        self.assertEqual(details["state"], "active" if expected else "enabled")
+                        self.assertEqual(details["state"], state or ("active" if expected else "enabled"))
                     self.assertEqual(listed["runtimeState"], direct["runtimeState"]["state"])
 
                 check_receipts([dict(bundleId="com.apple.dock", pid=29441, processStart="101.000002", approved=True,
@@ -758,8 +758,29 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                 stale["runtimeState"].update(instances=stale["instances"], ipcConnected=True, state="active")
                 with patch.object(mgr, "status", side_effect=OSError("unavailable")), \
                         patch.object(ctrl.registry, "list_modules", return_value=[stale]), \
-                        patch.object(ctrl.registry, "module_status", return_value=stale):
+                        patch.object(ctrl.registry, "module_status", return_value=dict(stale)):
                     check_receipts([])
+                denied = mgr.status()
+                denied["admission"]["env_opt_in"] = False
+                with patch.object(mgr, "status", return_value=denied), \
+                        patch.object(ctrl.registry, "list_modules", return_value=[stale]), \
+                        patch.object(ctrl.registry, "module_status", return_value=dict(stale)):
+                    check_receipts([])
+                for legacy in ("active", None):
+                    row = dict(stale, runtimeState=legacy)
+                    with self.subTest(legacy=legacy), patch.object(ctrl.registry, "list_modules", return_value=[row]), \
+                            patch.object(ctrl.registry, "module_status", return_value=dict(row)):
+                        check_receipts([], state="disabled", host=None)
+
+                old = stale["runtimeState"]
+                for changes, state in ((dict(approved=False), "enabled"),
+                                       (dict(approvedTargets=["com.example.Other"]), "enabled"),
+                                       (dict(enabled=False), "disabled"),
+                                       (dict(enabled=False, runtimeState=dict(old, unloadPending=True)), "disable_requested")):
+                    row = dict(stale, **changes)
+                    with self.subTest(gate=changes), patch.object(ctrl.registry, "list_modules", return_value=[row]), \
+                            patch.object(ctrl.registry, "module_status", return_value=dict(row)):
+                        check_receipts([], requested=row["enabled"], state=state)
                 current.return_value = dict(host, startTime="105.000002")
                 check_receipts([])
                 current.return_value = host

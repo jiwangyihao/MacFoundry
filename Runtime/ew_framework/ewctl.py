@@ -1494,8 +1494,12 @@ class EwctlController:
             return None
         return host if same_identity(host, live) else None
 
-    def _project_dock_module(self, module, svc_status):
-        base = module["runtimeState"]
+    @staticmethod
+    def _module_runtime_state(module):
+        state = module.get("runtimeState")
+        return state if isinstance(state, dict) else {"state": str(state or "installed")}
+
+    def _project_dock_module(self, module, base, svc_status):
         rt, active = self._build_dock_runtime_details(svc_status, base)
         dm = (svc_status or {}).get("daemon") or {}
         native = dm.get("nativeStatus") or {}
@@ -1568,9 +1572,9 @@ class EwctlController:
         enriched = []
         for item in raw_modules:
             m = dict(item)
-            rt_dict = dict(m.get("runtimeState") or {}) if isinstance(m.get("runtimeState"), dict) else {"state": str(m.get("runtimeState") or "installed")}
+            rt_dict = self._module_runtime_state(m)
             if m["id"] == BUILTIN_DOCK_MODULE_ID:
-                rt_dict = self._project_dock_module(m, st)
+                rt_dict = self._project_dock_module(m, rt_dict, st)
             elif st is not None:
                 rt_dict = self._apply_daemon_registry_module_status(m["id"], rt_dict, st)
                 m["instances"] = list(rt_dict.get("instances") or [])
@@ -1655,7 +1659,7 @@ class EwctlController:
                 svc_st = self.mgr.status()
             except OSError:
                 svc_st = None
-            res["runtimeState"] = self._project_dock_module(res, svc_st)
+            res["runtimeState"] = self._project_dock_module(res, self._module_runtime_state(res), svc_st)
         else:
             try:
                 svc_st = self.mgr.status()
