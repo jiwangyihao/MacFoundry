@@ -156,10 +156,21 @@ static NSDictionary *boundsForFrame(CGRect frame) {
              @"width": @(frame.size.width), @"height": @(frame.size.height)};
 }
 
+static BOOL setInspectionTimeout(AXUIElementRef element) {
+    AXError result = AXUIElementSetMessagingTimeout(element, 1.0f);
+    if (result == kAXErrorSuccess) return YES;
+    fprintf(stderr, "Cannot set document inspection messaging timeout (AXError=%d).\n", result);
+    return NO;
+}
+
 static NSDictionary *windowObservation(pid_t pid, NSString *path, id *selected) {
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     CFTypeRef value = NULL;
     if (!app) return nil;
+    if (!setInspectionTimeout(app)) {
+        CFRelease(app);
+        return nil;
+    }
     AXError result = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &value);
     CFRelease(app);
     NSArray *windows = CFBridgingRelease(value);
@@ -168,6 +179,7 @@ static NSDictionary *windowObservation(pid_t pid, NSString *path, id *selected) 
     NSString *document = nil;
     for (id window in windows) {
         AXUIElementRef element = (__bridge AXUIElementRef)window;
+        if (!setInspectionTimeout(element)) return nil;
         pid_t owner;
         if (AXUIElementGetPid(element, &owner) != kAXErrorSuccess || owner != pid) return nil;
         value = NULL;
