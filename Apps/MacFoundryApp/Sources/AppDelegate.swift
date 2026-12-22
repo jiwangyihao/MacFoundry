@@ -92,7 +92,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         NSApp.setActivationPolicy(.accessory)
         if let image = smokeOptions.captureDesktop {
             Task { @MainActor in
-                let ok = await self.capture(to: image, report: nil)
+                let ok = await self.capture(to: image)
                 exit(ok ? 0 : 1)
             }
             return
@@ -189,7 +189,12 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
     }
 
-    private func capture(to image: URL, report: URL?) async -> Bool {
+    private func capture(to image: URL) async -> Bool {
+        let report = image.deletingPathExtension().appendingPathExtension("json")
+        guard image.pathExtension.lowercased() != "json", !FileManager.default.fileExists(atPath: report.path) else {
+            fputs("Capture requires a separate, unused JSON report path: \(report.path)\n", stderr)
+            return false
+        }
         do {
             try FileManager.default.createDirectory(at: image.deletingLastPathComponent(), withIntermediateDirectories: true)
             var result = try await NativeSurfaceCapture.capture(display: true, window: nil, to: image)
@@ -209,7 +214,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         } while FileManager.default.fileExists(atPath: image.path) ||
                 FileManager.default.fileExists(atPath: image.deletingPathExtension().appendingPathExtension("json").path)
         Task { @MainActor [image] in
-            _ = await self.capture(to: image, report: image.deletingPathExtension().appendingPathExtension("json"))
+            _ = await self.capture(to: image)
         }
     }
 

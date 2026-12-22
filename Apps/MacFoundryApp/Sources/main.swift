@@ -7,7 +7,7 @@ private func printUsage() {
       --background                  Start menu bar agent without opening main window
       --ensure-approved-observer    Restore an already approved observer in the background; do not start watch
       --observer-report <json_path> Write the observer result to a new file
-      --capture-desktop <png_path>  Capture the main display once and exit
+      --capture-desktop <png_path>  Capture the main display once, write a sibling .json result, and exit
       --capture-directory <dir>     Capture the main display on SIGUSR1
       --smoke-snapshot <png_path>   Non-activating launch, refresh via CLI, render own window PNG, and exit
       --smoke-ui-only               With --smoke-snapshot: draw Manager only, no CLI or checks; optional --smoke-tab/--smoke-report
