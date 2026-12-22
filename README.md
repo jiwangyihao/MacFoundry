@@ -76,7 +76,7 @@ Moving an ad-hoc installation to certificate signing may require one standard Ac
 Use the packaging checkout for the commands below, not the extracted source. The Manager 0.7.3 (9) and CLI-SDK must come from the same frozen revision. On Apple Silicon macOS, use a separately signed Manager from that revision; these commands only build the CLI-SDK and stage the pair. The `v0.7.2` tag and assets remain unchanged.
 
 ```sh
-git archive 014a2e008b220f340c5431b2cf13aceca8d5e563 | tar -x -C "$release_source"
+git archive cc7d45c6ce4e1629001d873945f2c52e094c0c4c | tar -x -C "$release_source"
 python3 Scripts/build_production_runtime.py --source-root "$release_source" --output-dir "$cli_sdk"
 python3 Scripts/stage_manager_release.py --app "$signed_app" --identity "$approved_leaf_sha1" \
   --cli-sdk "$cli_sdk" --output-dir "$pair_dir"

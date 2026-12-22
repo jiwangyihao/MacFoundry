@@ -73,8 +73,8 @@ OPTIONAL_BUILD_ARTIFACTS = (
 
 # Frozen Manager and CLI-SDK source for the 0.7.3 (9) candidate.
 # The packaging tools themselves can evolve independently of this payload.
-PRODUCTION_COMMIT = "014a2e008b220f340c5431b2cf13aceca8d5e563"
-PRODUCTION_SOURCE_SHA256 = "856186dd24f4d764f70b50b673f3c2400450528764e40d9d516cf4a8b5f0cc67"
+PRODUCTION_COMMIT = "cc7d45c6ce4e1629001d873945f2c52e094c0c4c"
+PRODUCTION_SOURCE_SHA256 = "64cb63374499e6abd6b4d1d89811e063f0f11fd7d0fda539f2da880b87d5b0a6"
 OBSERVER_APP = "build/dock-space-observer/MacFoundry Observer.app"
 OBSERVER_BINARY = OBSERVER_APP + "/Contents/MacOS/space-observer"
 DOCK_LIBRARY = "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib"
