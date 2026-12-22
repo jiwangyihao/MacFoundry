@@ -71,6 +71,33 @@ To build the Manager, select an existing valid code-signing identity in `CODESIG
 
 Moving an ad-hoc installation to certificate signing may require one standard Accessibility confirmation. Subsequent builds keep the same designated requirement while the bundle ID and certificate remain the same; certificate rotation or expiry can require a new review.
 
+### Production pair replacement and recovery (0.7.2 tools)
+
+These source-checkout tools do not republish or change the existing `v0.7.2` tag or assets. The signed 0.7.2 (8) App's payload remains pinned to `04644a324f2c1e1b7bdd615c314423cc6b2a9dd4`, not the hotfix checkout. On Apple Silicon macOS, extract that revision into a separate directory, then build its complete CLI-SDK without rebuilding or signing the Manager:
+
+```sh
+git archive 04644a324f2c1e1b7bdd615c314423cc6b2a9dd4 | tar -x -C "$release_source"
+python3 Scripts/build_production_runtime.py --source-root "$release_source" --output-dir "$cli_sdk"
+python3 Scripts/stage_manager_release.py --app "$signed_app" --identity "$approved_leaf_sha1" \
+  --cli-sdk "$cli_sdk" --output-dir "$pair_dir"
+```
+
+Set these variables to reviewed absolute paths; `release_source` must be an empty directory, `cli_sdk` and `pair_dir` must not exist, and their parents must exist. `signed_app` is the existing signed Manager; `approved_leaf_sha1` is its independently approved 40-hex certificate fingerprint. Staging verifies the complete source/catalog/native payload; it does not execute candidate Python code. The printed pair digest is an inventory, not approval.
+
+Run replacement as the non-root console login user, with no `MF_`/`EW_` CLI, repository or state overrides. It targets `/Applications/MacFoundry.app` and `~/.local/share/MacFoundry/runtime`; the existing external venv, admission, policy and LaunchAgent configuration must remain unchanged. After independent approval of the pair digest:
+
+```sh
+python3 Scripts/replace_manager.py "$pair_dir" --apply "$approved_pair_sha256" \
+  --manage-dock-watch --manage-finder
+# Keep the exact pair.json path printed as “Recovery transaction”. To undo:
+python3 Scripts/replace_manager.py --restore "$pair_json" --manage-dock-watch --manage-finder
+```
+
+- **Normal App recovery:** The transaction persists backups before normally terminating this user's exact installed Manager and waiting for its observer children to exit. Installation relaunches the Manager in the background; if dock-watch was loaded, the App must supply its approved observer session. The lifecycle flags explicitly authorize this product's dock-watch stop/restart and Finder Sync deselection/restoration, never killing Finder or changing permissions. Restore requires the same flags used for installation and restores the captured Manager-running state.
+- **Native plist fallback:** If Python cannot parse an installed LaunchAgent plist, the tool scans its raw text for product dependencies and asks `/usr/bin/plutil -convert json -o - -- PATH` to parse it natively. It still checks converted dependencies. Conversion failures include the path and stop the operation; malformed or unrelated jobs are not silently skipped. This preflight precedes stopping the Manager.
+- **Same-snapshot ages:** Readiness derives `nativeStatusAgeMs` and observer `censusAgeMs` from timestamps in the same raw daemon snapshot, retaining its health/error fields. Missing, invalid, future or stale timestamps fail readiness, as do mismatched live writer/registered owner-reader-broker identities, generations or unhealthy native hooks. A timeout saves `watch-timeout-*.json` beside `pair.json`, with raw status, registration/identity errors and unmet fields.
+- **Original degraded recovery:** Rollback may restore the captured dock-watch failure only when its health summary matches the original baseline with a non-null error. `original-degraded` is explicitly **not healthy**; different failures are rejected. A missing original observer session is not silently upgraded. Keep both swap slots and the trusted transaction's own `pair.json` until recovery is complete; interrupted restoration can retry `--restore`, but an already-restored receipt is rejected. If preferences or CLI links changed, review the displaced state before explicitly authorizing the current digest with `--restore-settings CURRENT_SHA256`; protected policy/LaunchAgent changes are not overridden.
+
 ### Manager UI-only snapshot (unreleased)
 
 To review the layout without opening a window or calling the CLI, build this branch with `make manager-app` on macOS, then run from the repository root:

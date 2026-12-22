@@ -71,6 +71,33 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 
 从 ad-hoc 迁移到证书签名，可能需要一次标准辅助功能确认。后续在同 bundle ID、同证书下构建时保持同一指定要求；证书轮换或过期仍可能需要重新复核。
 
+### 生产成对换装与恢复（0.7.2 运维工具）
+
+这些源码工具不会重发或修改现有 `v0.7.2` 标签及资产。已签名 0.7.2 (8) App 的载荷源码仍固定为 `04644a324f2c1e1b7bdd615c314423cc6b2a9dd4`，而非热修工树。在 Apple Silicon macOS 上将该修订解包到独立目录，再构建完整 CLI-SDK，不重建或重签 Manager：
+
+```sh
+git archive 04644a324f2c1e1b7bdd615c314423cc6b2a9dd4 | tar -x -C "$release_source"
+python3 Scripts/build_production_runtime.py --source-root "$release_source" --output-dir "$cli_sdk"
+python3 Scripts/stage_manager_release.py --app "$signed_app" --identity "$approved_leaf_sha1" \
+  --cli-sdk "$cli_sdk" --output-dir "$pair_dir"
+```
+
+上述变量须设为已审核的绝对路径；`release_source` 须为空目录，`cli_sdk` 和 `pair_dir` 不得已存在，其父目录须存在。`signed_app` 是已有签名 Manager；`approved_leaf_sha1` 是独立批准的 40 位十六进制证书指纹。暂存会核对完整源码、目录索引和原生载荷，不执行候选 Python 代码。打印的成对摘要只是清单，不代表批准。
+
+以非 root 的控制台登录用户操作，不设置 `MF_`/`EW_` 的 CLI、仓库或状态覆盖。目标为 `/Applications/MacFoundry.app` 和 `~/.local/share/MacFoundry/runtime`；现有外置 venv、准入、策略和 LaunchAgent 配置必须保持不变。成对摘要获得独立批准后执行：
+
+```sh
+python3 Scripts/replace_manager.py "$pair_dir" --apply "$approved_pair_sha256" \
+  --manage-dock-watch --manage-finder
+# 保留 “Recovery transaction” 打印的准确 pair.json 路径；撤回时执行：
+python3 Scripts/replace_manager.py --restore "$pair_json" --manage-dock-watch --manage-finder
+```
+
+- **正常 App 恢复**：事务先持久化备份，再正常终止当前用户准确匹配的已安装 Manager，并等待其 observer 子进程退出。安装后在后台重新启动 Manager；若 dock-watch 原先已加载，须由 App 提供已批准的 observer 会话。两个生命周期参数明确授权本产品 dock-watch 停启及 Finder Sync 取消选择/恢复，不终止 Finder、不改变权限。恢复必须使用安装时相同的参数，并恢复记录的 Manager 运行状态。
+- **原生 plist 回退**：Python 无法解析已安装的 LaunchAgent plist 时，先检查原文中的产品依赖，再调用 `/usr/bin/plutil -convert json -o - -- PATH` 原生解析，转换结果仍检查依赖。转换失败会带路径报错并停止，不会静默跳过损坏或无关任务；该预检先于停止 Manager。
+- **同快照年龄**：就绪判定从同一份原始 daemon 快照的时间戳派生 `nativeStatusAgeMs` 和 observer `censusAgeMs`，保留健康和错误字段。缺失、无效、未来或过期时间戳均拒绝，存活 writer、已注册 owner/reader/broker 身份、generation 不匹配或原生 hook 不健康也拒绝。超时在 `pair.json` 旁保存 `watch-timeout-*.json`，包含原始状态、注册/身份错误及未满足字段。
+- **原降级恢复**：仅当原 dock-watch 基线存在非空错误，且恢复后的健康摘要与之相同时，才允许恢复该既有故障。`original-degraded` 明确**不代表健康**，不同故障会被拒绝；原先缺失的 observer 会话不会被悄悄升级。恢复完成前保留两个交换槽和可信事务自身的 `pair.json`；中断后可重试 `--restore`，已恢复凭据拒绝二次交换。若偏好或 CLI 链接已变化，须先审核被替换状态，再用 `--restore-settings CURRENT_SHA256` 明确批准当前摘要；受保护策略/LaunchAgent 的变化不会被覆盖。
+
 ### Manager UI-only 自绘快照（未发布）
 
 如需在不开窗口、不调用 CLI 的情况下查看布局，请在 macOS 上用 `make manager-app` 构建本分支，然后从仓库根目录执行：
