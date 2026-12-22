@@ -76,7 +76,7 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 在打包工树而非解包后的源码目录中运行下列命令。Manager 0.7.3 (9) 与 CLI-SDK 必须使用同一固定修订。在 Apple Silicon macOS 上，需另备从该修订构建并签名的 Manager；下列命令只构建 CLI-SDK 并暂存成对产物。`v0.7.2` 标签和资产保持不变。
 
 ```sh
-git archive e8ea110f046909fee920b0821a935d50ef7ab707 | tar -x -C "$release_source"
+git archive 5a7c44a455432292b09d4f20e82684ab023e25e3 | tar -x -C "$release_source"
 python3 Scripts/build_production_runtime.py --source-root "$release_source" --output-dir "$cli_sdk"
 python3 Scripts/stage_manager_release.py --app "$signed_app" --identity "$approved_leaf_sha1" \
   --cli-sdk "$cli_sdk" --output-dir "$pair_dir"
