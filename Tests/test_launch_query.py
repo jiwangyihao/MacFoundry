@@ -1,5 +1,7 @@
 """Offline launchctl query and stop evidence; no system service or PID probes."""
 from pathlib import Path
+import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -205,6 +207,54 @@ class TransactionRecoveryTests(unittest.TestCase):
             with patch.object(txn, 'HOME', Path(directory)):
                 with self.assertRaisesRegex(ValueError, 'configured dependency'):
                     txn.scan_launchagents(managed=False)
+
+    def test_live_settings_backup_excludes_only_runtime_state(self):
+        txn = self.txn
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory, socket.socket(socket.AF_UNIX) as sock:
+            root = Path(directory).resolve()
+            live = root / 'live'
+            private = live / 'app-observer'
+            private.mkdir(parents=True)
+            sock.bind(str(private / 'stream.sock'))
+            session = private / 'session.json'
+            status = live / txn.WATCH.cfg.status_path.name
+            for path in (session, status, live / txn.WATCH.cfg.events_path.name, private / 'control.lock',
+                         private / 'session.lock', private / 'reader.stderr', private / 'broker.stderr',
+                         private / '.session.json.abcd1234.tmp', live / '.daemon-status-abcd1234.tmp'):
+                path.write_text('running')
+            with patch.dict(txn.CONFIG, settings=live):
+                self.assertEqual(txn.snapshot(live), {})
+                for path in (live / 'admission.json', live / 'zero_slot_policy.json', private / 'custom',
+                             live / 'session.json', private / status.name):
+                    path.write_text('persistent')
+                before = txn.snapshot(live)
+                session.write_text('new owner')
+                status.write_text('new metrics')
+                txn._copy_config(live, root / 'settings', before)
+                self.assertEqual(txn.snapshot(live), before)
+                self.assertEqual(txn._saved_config(root, 'settings'), json.loads(json.dumps(before)))
+                saved = root / 'settings' / 'app-observer'
+                self.assertEqual(set(saved.iterdir()), {saved / 'custom', saved / status.name})
+                self.assertTrue((private / 'stream.sock').is_socket())
+                (private / 'custom').write_text('changed')
+                self.assertNotEqual(txn.snapshot(live), before)
+                (saved / 'session.json').write_text('stale')
+                with self.assertRaisesRegex(ValueError, 'Runtime state'):
+                    txn._saved_config(root, 'settings')
+
+    def test_unexpected_special_settings_are_rejected(self):
+        txn = self.txn
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            live = Path(directory).resolve()
+            private = live / 'app-observer'
+            private.mkdir()
+            with patch.dict(txn.CONFIG, settings=live):
+                for path in (live / 'stream.sock', private / 'other', private / 'stream.sock',
+                             private / 'session.json', live / txn.WATCH.cfg.status_path.name):
+                    os.mkfifo(path)
+                    with self.assertRaises(ValueError):
+                        txn.snapshot(live)
+                    path.unlink()
 
     def test_configuration_failure_precedes_any_stop(self):
         txn = self.txn

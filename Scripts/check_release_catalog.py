@@ -214,7 +214,7 @@ def _directory(path):
     return path
 
 
-def _tree_inventory(root, *, skip_dirs=(), skip_suffixes=(), skip_names=()):
+def _tree_inventory(root, *, skip_dirs=(), skip_suffixes=(), skip_names=(), skip_entry=None):
     """Hash files and record directories/relative file links without following directory links."""
     root = _directory(root)
     inventory = {}
@@ -227,6 +227,8 @@ def _tree_inventory(root, *, skip_dirs=(), skip_suffixes=(), skip_names=()):
         for name in directories + files:
             path = Path(parent) / name
             relative = path.relative_to(root).as_posix()
+            if skip_entry is not None and skip_entry(path, relative):
+                continue
             mode = path.lstat().st_mode
             if stat.S_ISLNK(mode):
                 target = os.readlink(path)

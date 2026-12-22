@@ -31,7 +31,9 @@ import plistlib
 import pwd
 import re
 import select
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -70,8 +72,13 @@ WATCH = LaunchAgentManager(ServiceConfig(
     repo_root=RUNTIME, python_executable=RUNTIME.parent / 'venv/bin/python',
     state_dir=CONFIG['settings'], log_dir=HOME / 'Library/Logs/MacFoundry',
     modules_dir=RUNTIME.parent / 'modules', module_path=RUNTIME / 'Modules/DockZeroSlot/DockZeroSlotProbe.js'))
+_LIVE_FILES = {WATCH.cfg.status_path.name, WATCH.cfg.events_path.name,
+               'app-observer/session.json', 'app-observer/control.lock', 'app-observer/session.lock',
+               'app-observer/broker.stderr', 'app-observer/reader.stderr'}
+_LIVE_TEMP = re.compile(r'(?:\.daemon-status-|app-observer/\.session\.json\.)[a-z0-9_]{8}\.tmp')
 PROTECTED = {'watch.plist': WATCH.cfg.plist_path, 'admission.json': WATCH.cfg.store_path,
              'zero_slot_policy.json': WATCH.cfg.policy_path}
+PROTECTED['settings'] = CONFIG['settings']
 PREFERENCES = {name: path for name, path in CONFIG.items() if name != 'settings'}
 
 
@@ -176,15 +183,65 @@ def idle(*, managed):
         check_dependency(text, command[0])
 
 
-def snapshot(path):
+def _live_entry(path, relative):
+    endpoint = relative == 'app-observer/stream.sock'
+    if not endpoint and relative not in _LIVE_FILES and not _LIVE_TEMP.fullmatch(relative):
+        return False
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        # Atomic publication or observer shutdown between readdir and lstat.
+        return True
+    require(stat.S_ISSOCK(mode) if endpoint else stat.S_ISREG(mode),
+            f'Unexpected runtime entry type: {path}')
+    return True
+
+
+def _saved_entry(path, relative):
+    require(not _live_entry(path, relative), f'Runtime state in settings backup: {path}')
+    return False
+
+
+def snapshot(path, *, saved_settings=False):
     require(path.resolve() == path, f'Linked configuration path: {path}')
     try:
         path.lstat()
     except FileNotFoundError:
         return None
+    if path == CONFIG['settings'] or saved_settings:
+        tree = release._tree_inventory(path, skip_entry=_saved_entry if saved_settings else _live_entry)
+        # An observer restart may create its private directory without any persistent files.
+        if tree.get('app-observer') == ('directory',) and not any(
+                name.startswith('app-observer/') for name in tree):
+            del tree['app-observer']
+        return {name: list(entry) for name, entry in tree.items()}
     if path.is_dir():
         return release._tree_inventory(path)
     return release._file_digest(path)
+
+
+def _copy_config(source, target, inventory):
+    if source != CONFIG['settings']:
+        copy(source, target)
+        return
+    # Copy only inventoried entries, never a second unfiltered traversal of live state.
+    target.mkdir(mode=0o700)
+    for name, entry in inventory.items():
+        original, saved = source / name, target / name
+        if entry[0] == 'directory':
+            saved.mkdir(mode=0o700)
+        elif entry[0] == 'link':
+            saved.symlink_to(entry[1])
+        else:
+            shutil.copy2(release._regular_file(original), saved, follow_symlinks=False)
+    for name in reversed(inventory):
+        if inventory[name][0] == 'directory':
+            shutil.copystat(source / name, target / name, follow_symlinks=False)
+    shutil.copystat(source, target, follow_symlinks=False)
+
+
+def _saved_config(backup, key):
+    return snapshot(backup / key, saved_settings=key == 'settings')
 
 
 def copy(source, target):
@@ -278,10 +335,10 @@ def _backup_only():
     recovery = _archive_app(backup, runtime, leaf, original, require_finder=True)
     for name, path in CONFIG.items():
         if config[name] is not None:
-            copy(path, backup / name)
+            _copy_config(path, backup / name, config[name])
 
     for name, expected in config.items():
-        require(snapshot(backup / name) == expected, f'Configuration backup mismatch: {name}')
+        require(_saved_config(backup, name) == expected, f'Configuration backup mismatch: {name}')
     require(_backup_pair(*live, leaf) == original, 'Installed pair changed during backup')
     for name, path in CONFIG.items():
         require(snapshot(path) == config[name], f'Configuration changed during backup: {name}')
@@ -364,7 +421,7 @@ def _check_recovery(manifest):
     config = record['config']
     require(isinstance(config, dict) and set(config) == set(CONFIG), 'Incomplete configuration inventory')
     for name, source in CONFIG.items():
-        saved = snapshot(backup / name)
+        saved = _saved_config(backup, name)
         # JSON represents inventory tuples as arrays; distinguish booleans from integers.
         require(digest(config[name]) == digest([str(source), saved]), f'Configuration mismatch: {name}')
         if saved is not None:
@@ -890,7 +947,7 @@ def restore(manifest, args):
     guard(record)
     for key in (*PREFERENCES, *PROTECTED):
         expected = record['protected'] if key in PROTECTED else record['settings']['preferences']
-        require(snapshot(backup / key) == expected[key], f'Backup configuration changed: {key}')
+        require(_saved_config(backup, key) == expected[key], f'Backup configuration changed: {key}')
     current = settings()
     require(set(current['links']) == set(record['settings']['links']), 'Unexpected CLI link paths')
     if current != record['settings']:
@@ -938,8 +995,8 @@ def replace(candidate, original, proposed, leaf, args):
     for key, path in {**PREFERENCES, **PROTECTED}.items():
         expected = record['protected'] if key in PROTECTED else record['settings']['preferences']
         if expected[key] is not None:
-            copy(path, backup / key)
-        require(snapshot(backup / key) == expected[key], f'Configuration backup mismatch: {key}')
+            _copy_config(path, backup / key, expected[key])
+        require(_saved_config(backup, key) == expected[key], f'Configuration backup mismatch: {key}')
     # The non-.app slot keeps the original inode without advertising another installed Manager.
     app_slot = Path(tempfile.mkdtemp(prefix='.mf-manager-', suffix='.noindex', dir=APP.parent)) / 'Manager'
     slots = (app_slot, backup / RUNTIME.name)
