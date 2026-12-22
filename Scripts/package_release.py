@@ -71,10 +71,10 @@ OPTIONAL_BUILD_ARTIFACTS = (
     "build/frida-verification/TaskPortProbe",
 )
 
-# Release-source identity of the checkout used for the signed 0.7.2 (8) App.
+# Frozen Manager and CLI-SDK source for the 0.7.3 (9) candidate.
 # The packaging tools themselves can evolve independently of this payload.
-PRODUCTION_COMMIT = "04644a324f2c1e1b7bdd615c314423cc6b2a9dd4"
-PRODUCTION_SOURCE_SHA256 = "34cdef73974204d4f16a251cd8b5ba98f8e86a35d8c967615cc3583b269f7ae4"
+PRODUCTION_COMMIT = "e8ea110f046909fee920b0821a935d50ef7ab707"
+PRODUCTION_SOURCE_SHA256 = "3b65a8ab7b4af91c76ea8a43a9cff224a2927b9ff98332e6cef5006499d9fb52"
 OBSERVER_APP = "build/dock-space-observer/MacFoundry Observer.app"
 OBSERVER_BINARY = OBSERVER_APP + "/Contents/MacOS/space-observer"
 DOCK_LIBRARY = "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib"

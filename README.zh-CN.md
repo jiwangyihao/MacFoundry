@@ -71,12 +71,12 @@ brew install --formula Packaging/homebrew/macfoundry.rb
 
 从 ad-hoc 迁移到证书签名，可能需要一次标准辅助功能确认。后续在同 bundle ID、同证书下构建时保持同一指定要求；证书轮换或过期仍可能需要重新复核。
 
-### 生产成对换装与恢复（0.7.2 运维工具）
+### 生产成对换装与恢复（0.7.3 候选）
 
-这些源码工具不会重发或修改现有 `v0.7.2` 标签及资产。已签名 0.7.2 (8) App 的载荷源码仍固定为 `04644a324f2c1e1b7bdd615c314423cc6b2a9dd4`，而非热修工树。在 Apple Silicon macOS 上将该修订解包到独立目录，再构建完整 CLI-SDK，不重建或重签 Manager：
+在打包工树而非解包后的源码目录中运行下列命令。Manager 0.7.3 (9) 与 CLI-SDK 必须使用同一固定修订。在 Apple Silicon macOS 上，需另备从该修订构建并签名的 Manager；下列命令只构建 CLI-SDK 并暂存成对产物。`v0.7.2` 标签和资产保持不变。
 
 ```sh
-git archive 04644a324f2c1e1b7bdd615c314423cc6b2a9dd4 | tar -x -C "$release_source"
+git archive e8ea110f046909fee920b0821a935d50ef7ab707 | tar -x -C "$release_source"
 python3 Scripts/build_production_runtime.py --source-root "$release_source" --output-dir "$cli_sdk"
 python3 Scripts/stage_manager_release.py --app "$signed_app" --identity "$approved_leaf_sha1" \
   --cli-sdk "$cli_sdk" --output-dir "$pair_dir"

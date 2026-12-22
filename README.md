@@ -71,12 +71,12 @@ To build the Manager, select an existing valid code-signing identity in `CODESIG
 
 Moving an ad-hoc installation to certificate signing may require one standard Accessibility confirmation. Subsequent builds keep the same designated requirement while the bundle ID and certificate remain the same; certificate rotation or expiry can require a new review.
 
-### Production pair replacement and recovery (0.7.2 tools)
+### Production pair replacement and recovery (0.7.3 candidate)
 
-These source-checkout tools do not republish or change the existing `v0.7.2` tag or assets. The signed 0.7.2 (8) App's payload remains pinned to `04644a324f2c1e1b7bdd615c314423cc6b2a9dd4`, not the hotfix checkout. On Apple Silicon macOS, extract that revision into a separate directory, then build its complete CLI-SDK without rebuilding or signing the Manager:
+Use the packaging checkout for the commands below, not the extracted source. The Manager 0.7.3 (9) and CLI-SDK must come from the same frozen revision. On Apple Silicon macOS, use a separately signed Manager from that revision; these commands only build the CLI-SDK and stage the pair. The `v0.7.2` tag and assets remain unchanged.
 
 ```sh
-git archive 04644a324f2c1e1b7bdd615c314423cc6b2a9dd4 | tar -x -C "$release_source"
+git archive e8ea110f046909fee920b0821a935d50ef7ab707 | tar -x -C "$release_source"
 python3 Scripts/build_production_runtime.py --source-root "$release_source" --output-dir "$cli_sdk"
 python3 Scripts/stage_manager_release.py --app "$signed_app" --identity "$approved_leaf_sha1" \
   --cli-sdk "$cli_sdk" --output-dir "$pair_dir"
