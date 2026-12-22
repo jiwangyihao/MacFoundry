@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
+import json
+from datetime import datetime, timedelta, timezone
 
 RUNTIME = Path(__file__).resolve().parents[1] / "Runtime"
 if str(RUNTIME) not in sys.path:
@@ -20,6 +22,198 @@ BOOTOUT = call(["bootout", TARGET])
 RUNNING = (0, "state = running\npid = 4242\n", "")
 MISSING = (113, "", f'Bad request.\nCould not find service "{LABEL}" in domain for user gui: 501\n')
 OK = (0, "", "")
+
+
+class WatchReadinessTests(unittest.TestCase):
+    @staticmethod
+    def transaction():
+        previous_path = sys.path[:]
+        previous_bytecode = sys.dont_write_bytecode
+        try:
+            sys.path.insert(0, str(RUNTIME.parent / 'Scripts'))
+            import replace_manager
+            return replace_manager
+        finally:
+            sys.path[:] = previous_path
+            sys.dont_write_bytecode = previous_bytecode
+
+    def test_completed_reconcile_is_not_necessarily_ready(self):
+        watch_ready = self.transaction().watch_ready
+
+        ready = dict(counters={'reconcileCycles': 1}, loaded=True, lastError=None,
+                     observer={'alive': True}, circuitBreaker={'open': False}, lastAction='loaded')
+        for action in ('loaded', 'reloaded', 'already_loaded'):
+            with self.subTest(action=action):
+                self.assertTrue(watch_ready(dict(ready, lastAction=action)))
+        for changes in (dict(lastAction='load_failed', loaded=False, lastError='missing session'),
+                        dict(lastAction='backoff_wait'), dict(lastAction='load_failed'),
+                        dict(lastError='previous failure'), dict(loaded=False), dict(observer={'alive': False}),
+                        dict(circuitBreaker={'open': True}), dict(circuitBreaker={}), dict(counters={'reconcileCycles': 0})):
+            with self.subTest(changes=changes):
+                self.assertFalse(watch_ready({**ready, **changes}))
+
+    def test_restore_matches_only_original_degradation_not_counters(self):
+        txn = self.transaction()
+        failed = dict(loaded=False, lastAction='circuit_open', lastError='missing session.json',
+                      observer={'alive': False, 'lastError': None}, circuitBreaker={'open': True},
+                      nativeStatusError=None, counters={'reconcileCycles': 115035})
+        baseline = txn.health_summary(failed)
+        self.assertTrue(txn.original_degraded(dict(failed, counters={'reconcileCycles': 3}), baseline))
+        for changes in (dict(lastError='permission denied'), dict(lastAction='load_failed'),
+                        dict(observer={'alive': False, 'lastError': 'reader crashed'}),
+                        dict(nativeStatusError='new native failure'), dict(circuitBreaker={'open': False})):
+            with self.subTest(changes=changes):
+                self.assertFalse(txn.original_degraded({**failed, **changes}, baseline))
+        self.assertFalse(txn.original_degraded(failed, None))
+
+    def test_ready_requires_current_registered_session_and_native_health(self):
+        txn = self.transaction()
+        watch = dict(pid=10, uid=501, startTime='1.0', executable='/python')
+        meta = dict(reader=dict(pid=20, startTime='2.0'), owner=dict(pid=30, startTime='3.0'),
+                    broker=dict(pid=40, startTime='4.0'), generation=5)
+        observer = dict(alive=True, connected=True, launchMethod='main_app_session', backend='accessibility',
+                        axTrusted=True, pid=20, startTime='2.0', ownerAppPid=30, ownerAppStart='3.0',
+                        brokerPid=40, brokerStart='4.0', sourceGeneration=5, censusGeneration=5,
+                        censusCount=1, censusAgeMs=0)
+        ready = dict(loaded=True, writerIdentity=watch, observer=observer, nativeStatusAgeMs=0,
+                     nativeStatus=dict(state='enabled', activeHooks=1, faultCount=0),
+                     watchedDockPid=50, nativeStatusPid=50, nativeStatusError=None)
+        self.assertTrue(txn.watch_session_matches(ready, meta, watch))
+        for key, value in (('pid', 21), ('startTime', 'old'), ('ownerAppPid', 31),
+                           ('ownerAppStart', 'old'), ('brokerPid', 41), ('brokerStart', 'old'),
+                           ('sourceGeneration', 6), ('connected', False), ('censusAgeMs', 100000)):
+            with self.subTest(key=key):
+                self.assertFalse(txn.watch_session_matches(dict(ready, observer={**observer, key: value}), meta, watch))
+        for changes in (dict(nativeStatusAgeMs=100000), dict(nativeStatusError='fault'),
+                        dict(writerIdentity=dict(watch, startTime='old')),
+                        dict(nativeStatus=dict(state='enabled', activeHooks=1, faultCount=1))):
+            with self.subTest(changes=changes):
+                self.assertFalse(txn.watch_session_matches({**ready, **changes}, meta, watch))
+
+    def test_raw_status_derives_live_ages_and_preserves_health_guards(self):
+        txn = self.transaction()
+        watch = dict(pid=10, uid=501, startTime='1.0', executable='/python')
+        meta = dict(reader=dict(pid=20, startTime='2.0'), owner=dict(pid=30, startTime='3.0'),
+                    broker=dict(pid=40, startTime='4.0'), generation=5)
+        now = datetime.now(timezone.utc).isoformat()
+        observer = dict(alive=True, connected=True, launchMethod='main_app_session', backend='accessibility',
+                        axTrusted=True, pid=20, startTime='2.0', ownerAppPid=30, ownerAppStart='3.0',
+                        brokerPid=40, brokerStart='4.0', sourceGeneration=5, censusGeneration=5,
+                        censusCount=1, lastCensusUTC=now)
+        raw = dict(loaded=True, writerIdentity=watch, observer=observer, nativeStatusObservedUTC=now,
+                   nativeStatus=dict(state='enabled', activeHooks=1, faultCount=0),
+                   watchedDockPid=50, nativeStatusPid=50, nativeStatusError=None,
+                   counters=dict(reconcileCycles=1), lastAction='loaded', lastError=None,
+                   circuitBreaker=dict(open=False))
+        self.assertFalse(txn.watch_session_matches(raw, meta, watch))
+        status = txn.readiness_status(raw)
+        self.assertTrue(txn.watch_ready(status))
+        self.assertTrue(txn.watch_session_matches(status, meta, watch))
+        self.assertEqual(txn.readiness_failures(status, dict(state='running'), watch, meta), {})
+        self.assertNotIn('censusAgeMs', raw['observer'])
+        self.assertNotIn('nativeStatusAgeMs', raw)
+        stale = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+        for stamp in (None, stale, 'invalid', (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()):
+            with self.subTest(stamp=stamp):
+                expired = txn.readiness_status(dict(raw, nativeStatusObservedUTC=stamp,
+                                                   observer=dict(observer, lastCensusUTC=stamp)))
+                self.assertFalse(txn.watch_session_matches(expired, meta, watch))
+                failures = txn.readiness_failures(expired, dict(state='running'), watch, meta)
+                self.assertIn('nativeStatusAgeMs', failures)
+                self.assertIn('observer.censusAgeMs', failures)
+        opened = txn.readiness_status(dict(raw, circuitBreaker=dict(open=True)))
+        self.assertFalse(txn.watch_ready(opened))
+        self.assertIn('circuitBreaker.open', txn.readiness_failures(opened, dict(state='running'), watch, meta))
+
+    def test_timeout_evidence_retains_raw_identity_registration_error_and_unmet_fields(self):
+        txn = self.transaction()
+        raw = dict(loaded=False, lastError='observer missing')
+        with tempfile.TemporaryDirectory() as directory:
+            txn.write_watch_timeout(Path(directory), raw, txn.readiness_status(raw), dict(state='running'),
+                                    None, None, 'FileNotFoundError: session.json', 'process exited')
+            saved = json.loads(next(Path(directory).glob('watch-timeout-*.json')).read_text())
+            self.assertEqual(saved['rawStatus'], raw)
+            self.assertEqual(saved['registrationError'], 'FileNotFoundError: session.json')
+            self.assertEqual(saved['watchIdentityError'], 'process exited')
+            self.assertIsNone(saved['watchIdentity'])
+            self.assertIn('writerIdentity', saved['unmet'])
+            self.assertIn('registration', saved['unmet'])
+            self.assertIn('lastError', saved['unmet'])
+            self.assertIn('observer.censusAgeMs', saved['unmet'])
+
+
+class TransactionRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.txn = WatchReadinessTests.transaction()
+
+    def test_unexchanged_pair_resumes_without_idle_or_quiesce(self):
+        txn = self.txn
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / 'pair.json'
+            record = dict(settings={'preferences': {}, 'links': {}}, phase='prepared')
+            with patch.object(txn, 'guard'), patch.object(txn, 'originals', return_value=[(None, None, True)]), \
+                 patch.object(txn, 'settings', return_value=record['settings']), \
+                 patch.object(txn, 'quiesce', side_effect=ValueError('unrelated bad plist')), \
+                 patch.object(txn, 'resume', side_effect=lambda r, b, **kw: r.update(resumeHealth='original-degraded')):
+                txn.rollback(manifest, record, record['settings'])
+            saved = json.loads(manifest.read_text())
+            self.assertEqual(saved['phase'], 'restored')
+            self.assertEqual(saved['resumeHealth'], 'original-degraded')
+
+    def test_restore_keeps_only_exact_original_manager(self):
+        txn = self.txn
+        owner = dict(pid=10, uid=501, startTime='1.0', executable=str(txn.APP / 'Contents/MacOS/MacFoundry'))
+        record = dict(managerIdentity=owner)
+        with patch.object(txn, 'product_processes', return_value=[owner]):
+            self.assertEqual(txn.start_manager(record, None, ensure_observer=False, preserve_original=True), owner)
+        with patch.object(txn, 'product_processes', return_value=[dict(owner, startTime='2.0')]):
+            with self.assertRaisesRegex(ValueError, 'original launch identity'):
+                txn.start_manager(record, None, ensure_observer=False, preserve_original=True)
+
+    def test_native_plist_fallback_still_blocks_related_consumer(self):
+        txn = self.txn
+        with tempfile.TemporaryDirectory() as directory:
+            agents = Path(directory) / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            path = agents / 'legacy.plist'
+            path.write_text('{ Label = legacy; }')
+            for arguments in (['/usr/bin/unrelated'], [str(txn.RUNTIME / 'Scripts/macfoundry')]):
+                native = subprocess.CompletedProcess([], 0, json.dumps(dict(ProgramArguments=arguments)), '')
+                with self.subTest(arguments=arguments), patch.object(txn, 'HOME', Path(directory)), \
+                     patch.object(txn.subprocess, 'run', return_value=native):
+                    if arguments[0].startswith(str(txn.RUNTIME)):
+                        with self.assertRaisesRegex(ValueError, 'configured dependency'):
+                            txn.scan_launchagents(managed=False)
+                    else:
+                        txn.scan_launchagents(managed=False)
+
+    def test_native_conversion_failure_reports_path_without_skipping(self):
+        txn = self.txn
+        with tempfile.TemporaryDirectory() as directory:
+            agents = Path(directory) / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            path = agents / 'broken.plist'
+            path.write_text('<plist><string>unescaped & text</string></plist>')
+            for code, output in ((1, 'Unexpected character'), (2, 'conversion failed'), (0, 'not JSON')):
+                rejected = subprocess.CompletedProcess([], code, output, '')
+                with self.subTest(code=code), patch.object(txn, 'HOME', Path(directory)), \
+                     patch.object(txn.subprocess, 'run', return_value=rejected):
+                    with self.assertRaises(ValueError) as failure:
+                        txn.scan_launchagents(managed=False)
+                    self.assertIn(str(path), str(failure.exception))
+            path.write_text('<plist>ew_framework & broken</plist>')
+            with patch.object(txn, 'HOME', Path(directory)):
+                with self.assertRaisesRegex(ValueError, 'configured dependency'):
+                    txn.scan_launchagents(managed=False)
+
+    def test_configuration_failure_precedes_any_stop(self):
+        txn = self.txn
+        stopped = []
+        with patch.object(txn, 'scan_launchagents', side_effect=ValueError('bad configuration')), \
+             patch.object(txn, 'stop_manager', side_effect=lambda: stopped.append(True)):
+            with self.assertRaisesRegex(ValueError, 'bad configuration'):
+                txn.quiesce(dict(manageWatch=True))
+        self.assertEqual(stopped, [])
 
 
 class LaunchQueryTests(unittest.TestCase):
