@@ -234,6 +234,25 @@ class SessionTransportTests(_SessionFixture):
             with self.assertRaisesRegex(session.SessionError,'App required'):manager.ensure()
             spawn.assert_not_called()
 
+    def test_approved_recovery_rechecks_signature_admission_and_owner_even_on_reuse(self):
+        self.start_server()
+        with patch.object(session, '_require_install'), patch.object(session.AppSessionManager, '_paths'), \
+             patch.object(session, '_owner_for_cli', return_value=self.owner) as owner, \
+             patch.object(session, '_admitted', return_value=False) as admitted:
+            with self.assertRaisesRegex(session.SessionError, 'approvals'):
+                session._ensure_approved()
+            admitted.return_value = True
+            owner.side_effect = session.SessionError('invalid signature')
+            with self.assertRaisesRegex(session.SessionError, 'signature'):
+                session._ensure_approved()
+            owner.side_effect = None
+            owner.return_value = dict(self.owner, startTime='101.000001')
+            with self.assertRaisesRegex(session.SessionError, 'does not belong'):
+                session._ensure_approved()
+            owner.return_value = self.owner
+            self.assertEqual(session._ensure_approved(), {'ok': True, 'ownerPid': self.owner['pid'],
+                             'brokerPid': self.broker['pid'], 'readerPid': self.reader['pid']})
+
     def test_failed_source_restores_hidden_slots_instead_of_hiding_more(self):
         handle=_make_fake_handle();handle['hidden_set'].add('com.example.Own')
         handle['desired_decisions']={'com.example.Own':('hide','old')}

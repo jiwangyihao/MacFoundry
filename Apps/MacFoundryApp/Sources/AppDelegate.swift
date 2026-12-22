@@ -38,6 +38,36 @@ struct SmokeOptions: Sendable {
     var smokeReportPath: String? = nil
     var smokeTab: WorkbenchTab = .environment
     var smokeHoldSeconds: Double = 0.0
+    var ensureApprovedObserver = false
+    var observerReport: URL?
+    var captureDesktop: URL?
+    var captureDirectory: URL?
+}
+
+extension SmokeOptions {
+    init?(operatorArguments: [String]) {
+        self.init()
+        var seen = Set<String>()
+        var args = operatorArguments.makeIterator()
+        while let flag = args.next() {
+            guard seen.insert(flag).inserted else { return nil }
+            switch flag {
+            case "--background": backgroundOnly = true
+            case "--ensure-approved-observer":
+                ensureApprovedObserver = true
+                backgroundOnly = true
+            case "--observer-report", "--capture-desktop", "--capture-directory":
+                guard let path = args.next(), !path.isEmpty, !path.hasPrefix("-") else { return nil }
+                let url = URL(fileURLWithPath: path)
+                if flag == "--observer-report" { observerReport = url }
+                else if flag == "--capture-directory" { captureDirectory = url }
+                else { captureDesktop = url }
+            default: return nil
+            }
+        }
+        guard observerReport == nil || ensureApprovedObserver,
+              captureDesktop == nil || seen.count == 1 else { return nil }
+    }
 }
 
 @MainActor
@@ -49,6 +79,8 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     private var mainWindow: NSWindow?
     private var termSource: DispatchSourceSignal?
     private var intSource: DispatchSourceSignal?
+    private var captureSource: DispatchSourceSignal?
+    private var captureNumber = 0
 
     init(smokeOptions: SmokeOptions, store: WorkbenchStore? = nil) {
         self.smokeOptions = smokeOptions
@@ -58,6 +90,13 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if let image = smokeOptions.captureDesktop {
+            Task { @MainActor in
+                let ok = await self.capture(to: image, report: nil)
+                exit(ok ? 0 : 1)
+            }
+            return
+        }
         setupSignalHandlers()
         setupStatusItem()
         setupMainWindow()
@@ -76,17 +115,101 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             Task { @MainActor in
                 await self.runSmokeSnapshot()
             }
-        } else if smokeOptions.backgroundOnly {
-            store.startAutoRefresh()
-            Task { @MainActor in
-                await self.store.refreshAll()
-            }
         } else {
-            openMainWindow(activate: true)
-            store.startAutoRefresh()
+            if !smokeOptions.backgroundOnly { openMainWindow(activate: true) }
             Task { @MainActor in
+                if self.smokeOptions.ensureApprovedObserver, !(await self.ensureObserver()) { exit(1) }
+                self.store.startAutoRefresh()
                 await self.store.refreshAll()
             }
+        }
+    }
+
+    private func publish(_ result: [String: Any], to file: URL?) -> Bool {
+        do {
+            var data = try JSONSerialization.data(withJSONObject: result, options: .sortedKeys)
+            data.append(10)
+            if let file {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: file, options: .withoutOverwriting)
+            } else {
+                try FileHandle.standardOutput.write(contentsOf: data)
+            }
+            return result["ok"] as? Bool == true
+        } catch {
+            fputs("Cannot publish Manager result: \(error.localizedDescription)\n", stderr)
+            return false
+        }
+    }
+
+    private func ensureObserver() async -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let product = home.appendingPathComponent(".local/share/MacFoundry")
+        let runtime = product.appendingPathComponent("runtime")
+        let report = smokeOptions.observerReport
+        guard geteuid() != 0,
+              Bundle.main.executableURL?.path == "/Applications/MacFoundry.app/Contents/MacOS/MacFoundry",
+              store.bridge.resolution.status == "matched", store.bridge.repoRoot?.path == runtime.path,
+              runtime.resolvingSymlinksInPath().path == runtime.path else {
+            return publish(["ok": false, "error": "Requires the installed Manager and matching ordinary-user runtime"], to: report)
+        }
+        let result = await Task.detached { () -> Data in
+            let process = Process()
+            process.executableURL = product.appendingPathComponent("venv/bin/python")
+            process.currentDirectoryURL = runtime.appendingPathComponent("Runtime")
+            process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "PYTHONNOUSERSITE": "1"]
+            process.arguments = ["-m", "ew_framework.app_observer_session", "--ensure-approved"]
+            process.standardInput = FileHandle.nullDevice
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            let done = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in done.signal() }
+            try process.run()
+            guard done.wait(timeout: .now() + 25) == .success else {
+                process.terminate()
+                throw URLError(.timedOut)
+            }
+            let data = try pipe.fileHandleForReading.read(upToCount: 8193) ?? Data()
+            guard data.count <= 8192 else { throw CocoaError(.fileReadTooLarge) }
+            if process.terminationStatus != 0 {
+                let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+                throw NSError(domain: "MacFoundry.Observer", code: Int(process.terminationStatus),
+                              userInfo: [NSLocalizedDescriptionKey: message ?? "Observer process failed (\(process.terminationStatus))"])
+            }
+            return data
+        }.result
+        do {
+            guard let value = try JSONSerialization.jsonObject(with: result.get()) as? [String: Any],
+                  value["ok"] as? Bool == true, value["ownerPid"] as? Int == Int(getpid()) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return publish(value, to: report)
+        } catch {
+            return publish(["ok": false, "error": String(error.localizedDescription.prefix(512))], to: report)
+        }
+    }
+
+    private func capture(to image: URL, report: URL?) async -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: image.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var result = try await NativeSurfaceCapture.capture(display: true, window: nil, to: image)
+            result["ok"] = true
+            result["path"] = image.path
+            return publish(result, to: report)
+        } catch {
+            return publish(["ok": false, "error": error.localizedDescription, "path": image.path], to: report)
+        }
+    }
+
+    private func captureDesktop(in directory: URL) {
+        var image: URL
+        repeat {
+            captureNumber += 1
+            image = directory.appendingPathComponent(String(format: "capture-%04d.png", captureNumber))
+        } while FileManager.default.fileExists(atPath: image.path) ||
+                FileManager.default.fileExists(atPath: image.deletingPathExtension().appendingPathExtension("json").path)
+        Task { @MainActor [image] in
+            _ = await self.capture(to: image, report: image.deletingPathExtension().appendingPathExtension("json"))
         }
     }
 
@@ -110,6 +233,14 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         intr.setEventHandler { NSApp.terminate(nil) }
         intr.resume()
         intSource = intr
+
+        if let directory = smokeOptions.captureDirectory {
+            signal(SIGUSR1, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+            source.setEventHandler { [weak self] in self?.captureDesktop(in: directory) }
+            source.resume()
+            captureSource = source
+        }
     }
 
     private func setupStatusItem() {

@@ -5,6 +5,10 @@ private func printUsage() {
     let text = """
     Usage: MacFoundry [options]
       --background                  Start menu bar agent without opening main window
+      --ensure-approved-observer    Restore an already approved observer in the background; do not start watch
+      --observer-report <json_path> Write the observer result to a new file
+      --capture-desktop <png_path>  Capture the main display once and exit
+      --capture-directory <dir>     Capture the main display on SIGUSR1
       --smoke-snapshot <png_path>   Non-activating launch, refresh via CLI, render own window PNG, and exit
       --smoke-ui-only               With --smoke-snapshot: draw Manager only, no CLI or checks; optional --smoke-tab/--smoke-report
       --smoke-report <json_path>    Optional JSON smoke report output path
@@ -129,6 +133,14 @@ var smokeOptions = SmokeOptions()
 var selfTestPath: String? = nil
 var selfTestResolve = false
 var i = 0
+if args.contains(where: { ["--ensure-approved-observer", "--observer-report", "--capture-desktop", "--capture-directory"].contains($0) }) {
+    guard let options = SmokeOptions(operatorArguments: args) else {
+        fputs("Expected --capture-desktop PNG alone, or [--background] [--ensure-approved-observer [--observer-report PATH]] [--capture-directory DIR]\n", stderr)
+        exit(2)
+    }
+    smokeOptions = options
+    i = args.count
+}
 while i < args.count {
     let arg = args[i]
     switch arg {

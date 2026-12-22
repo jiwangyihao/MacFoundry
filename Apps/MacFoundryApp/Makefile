@@ -46,6 +46,7 @@ SOURCES := \
 	$(APP_DIR)/Sources/ModulesView.swift \
 	$(APP_DIR)/Sources/ActivityLogsView.swift \
 	$(APP_DIR)/Sources/MainWorkbenchView.swift \
+	$(APP_DIR)/Sources/NativeSurfaceCapture.swift \
 	$(APP_DIR)/Sources/AppDelegate.swift \
 	$(APP_DIR)/Sources/ReadingWidthPreview.swift \
 	$(APP_DIR)/Sources/main.swift

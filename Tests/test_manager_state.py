@@ -97,7 +97,7 @@ finish(0,payload)
             sources=ROOT/'Apps/MacFoundryApp/Sources'
             names=['Models.swift','CatalogModels.swift','LogTailReader.swift','EwctlBridge.swift','WorkbenchStore.swift',
                    'EnvironmentView.swift','ModulesView.swift','ActivityLogsView.swift','EcosystemCatalogView.swift',
-                   'ModuleInstancesView.swift','MainWorkbenchView.swift','AppDelegate.swift']
+                   'ModuleInstancesView.swift','MainWorkbenchView.swift','NativeSurfaceCapture.swift','AppDelegate.swift']
             build=subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-parse-as-library',
                                   *(str(sources/name) for name in names),str(ROOT/'Tests/MacFoundryStateTests.swift'),
                                   '-framework','SwiftUI','-framework','AppKit','-framework','Foundation',

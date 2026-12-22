@@ -1,7 +1,7 @@
-"""App-owned fixed observer session; only normal explicit enable may create it (MPL-2.0).
+"""App-owned fixed observer session; explicit enable or approved recovery only (MPL-2.0).
 
-The signed Manager and existing reader are not modified. No AX calls occur in
-Python. Startup uses an inherited anonymous pipe; public IPC cannot start code.
+No AX calls occur in Python. Startup uses an inherited anonymous pipe;
+public IPC cannot start code.
 """
 from contextlib import contextmanager
 import fcntl
@@ -577,9 +577,26 @@ class _Broker:
                 if ENDPOINT.exists():ENDPOINT.unlink()
 
 
-def _serve(fd):
+def _require_install():
     if os.geteuid()==0 or Path(__file__).resolve()!=RUNTIME/'Runtime/ew_framework/app_observer_session.py':
         raise SessionError('Only the installed ordinary-user product may host observation')
+
+
+def _ensure_approved():
+    from .launchagent import ServiceConfig
+    _require_install()
+    owner = _owner_for_cli(os.getpid())
+    if not _admitted():
+        raise SessionError('Existing environment and module approvals are required')
+    meta = AppSessionManager(ServiceConfig(repo_root=RUNTIME).resolved()).ensure()
+    if not same_identity(meta['owner'], owner) or meta['owner'].get('cdhash') != owner['cdhash']:
+        raise SessionError('Ready observer does not belong to this signed Manager')
+    return {'ok': True, 'ownerPid': owner['pid'], 'brokerPid': meta['broker']['pid'],
+            'readerPid': meta['reader']['pid']}
+
+
+def _serve(fd):
+    _require_install()
     parent=process_identity(os.getppid());owner=_owner_for_cli(parent['pid'])
     if not stat.S_ISFIFO(os.fstat(fd).st_mode):raise SessionError('Startup requires the inherited private parent pipe')
     with os.fdopen(fd,'rb',buffering=0) as source:
@@ -601,6 +618,13 @@ def _serve(fd):
 
 
 if __name__=='__main__':
+    if sys.argv[1:] == ['--ensure-approved']:
+        try:
+            result = _ensure_approved()
+        except (SessionError, IdentityError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            result = {'ok': False, 'error': str(exc)[:512]}
+        print(json.dumps(result, separators=(',', ':')), flush=True)
+        raise SystemExit(0 if result['ok'] else 1)
     if len(sys.argv)!=3 or sys.argv[1]!='--bootstrap-fd':
         raise SystemExit('Internal fixed-component entry requires its inherited App-enable pipe')
     _serve(int(sys.argv[2]))
