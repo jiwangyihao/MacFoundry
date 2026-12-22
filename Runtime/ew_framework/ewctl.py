@@ -27,7 +27,7 @@ import sys
 import tempfile
 from .admission import AdmissionStore, StoreCorruptionError, ValidationError, approval_key, sha256_file
 from .app_observer_session import AppSessionManager, SessionError
-from .observer_identity import IdentityError
+from .observer_identity import IdentityError, process_identity, same_identity
 from .engine import DOCK_BUNDLE_ID, PINNED_FRIDA_VERSION, default_repo_root, environment_debugging_ready
 from .launchagent import (
     DEFAULT_DYLIB_MODULE_ID,
@@ -38,6 +38,7 @@ from .launchagent import (
     ServiceConfig,
     default_venv_python,
     stop_succeeded,
+    window_stream_ready,
 )
 from .policy import (
     ALLOWED_POLICY_MODES,
@@ -1437,7 +1438,9 @@ class EwctlController:
         ad = (svc_status or {}).get("admission") or {}
         native = dm.get("nativeStatus") or {}
         age = dm.get("nativeStatusAgeMs")
-        native_confirmed = (native.get("state") == "enabled" and dm.get("nativeStatusPid") == dm.get("watchedDockPid")
+        native_confirmed = (native.get("state") == "enabled" and type(dm.get("watchedDockPid")) is int
+                            and dm["watchedDockPid"] > 0 and _integer(dm.get("nativeStatusPid"), dm["watchedDockPid"])
+                            and _integer(native.get("activeHooks"), 1)
                             and type(age) in (int, float) and 0 <= age <= NATIVE_STATUS_MAX_AGE_MS and not dm.get("nativeStatusError"))
         rt = dict(base_rt or {})
         pending = rt.get("unloadPending") is True
@@ -1474,6 +1477,53 @@ class EwctlController:
         }
         rt["runtimeSource"] = "daemon_status"
         return rt, is_active
+
+    def _current_dock_host(self, dm):
+        host = dm.get("host")
+        watch = dm.get("watchIdentity")
+        observer = dm.get("observer") or {}
+        if not (_dock_identity(host) and _dock_identity(watch) and host["uid"] == watch["uid"] == self._uid()
+                and host.get("targetBundleId") == host.get("signingIdentifier") == DOCK_BUNDLE_ID
+                and host.get("cdhash") and host["pid"] == dm["watchedDockPid"]
+                and host["pid"] not in (watch["pid"], observer["pid"], observer["ownerAppPid"], observer["brokerPid"])):
+            return None
+        # A fresh snapshot can still outlive the Dock process that produced it.
+        try:
+            live = process_identity(host["pid"])
+        except IdentityError:
+            return None
+        return host if same_identity(host, live) else None
+
+    @staticmethod
+    def _module_runtime_state(module):
+        state = module.get("runtimeState")
+        return state if isinstance(state, dict) else {"state": str(state or "installed")}
+
+    def _project_dock_module(self, module, base, svc_status):
+        rt, active = self._build_dock_runtime_details(svc_status, base)
+        dm = (svc_status or {}).get("daemon") or {}
+        native = dm.get("nativeStatus") or {}
+        observer = dm.get("observer") or {}
+        instances = []
+        if (active and module.get("enabled") is True and module.get("approved") is True
+                and DOCK_BUNDLE_ID in module["approvedTargets"]
+                and not dm.get("lastError") and not observer.get("lastError") and not native.get("lastError")
+                and not base.get("lastError") and not base.get("faultCount") and base.get("state") != "error"
+                and _integer(native.get("faultCount"), 0) and window_stream_ready(dm, dm.get("watchIdentity"))):
+            host = self._current_dock_host(dm)
+            if host:
+                instances.append({
+                    "bundleId": host["targetBundleId"], "pid": host["pid"], "processStart": host["startTime"],
+                    "approved": True, "state": "active", "activeHooks": native["activeHooks"],
+                    "configVersion": native.get("configVersion") if type(native.get("configVersion")) is int else None,
+                    "lastError": None,
+                })
+                rt.pop("reason", None)
+        if active and not instances:
+            rt["state"] = "enabled" if module["enabled"] else "disabled"
+        rt.update(instances=instances, ipcConnected=bool(instances))
+        module["instances"] = instances
+        return rt
 
     def _apply_daemon_registry_module_status(self, module_id, base_rt, svc_status):
         rt = dict(base_rt or {})
@@ -1522,14 +1572,9 @@ class EwctlController:
         enriched = []
         for item in raw_modules:
             m = dict(item)
-            rt_dict = dict(m.get("runtimeState") or {}) if isinstance(m.get("runtimeState"), dict) else {"state": str(m.get("runtimeState") or "installed")}
-            if m["id"] == BUILTIN_DOCK_MODULE_ID and (st is not None or rt_dict.get("unloadPending")):
-                rt_dict, is_active = self._build_dock_runtime_details(st, rt_dict)
-                if is_active and m.get("approved"):
-                    m["enabled"] = True
-                    rt_dict["state"] = "active"
-                elif not is_active and rt_dict.get("state") == "active":
-                    rt_dict["state"] = "disabled"
+            rt_dict = self._module_runtime_state(m)
+            if m["id"] == BUILTIN_DOCK_MODULE_ID:
+                rt_dict = self._project_dock_module(m, rt_dict, st)
             elif st is not None:
                 rt_dict = self._apply_daemon_registry_module_status(m["id"], rt_dict, st)
                 m["instances"] = list(rt_dict.get("instances") or [])
@@ -1614,10 +1659,7 @@ class EwctlController:
                 svc_st = self.mgr.status()
             except OSError:
                 svc_st = None
-            rt_dict, is_active = self._build_dock_runtime_details(svc_st, res.get("runtimeState"))
-            res["runtimeState"] = rt_dict
-            if is_active and res.get("approved"):
-                res["enabled"] = True
+            res["runtimeState"] = self._project_dock_module(res, self._module_runtime_state(res), svc_st)
         else:
             try:
                 svc_st = self.mgr.status()

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Stage an existing signed Manager/Finder Sync 0.7.2 (8) without rebuilding or signing.
+"""Stage an existing signed Manager/Finder Sync without rebuilding or signing.
 
 The default output contains only MacFoundry.app, not an installable replacement
-pair. Supply an independently prepared standalone --cli-sdk to stage a pair.
+pair. Supply the full --cli-sdk from build_production_runtime.py to stage a pair.
 The printed inventory digest is not replacement approval.
 """
 import argparse
@@ -18,8 +18,8 @@ import replace_manager as manager
 import sign_manager as signing
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = 'v0.7.2'
-BUILD = '8'
+VERSION = 'v' + (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+BUILD = '9'
 
 
 def check_inputs(app, cli_sdk, fingerprint):
@@ -28,7 +28,7 @@ def check_inputs(app, cli_sdk, fingerprint):
     resources = ROOT / 'Apps/MacFoundryApp/Resources'
     finder = plistlib.loads((ROOT / 'Apps/FinderSync/Info.plist').read_bytes())
     if host.get('CFBundleVersion') != BUILD or host != plistlib.loads((resources / 'Info.plist').read_bytes()):
-        raise ValueError('Expected formal Manager 0.7.2 (8) metadata')
+        raise ValueError(f'Expected formal Manager {VERSION} ({BUILD}) metadata')
     finder.update({key: host[key] for key in ('CFBundleVersion', 'CFBundleShortVersionString', 'LSMinimumSystemVersion')})
     nested = app / signing.FINDER_PATH / 'Contents/Info.plist'
     if plistlib.loads(release._regular_file(nested).read_bytes()) != finder:
@@ -85,14 +85,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--app', required=True, type=Path)
     parser.add_argument('--identity', required=True, help='Approved 40-hex leaf certificate fingerprint')
-    parser.add_argument('--cli-sdk', type=Path, help='Existing standalone CLI-SDK directory, never a mixed runtime')
+    parser.add_argument('--cli-sdk', type=Path, help='Complete production CLI-SDK matching the signed Manager')
     parser.add_argument('--output-dir', required=True, type=Path, help='New directory under an existing parent')
     args = parser.parse_args(argv)
     try:
         digest = stage(args.app, args.output_dir, args.identity, args.cli_sdk)
     except (OSError, ValueError, RuntimeError, SyntaxError, plistlib.InvalidFileException, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
-    label = 'Standalone pair' if args.cli_sdk else 'App only'
+    label = 'Production pair' if args.cli_sdk else 'App only'
     print(f'{label} inventory SHA-256: {digest}')
 
 

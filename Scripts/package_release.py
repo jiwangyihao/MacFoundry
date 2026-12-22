@@ -71,6 +71,15 @@ OPTIONAL_BUILD_ARTIFACTS = (
     "build/frida-verification/TaskPortProbe",
 )
 
+# Frozen Manager and CLI-SDK source for the 0.7.3 (9) candidate.
+# The packaging tools themselves can evolve independently of this payload.
+PRODUCTION_COMMIT = "cc7d45c6ce4e1629001d873945f2c52e094c0c4c"
+PRODUCTION_SOURCE_SHA256 = "64cb63374499e6abd6b4d1d89811e063f0f11fd7d0fda539f2da880b87d5b0a6"
+OBSERVER_APP = "build/dock-space-observer/MacFoundry Observer.app"
+OBSERVER_BINARY = OBSERVER_APP + "/Contents/MacOS/space-observer"
+DOCK_LIBRARY = "build/dock-zero-slot/libew_dock_zero_slot_arm64e.dylib"
+CORE_BINARIES = ("build/ew-preflight", OBSERVER_BINARY, DOCK_LIBRARY, "build/frida-verification/DockHealthProbe")
+
 SKIP_DIR_NAMES = frozenset({"__pycache__", ".git", "build", ".build", ".venv", "node_modules", ".DS_Store"})
 SKIP_SUFFIXES = frozenset({".pyc", ".pyo", ".o", ".d"})
 
@@ -312,6 +321,58 @@ def diff_stage_manifest(stage_dir, source_index):
     }
 
 
+def _catalog_checker():
+    spec = importlib.util.spec_from_file_location(
+        "_trusted_stage_catalog", Path(__file__).with_name("check_release_catalog.py"))
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    return checker
+
+
+def check_production_runtime(runtime):
+    """Check a candidate against the signed release's sources without running its code."""
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        checker = _catalog_checker()
+        root = checker._directory(Path(runtime).absolute())
+        for name in (*CORE_BINARIES, OBSERVER_APP + "/Contents/Info.plist",
+                     OBSERVER_APP + "/Contents/_CodeSignature/CodeResources",
+                     "Scripts/macfoundry", "Modules/DockZeroSlot/DockZeroSlotProbe.js"):
+            path = checker._regular_file(root / name)
+            if not path.stat().st_size:
+                raise ValueError(f"Empty production component: {name}")
+            if name in CORE_BINARIES or name == "Scripts/macfoundry":
+                if not os.access(path, os.X_OK):
+                    raise ValueError(f"Non-executable production component: {name}")
+
+        # Unlike the minimum service files above, the full distribution also
+        # includes every catalog package and the SDK's public consumer tests.
+        checker.check_catalog(root, expected_commit=PRODUCTION_COMMIT)
+        index = checker._document((root / checker.INDEX).read_bytes())
+        if index["provenance"]["sourceSHA256"] != PRODUCTION_SOURCE_SHA256:
+            raise ValueError("CLI-SDK sources differ from the signed Manager release")
+        expected = checker._source_payload(root, {})
+        del expected["MacFoundry.app"]
+        native = {name: expected[name][1] for name in OPTIONAL_BUILD_ARTIFACTS if name in expected}
+        if index.get("runtimeSHA256") != native:
+            raise ValueError("Runtime components differ from the production build index")
+        checker._same_tree(checker._tree_inventory(root), expected, "Production CLI-SDK")
+        if sys.platform != "darwin":
+            raise ValueError("Production native verification requires macOS")
+        for name in CORE_BINARIES:
+            arch = "arm64e" if name == DOCK_LIBRARY else "arm64"
+            subprocess.run(["/usr/bin/lipo", str(root / name), "-verify_arch", arch], check=True)
+        for name, identifier in ((OBSERVER_APP, "com.macfoundry.Observer"),
+                                 (DOCK_LIBRARY, "com.macfoundry.dock-zero-slot")):
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--all-architectures",
+                            f'-R=identifier "{identifier}"', str(root / name)], check=True)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"Invalid native runtime component: {exc}") from exc
+    finally:
+        sys.dont_write_bytecode = previous
+
+
 def check_stage_manifest(stage_dir, *, repo_root=None, include_app):
     """Check an existing stage against trusted local inputs, without packaging or repair."""
     repo = Path(repo_root).resolve() if repo_root is not None else Path(__file__).resolve().parents[1]
@@ -320,10 +381,7 @@ def check_stage_manifest(stage_dir, *, repo_root=None, include_app):
     previous = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     try:
-        spec = importlib.util.spec_from_file_location(
-            "_trusted_stage_catalog", Path(__file__).with_name("check_release_catalog.py"))
-        checker = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(checker)
+        checker = _catalog_checker()
         checker._directory(repo)
         checker.check_catalog(repo, app=app)
         source_index = checker._source_payload(repo, checker._tree_inventory(app))

@@ -729,6 +729,71 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
             self.assertEqual(st["modules"]["activeIds"], [])
             self.assertEqual(st["daemon"]["writerIdentity"], {"pid": 9001, "uid": 501, "executable": str(fake_py), "startTime": "100.000001"})
 
+            snapshot = json.loads(cfg.status_path.read_text())
+            host = dict(targetBundleId="com.apple.dock", signingIdentifier="com.apple.dock", pid=29441,
+                        uid=501, startTime="101.000002", executable="/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
+                        cdhash="a" * 40)
+            observer = dict(alive=True, connected=True, launchMethod="main_app_session", backend="accessibility",
+                            axTrusted=True, pid=9002, startTime="102.000003", ownerAppPid=9003, ownerAppStart="99.000001",
+                            brokerPid=9004, brokerStart="100.000003", sourceGeneration=1, censusCount=2,
+                            censusGeneration=1, lastCensusUTC=snapshot["nativeStatusObservedUTC"])
+            with patch("ew_framework.launchagent.process_identity", return_value=snapshot["writerIdentity"]), \
+                    patch("ew_framework.ewctl.process_identity", return_value=host) as current:
+                def check_receipts(expected, *, requested=True, state=None, **changes):
+                    cfg.status_path.write_text(json.dumps(dict(snapshot, host=host, observer=observer) | changes))
+                    listed = ctrl.list_modules()["modules"][0]
+                    direct = ctrl.module_status(BUILTIN_DOCK_MODULE_ID)
+                    for row, details in ((listed, listed["runtimeDetails"]), (direct, direct["runtimeState"])):
+                        self.assertEqual(row["enabled"], requested)
+                        self.assertEqual(row["instances"], expected)
+                        self.assertEqual(details["instances"], expected)
+                        self.assertEqual(details["ipcConnected"], bool(expected))
+                        self.assertEqual(details["state"], state or ("active" if expected else "enabled"))
+                    self.assertEqual(listed["runtimeState"], direct["runtimeState"]["state"])
+
+                check_receipts([dict(bundleId="com.apple.dock", pid=29441, processStart="101.000002", approved=True,
+                                     state="active", activeHooks=1, configVersion=None, lastError=None)])
+                stale = ctrl.registry.module_status(BUILTIN_DOCK_MODULE_ID)
+                stale["instances"] = ctrl.list_modules()["modules"][0]["instances"]
+                stale["runtimeState"].update(instances=stale["instances"], ipcConnected=True, state="active")
+                with patch.object(mgr, "status", side_effect=OSError("unavailable")), \
+                        patch.object(ctrl.registry, "list_modules", return_value=[stale]), \
+                        patch.object(ctrl.registry, "module_status", return_value=dict(stale)):
+                    check_receipts([])
+                denied = mgr.status()
+                denied["admission"]["env_opt_in"] = False
+                with patch.object(mgr, "status", return_value=denied), \
+                        patch.object(ctrl.registry, "list_modules", return_value=[stale]), \
+                        patch.object(ctrl.registry, "module_status", return_value=dict(stale)):
+                    check_receipts([])
+                for legacy in ("active", None):
+                    row = dict(stale, runtimeState=legacy)
+                    with self.subTest(legacy=legacy), patch.object(ctrl.registry, "list_modules", return_value=[row]), \
+                            patch.object(ctrl.registry, "module_status", return_value=dict(row)):
+                        check_receipts([], state="disabled", host=None)
+
+                old = stale["runtimeState"]
+                for changes, state in ((dict(approved=False), "enabled"),
+                                       (dict(approvedTargets=["com.example.Other"]), "enabled"),
+                                       (dict(enabled=False), "disabled"),
+                                       (dict(enabled=False, runtimeState=dict(old, unloadPending=True)), "disable_requested")):
+                    row = dict(stale, **changes)
+                    with self.subTest(gate=changes), patch.object(ctrl.registry, "list_modules", return_value=[row]), \
+                            patch.object(ctrl.registry, "module_status", return_value=dict(row)):
+                        check_receipts([], requested=row["enabled"], state=state)
+                current.return_value = dict(host, startTime="105.000002")
+                check_receipts([])
+                current.return_value = host
+                for changes in (dict(host=None), dict(host=dict(host, startTime="")), dict(host=dict(host, pid=9001)),
+                                dict(host=dict(host, targetBundleId="com.example.Other")), dict(nativeStatusPid=9003),
+                                dict(nativeStatusObservedUTC="2000-01-01T00:00:00Z"), dict(nativeStatusError="failed"),
+                                dict(nativeStatus=dict(snapshot["nativeStatus"], faultCount=1)), dict(lastError="failed"),
+                                dict(observer=dict(observer, lastCensusUTC="2000-01-01T00:00:00Z")),
+                                dict(observer=dict(observer, connected=False)), dict(observer=dict(observer, lastError="failed"))):
+                    with self.subTest(changes=changes):
+                        check_receipts([], **changes)
+            cfg.status_path.write_text(json.dumps(snapshot))
+
             # A stopped publisher must not keep a cached nativeStatusAgeMs=0 active forever.
             original_status = cfg.status_path.read_text()
             snapshot = json.loads(original_status)
@@ -804,6 +869,8 @@ class ModuleToolchainOfflineLifecycleTests(unittest.TestCase):
                     self.assertEqual(item["runtimeState"], "disable_requested")
                     details = ctrl.module_status(BUILTIN_DOCK_MODULE_ID)["runtimeState"]
                     self.assertTrue(details["unloadPending"])
+                    self.assertEqual(item["instances"], [])
+                    self.assertEqual(details["instances"], [])
                     self.assertEqual(details["activeHooks"], int(active))
                     status = ctrl.status()
                     self.assertFalse(status["admission"]["probeAllowed"])

@@ -6,6 +6,8 @@
 #import "window.h"
 #import <Security/Security.h>
 #include <errno.h>
+#include <libproc.h>
+#include <sys/stat.h>
 #include <poll.h>
 #include <signal.h>
 #include <unistd.h>
@@ -115,6 +117,154 @@ static BOOL signedManager(void) {
     if (image) CFRelease(image);
     CFRelease(code);
     return valid;
+}
+
+static NSDictionary *processIdentity(pid_t pid, NSString *bundle, NSString *executable) {
+    struct proc_bsdinfo info;
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (!bundle.length || !executable.length ||
+        proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info) ||
+        info.pbi_pid != (uint32_t)pid || info.pbi_uid != getuid() || !info.pbi_start_tvsec ||
+        proc_pidpath(pid, path, sizeof(path)) <= 0) return nil;
+    NSString *actual = [NSFileManager.defaultManager stringWithFileSystemRepresentation:path length:strlen(path)];
+    if (![actual.stringByResolvingSymlinksInPath isEqual:executable.stringByResolvingSymlinksInPath]) return nil;
+    NSString *start = [NSString stringWithFormat:@"%llu.%06llu", (unsigned long long)info.pbi_start_tvsec,
+                       (unsigned long long)info.pbi_start_tvusec];
+    return @{@"bundleId": bundle, @"pid": @(pid), @"uid": @(info.pbi_uid), @"kernelStart": start,
+             @"executablePath": actual};
+}
+
+static NSMutableDictionary *documentIdentity(pid_t pid, NSString *input) {
+    NSString *path = input.stringByResolvingSymlinksInPath;
+    NSString *name = [path.pathExtension.lowercaseString isEqual:@"txt"] ? @"TextEdit" : @"Preview";
+    NSString *exe = [NSString stringWithFormat:@"/System/Applications/%@.app/Contents/MacOS/%@", name, name];
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    struct stat file;
+    if (app.terminated || ![app.bundleIdentifier isEqual:[@"com.apple." stringByAppendingString:name]] ||
+        ![app.executableURL.URLByResolvingSymlinksInPath.path isEqual:exe.stringByResolvingSymlinksInPath] ||
+        ![path.pathExtension.lowercaseString isEqual:input.pathExtension.lowercaseString] ||
+        lstat(path.fileSystemRepresentation, &file) || !S_ISREG(file.st_mode)) return nil;
+    NSMutableDictionary *identity = [processIdentity(pid, app.bundleIdentifier, exe) mutableCopy];
+    identity[@"documentPath"] = path;
+    identity[@"documentIdentity"] = [NSString stringWithFormat:@"%lld:%llu", (long long)file.st_dev,
+                                      (unsigned long long)file.st_ino];
+    return identity;
+}
+
+static NSDictionary *boundsForFrame(CGRect frame) {
+    return @{@"x": @(frame.origin.x), @"y": @(frame.origin.y),
+             @"width": @(frame.size.width), @"height": @(frame.size.height)};
+}
+
+static BOOL setInspectionTimeout(AXUIElementRef element) {
+    AXError result = AXUIElementSetMessagingTimeout(element, 1.0f);
+    if (result == kAXErrorSuccess) return YES;
+    fprintf(stderr, "Cannot set document inspection messaging timeout (AXError=%d).\n", result);
+    return NO;
+}
+
+static NSDictionary *windowObservation(pid_t pid, NSString *path, id *selected) {
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    CFTypeRef value = NULL;
+    if (!app) return nil;
+    if (!setInspectionTimeout(app)) {
+        CFRelease(app);
+        return nil;
+    }
+    AXError result = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &value);
+    CFRelease(app);
+    NSArray *windows = CFBridgingRelease(value);
+    if (result != kAXErrorSuccess || ![windows isKindOfClass:NSArray.class]) return nil;
+    id found = nil;
+    NSString *document = nil;
+    for (id window in windows) {
+        AXUIElementRef element = (__bridge AXUIElementRef)window;
+        if (!setInspectionTimeout(element)) return nil;
+        pid_t owner;
+        if (AXUIElementGetPid(element, &owner) != kAXErrorSuccess || owner != pid) return nil;
+        value = NULL;
+        result = AXUIElementCopyAttributeValue(element, kAXDocumentAttribute, &value);
+        id raw = CFBridgingRelease(value);
+        if (result == kAXErrorNoValue || result == kAXErrorAttributeUnsupported) continue;
+        if (result != kAXErrorSuccess) return nil;
+        if (!RWDocumentMatches(raw, path)) continue;
+        if (found) return nil;
+        found = window;
+        document = [raw isKindOfClass:NSURL.class] ? [raw absoluteString] : raw;
+    }
+    CGRect frame;
+    if (!found || !RWFrame(found, &frame)) return nil;
+    NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    NSDictionary *match = nil;
+    CGRect cgFrame = CGRectZero;
+    for (NSDictionary *item in list) {
+        if (![item[(__bridge NSString *)kCGWindowOwnerPID] isEqual:@(pid)]) continue;
+        NSNumber *layer = item[(__bridge NSString *)kCGWindowLayer];
+        if (!RWInteger(layer, INT_MIN, INT_MAX)) return nil;
+        if (layer.intValue != 0) continue;
+        NSDictionary *bounds = item[(__bridge NSString *)kCGWindowBounds];
+        CGRect rect;
+        if (![bounds isKindOfClass:NSDictionary.class] ||
+            !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &rect)) return nil;
+        if (!(fabs(rect.origin.x - frame.origin.x) < 2 && fabs(rect.origin.y - frame.origin.y) < 2 &&
+              fabs(rect.size.width - frame.size.width) < 2 && fabs(rect.size.height - frame.size.height) < 2)) continue;
+        if (match) return nil;
+        match = item;
+        cgFrame = rect;
+    }
+    NSNumber *number = match[(__bridge NSString *)kCGWindowNumber];
+    NSNumber *alpha = match[(__bridge NSString *)kCGWindowAlpha];
+    NSNumber *onScreen = match[(__bridge NSString *)kCGWindowIsOnscreen];
+    if (!RWInteger(number, 1, INT_MAX) || ![alpha isKindOfClass:NSNumber.class] ||
+        CFGetTypeID((__bridge CFTypeRef)alpha) == CFBooleanGetTypeID() ||
+        !(alpha.doubleValue >= 0 && alpha.doubleValue <= 1) ||
+        !onScreen || CFGetTypeID((__bridge CFTypeRef)onScreen) != CFBooleanGetTypeID()) return nil;
+    *selected = found;
+    return @{@"axDocument": document, @"bounds": boundsForFrame(frame), @"cgBounds": boundsForFrame(cgFrame),
+             @"windowNumber": number, @"layer": match[(__bridge NSString *)kCGWindowLayer],
+             @"alpha": alpha, @"onScreen": onScreen};
+}
+
+int MFInspectDocumentWindow(void) {
+    NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+    NSNumber *pid = args.count == 4 ? MFReadingWidthDecimal(args[2]) : nil;
+    NSString *path = pid ? args[3] : nil;
+    if (!RWInteger(pid, 1, INT_MAX) || ![path hasPrefix:@"/"] || [path hasSuffix:@"/"] ||
+        ![@[@"txt", @"pdf"] containsObject:path.pathExtension.lowercaseString]) {
+        fputs("Usage: MacFoundry --inspect-document-window PID /absolute/document.txt|pdf\n", stderr);
+        return 2;
+    }
+    NSBundle *manager = NSBundle.mainBundle;
+    if (!signedManager() || ![manager.bundleIdentifier isEqual:@RW_HOST] || !getuid() || geteuid() != getuid()) {
+        fputs("Document inspection requires a certificate-signed Manager run as the current user.\n", stderr);
+        return 1;
+    }
+    if (!AXIsProcessTrusted()) {
+        fputs("Manager lacks Accessibility access; no permission requested.\n", stderr);
+        return 1;
+    }
+    NSDictionary *caller = processIdentity(getpid(), manager.bundleIdentifier, manager.executablePath);
+    NSMutableDictionary *identity = documentIdentity(pid.intValue, path);
+    if (!caller || !identity) {
+        fputs("Cannot verify Manager, TextEdit/Preview process or document identity.\n", stderr);
+        return 1;
+    }
+    id first = nil, second = nil;
+    NSDictionary *one = windowObservation(pid.intValue, identity[@"documentPath"], &first);
+    NSDictionary *two = one ? windowObservation(pid.intValue, identity[@"documentPath"], &second) : nil;
+    if (![identity isEqual:documentIdentity(pid.intValue, path)]) {
+        fputs("Process or document identity changed during inspection.\n", stderr);
+        return 1;
+    }
+    if (!first || !second || ![one isEqual:two] || !CFEqual((__bridge CFTypeRef)first, (__bridge CFTypeRef)second)) {
+        fputs("Expected one stable AXDocument and matching CG window with measured alpha and onScreen.\n", stderr);
+        return 1;
+    }
+    [identity addEntriesFromDictionary:one];
+    identity[@"manager"] = caller;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:identity options:NSJSONWritingSortedKeys error:NULL];
+    if (!json || fwrite(json.bytes, 1, json.length, stdout) != json.length || putchar('\n') == EOF) return 1;
+    return 0;
 }
 
 static BOOL checkSelections(void) {
