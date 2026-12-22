@@ -135,6 +135,10 @@ For a multi-target module such as [Afloat](Modules/Afloat), review the SHA-256 i
 
 <img src="docs/assets/macfoundry-module-pending.png" alt="The Modules tab shows an active service and a pending Dock Zero-Slot unload." width="820" />
 
+**Live target receipt:** The installed, signed MacFoundry 0.7.3 Manager reports the actual Dock PID and process start with `Running (active receipt)`. Its own view below reads the production CLI; it is not a screenshot of effects in TextEdit or Preview.
+
+<img src="docs/assets/macfoundry-module-active.png" alt="MacFoundry 0.7.3 Modules view showing the real Dock PID and a running active instance receipt." width="820" />
+
 The [SDK guide](SDK/README.md) covers the lifecycle, build commands and additional examples. See [architecture](docs/ARCHITECTURE.md) for the runtime design.
 
 ### Reading Width

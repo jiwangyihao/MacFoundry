@@ -135,6 +135,10 @@ make -C SDK/examples/reading_width test
 
 <img src="docs/assets/macfoundry-module-pending.png" alt="模块页同时显示服务运行中和 Dock Zero-Slot 待卸载。" width="820" />
 
+**真实目标回执**：正式安装并签名的 MacFoundry 0.7.3 Manager 显示实际 Dock PID、启动身份与 `Running (active receipt)`。下图为读取生产 CLI 的 Manager 自有视图，不是「文本编辑」或「预览」效果的系统截图。
+
+<img src="docs/assets/macfoundry-module-active.png" alt="MacFoundry 0.7.3 模块页显示真实 Dock PID 与运行中的活态实例回执。" width="820" />
+
 生命周期、构建命令与更多示例见 [SDK 指南](SDK/README.md)。运行机制见[架构说明](docs/ARCHITECTURE.md)。
 
 ### 阅读宽度（Reading Width）
