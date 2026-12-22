@@ -21,6 +21,7 @@ private func printUsage() {
     print(text)
     #if MF_READING_WIDTH
     print("  --check-reading-width         Check the built-in ABI v1 plugin without Accessibility access")
+    print("  --inspect-document-window PID /absolute/document.txt|pdf  Read TextEdit/Preview window JSON using existing Accessibility access")
     print("  --reading-width-textedit PID /absolute/document.txt WIDTH_PT (480-4096); blank Return restores")
     print("  --reading-width-preview PID /absolute/document.pdf WIDTH_PT (480-4096); blank Return restores")
     #endif
@@ -106,6 +107,13 @@ private func runParserSelfTest(path: String) -> Int32 {
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
+if args.contains(where: { $0.hasPrefix("--inspect-document-window") }) {
+    #if MF_READING_WIDTH
+    if args.first == "--inspect-document-window" { exit(MFInspectDocumentWindow()) }
+    #endif
+    fputs("Expected --inspect-document-window first in a signed Manager build.\n", stderr)
+    exit(2)
+}
 if args.contains(where: { $0.hasPrefix("--reading-width") || $0.hasPrefix("--check-reading-width") }) {
     #if MF_READING_WIDTH
     if args == ["--check-reading-width"] {
